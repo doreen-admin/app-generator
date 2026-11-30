@@ -24,6 +24,11 @@ Required, in this order:
    is on the consumer CI's docs-only list. A failure means this is not an
    update-docs task: switch to `update-code` and run its gate. Fails
    closed when the base ref cannot be resolved (`git fetch origin` first).
+   On a branch that already carries code commits which passed their own
+   task's gate, pass `HEAD` as the base ref **before committing** to check
+   only this task's uncommitted and untracked changes, and name the earlier
+   commits relied on in the report (see app-generator's
+   `docs/knowledge/update-docs-gate.md`).
 
 Nothing else is required: app-generator's tests do not read a consumer's
 files, the consumer has no tests of its own that read its documentation,

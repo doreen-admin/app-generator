@@ -41,6 +41,10 @@ Run in this order:
    against `origin/develop`; pass another base as `npm run check:docs-only -- <ref>`) is on CI's
    docs-only list. A failure means this is not an update-docs task: switch to `/update-code` and run its
    gate. Fails closed when the base ref cannot be resolved (`git fetch origin` first).
+   On a branch that already carries code commits which passed their own task's gate, run
+   `npm run check:docs-only -- HEAD` **before committing** to check only this task's uncommitted and
+   untracked changes, and name the earlier commits relied on in the report. See
+   `docs/knowledge/update-docs-gate.md` "Docs-only edits on a branch that already carries code commits".
 2. `npm run test:pytest` — several pytest modules read documentation (`CLAUDE.md`, and tables in
    `docs/knowledge/`); the list is in `docs/knowledge/update-docs-gate.md`. Run the whole suite, not
    only those modules, so a module added later is not missed.

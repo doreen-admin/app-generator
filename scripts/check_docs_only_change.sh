@@ -7,7 +7,9 @@
 #     --profile generator  (default) app-generator's own list, as in .github/workflows/ci.yml
 #     --profile consumer   a consumer repo's list, as in docs/consumer-commands/ci.yml; run it from the
 #                          consumer's root: bash app-generator/scripts/check_docs_only_change.sh --profile consumer
-#     <base-ref>           default origin/develop
+#     <base-ref>           default origin/develop (not fetched). Pass HEAD to check only uncommitted and
+#                          untracked changes, on a branch whose earlier commits passed their own task's
+#                          gate (run it before committing; see docs/knowledge/update-docs-gate.md).
 #
 # Compares the merge base of HEAD and <base-ref> with the working tree, so committed, staged, unstaged and
 # untracked (not ignored) files all count. Exit 0: docs-only. Exit 1: a change outside the list (printed), or

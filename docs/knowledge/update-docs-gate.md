@@ -30,7 +30,28 @@ more than CI does is green while CI is red (`docs/knowledge/gate-exemption-must-
 The script compares the merge base of `HEAD` and the base ref (default `origin/develop`) with the working
 tree, and counts untracked files too, so commits already on the branch count. A docs edit on a branch that
 also carries code commits is therefore not an update-docs task — the PR will run the full CI suite anyway.
-It fails closed when the base ref cannot be resolved.
+It fails closed when the base ref cannot be resolved. It does not fetch: it compares against the local
+`origin/develop`, so run `git fetch origin` first when that ref may be stale.
+
+### Docs-only edits on a branch that already carries code commits
+
+The default (branch against `origin/develop`) matches CI and is the gate. When the branch already carries
+code commits that passed the gate of their own task, and this task only edits documentation, run the scope
+step against `HEAD` instead:
+
+```bash
+npm run check:docs-only -- HEAD
+```
+
+The merge base of `HEAD` and `HEAD` is `HEAD`, so only this task's uncommitted and untracked changes are
+checked. Conditions, all of which must hold:
+
+- Run it **before committing** this task's edits. Edits already committed are outside the check, so a
+  `HEAD` run after a commit proves nothing.
+- Every earlier commit on the branch is one whose own task gate passed. The script cannot tell this; say
+  which commits you relied on in the report.
+- It does not change what CI does: the PR's diff still contains code, so CI runs its full suite for it.
+  The `HEAD` run only decides which local gate this task needs.
 
 ## What reads documentation (and so stays in the gate)
 
