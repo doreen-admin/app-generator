@@ -17,6 +17,10 @@
       "Bash(npm run test:e2e:cy:ui)",
       "Bash(npm run test:e2e:cy:start)",
       "Bash(npm run test:e2e)",
+      "Bash(npm run test:e2e:cy:spec -- *)",
+      "Bash(npm run check:docs-only)",
+      "Bash(npm run check:docs-only -- *)",
+      "Bash(npm run check:readme-sync)",
       "Bash(npm run db:generate)",
       "Bash(npm run db:push)",
       "Bash(npm run db:seed-baseline)",
@@ -129,7 +133,7 @@
         "hooks": [
           {
             "type": "prompt",
-            "prompt": "Judge only the latest user request: the user's own words in the most recent user message (a slash command's task text counts). Do not infer goals the user did not state (for example 'get CI passing' when the user only asked a question). Return {\"ok\": true} when all of these hold, otherwise {\"ok\": false, \"reason\": \"...\"} naming the one thing Claude can still do on its own: (a) Claude's final message states the task type (generate-schema / update-generator / add-component / update-code / investigate, per CLAUDE.md). (b) For generate-schema, update-generator, add-component or update-code, the final message reports each required gate of CLAUDE.md as run and passed; for investigate, it states that no source files were modified. (c) Nothing the user asked for is left that Claude could do without the user's approval. These count as satisfied, not outstanding: a question that has been answered; a step that needs the user's decision or approval (push, merge, deploy, closing or commenting on an issue, dismissing an alert, choosing between options) when Claude asked for it; a result Claude cannot observe from here (for example CI after a push) when Claude said so; an environmental failure Claude reported per CLAUDE.md. If a stop hook already blocked this stop and Claude's reply only repeats that it is waiting for the user, return {\"ok\": true}."
+            "prompt": "Judge only the latest user request: the user's own words in the most recent user message (a slash command's task text counts). Do not infer goals the user did not state (for example 'get CI passing' when the user only asked a question). Return {\"ok\": true} when all of these hold, otherwise {\"ok\": false, \"reason\": \"...\"} naming the one thing Claude can still do on its own: (a) Claude's final message states the task type (generate-schema / update-generator / add-component / update-code / update-docs / investigate, per CLAUDE.md). (b) For generate-schema, update-generator, add-component, update-code or update-docs, the final message reports each required step of the task's .claude/commands/<type>.md Completion gate as run and passed (a conditional step either run and passed, or stated as not applicable with the reason); for investigate, it states that no source files were modified. (c) Nothing the user asked for is left that Claude could do without the user's approval. These count as satisfied, not outstanding: a question that has been answered; a step that needs the user's decision or approval (push, merge, deploy, closing or commenting on an issue, dismissing an alert, choosing between options) when Claude asked for it; a result Claude cannot observe from here (for example CI after a push) when Claude said so; an environmental failure Claude reported per CLAUDE.md. If a stop hook already blocked this stop and Claude's reply only repeats that it is waiting for the user, return {\"ok\": true}."
           }
         ]
       }
