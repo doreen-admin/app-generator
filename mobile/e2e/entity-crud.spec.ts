@@ -204,6 +204,51 @@ test.describe('Native entity screens: permission-hidden actions', () => {
   });
 });
 
+test.describe('A blank text column that is not nullable (Issue #1437)', () => {
+  // mobile_note.reference is `String @default("")`: null is refused by the database, so a blank value
+  // is sent as '' (what the Web form saves), not as null.
+  function captureBodies(page: Page, method: 'POST' | 'PUT') {
+    const bodies: Record<string, unknown>[] = [];
+    void page.route('**/api/mobile_note**', (route) => {
+      const request = route.request();
+      if (request.method() === method && /\/api\/mobile_note(\/[^/?]+)?$/.test(new URL(request.url()).pathname)) {
+        bodies.push(request.postDataJSON() as Record<string, unknown>);
+      }
+      return route.continue();
+    });
+    return bodies;
+  }
+
+  test('a record left blank in that column is saved', async ({ page }) => {
+    const bodies = captureBodies(page, 'POST');
+    await openList(page, 'mobile_note');
+    await createNote(page, 'Blank reference');
+    await expect(page.getByTestId('view-field-reference')).toHaveText('-');
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].reference).toBe('');
+    // A nullable column left blank is still sent as null.
+    expect(bodies[0].details).toBeNull();
+  });
+
+  test('clearing the column on the edit form saves the empty string', async ({ page }) => {
+    await openList(page, 'mobile_note');
+    await page.getByTestId('list-new').click();
+    await page.getByTestId('field-title').fill('Cleared reference');
+    await page.getByTestId('field-status-open').click();
+    await page.getByTestId('field-reference').fill('REF-1');
+    await page.getByTestId('form-save').click();
+    await expect(page.getByTestId('view-field-reference')).toHaveText('REF-1');
+    const bodies = captureBodies(page, 'PUT');
+    await page.getByTestId('view-edit').click();
+    await expect(page.getByTestId('field-reference')).toHaveValue('REF-1');
+    await page.getByTestId('field-reference').fill('');
+    await page.getByTestId('form-save').click();
+    await expect(page.getByTestId('view-field-reference')).toHaveText('-');
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].reference).toBe('');
+  });
+});
+
 test.describe('Entity and field names follow the language (Issue #1436)', () => {
   // messages/ja.json translates the field words `title` and `status` and the entity word `organization`; a word
   // the dictionary does not translate (a fixture entity's name) stays the English title.

@@ -64,6 +64,8 @@ definitions:
       title:
         x-trigram-filter: true
       details: {}
+      reference:
+        default: ''
       status:
         enum: ["open", "closed"]
       priority: {}

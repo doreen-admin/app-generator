@@ -1241,6 +1241,8 @@ def _mobile_field_json(f: dict) -> dict:
         **({'custom': f['custom']} if f.get('custom') else {}),
         **({'writeOnly': True} if f.get('write_only') else {}),
         **({'defaultValue': f['default_value']} if 'default_value' in f else {}),
+        # A blank value of a non-nullable column: sent as '' (text) or left out (the server keeps the default).
+        **({'blankValue': f['blank_value']} if f.get('blank_value') else {}),
         # A one-to-many child collection: the row editor draws these fields for each row.
         **(
             {'relationName': f['relation_name'], 'bodyKey': f['body_key'], 'rowFields': [_mobile_field_json(r) for r in f['row_fields']]}

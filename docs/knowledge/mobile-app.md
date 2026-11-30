@@ -556,6 +556,21 @@ sends an instant): the form edits the local time of day as `HH:mm:ss`, and `form
 of that time today (`timeOfDayToInstant()`), while a stored value is shown back as local `HH:mm:ss`. A blank value is not this check's concern: a required field is
 rejected by the required-field check.
 
+### Blank values of non-nullable columns
+
+A blank field is sent as `null`, except for a column the database does not let be null. Such a column can be left blank
+only when it has a schema default (otherwise it is required and the required-field check stops the save), and the field
+spec says what a blank becomes (`blankValue`, set by `_blank_value()` in `mobile_entities.py`):
+
+| Column | Blank is sent as |
+|---|---|
+| Nullable | `null` |
+| Non-nullable text (for example `stripe_price_id String @default("")`) | `''`, what the Web Server Action saves for an empty text box |
+| Non-nullable number, decimal, enum, date, date-time or time | left out of the body: the server keeps the default (create) or the stored value (update) |
+
+Before this rule a blank non-nullable text was sent as `null`, which Prisma refused, and the save failed with the
+generic "An unexpected error occurred" (Issue #1437). Child rows already leave a blank field with a default out.
+
 ### Field and entity names
 
 Field labels and entity names come from the same dictionary words the Web screens show: each field spec carries
@@ -714,7 +729,7 @@ schema's tabs and the entity specs need the fixture entities:
 
 | Mode | Schema of the copy | Specs | Tests |
 |------|--------------------|-------|-------|
-| `fixture` | default plus `code_generator/tests/fixtures/mobile_entity_e2e_gate/` | `entity-crud`, `relation-pickers`, `list-capabilities`, `inline-create-checkout`, `comments`, `approval-actions`, `split-action`, `reservation`, `attachments`, `child-rows`, `entity-select`, `bridge-attachments`, `custom-components`, `url-fields` (14 specs) | 109 |
+| `fixture` | default plus `code_generator/tests/fixtures/mobile_entity_e2e_gate/` | `entity-crud`, `relation-pickers`, `list-capabilities`, `inline-create-checkout`, `comments`, `approval-actions`, `split-action`, `reservation`, `attachments`, `child-rows`, `entity-select`, `bridge-attachments`, `custom-components`, `url-fields` (14 specs) | 111 |
 | `default` | default, unmodified | `audit-log`, `auth`, `drill-down`, `footer-nav`, `header` (5 specs) | 17 |
 | `scheduled` | default plus `code_generator/tests/fixtures/scheduled_task_e2e_gate/`, the test user holds the `ScheduledTaskRunner` role | `scheduled-task` (1 spec) | 6 |
 
@@ -783,14 +798,14 @@ footer with that notice is a connection problem, not missing permissions. `mobil
 these screens.
 
 The fixture mode merges `code_generator/tests/fixtures/mobile_entity_e2e_gate/` (`mobile_note` with full
-CRUD, `mobile_log` list-and-view only, `mobile_task` with a required foreign key, a many-to-many and a one-to-one
+CRUD and a non-nullable `reference` text with an empty default, `mobile_log` list-and-view only, `mobile_task` with a required foreign key, a many-to-many and a one-to-one
 selector to `mobile_group` / `mobile_tag` / `mobile_profile`, `mobile_org_item` with a foreign key to `organization`, `mobile_ticket` with an `x-create-inline` foreign key to `mobile_category`, `mobile_order` with `x-payment`, `mobile_request` with `x-approval`, `mobile_shipment` with `x-approval` and `x-splittable`, `mobile_thread` commentable and list-and-view only, `mobile_invoice` with a child collection) into the copy's schema, as `scripts/compose_child_datagrid_e2e_fixture.py`
 does for the other end-to-end fixtures, and signs in as the seeded administrator.
 
 - `mobile/e2e/entity-crud.spec.ts` covers list paging, create, edit, delete with confirmation, the shared
   validation (no request is sent for an invalid form), a server-side rejection, and every permission-hidden
   action (New, the form without `create`, Edit and Delete on a record the caller cannot change, a
-  list-and-view-only entity); and the field, entity and Search tab names following the language.
+  list-and-view-only entity); a blank non-nullable text saved as `''` on create and on edit; and the field, entity and Search tab names following the language.
 - `mobile/e2e/list-capabilities.spec.ts` covers sorting (the request parameter and the row order), a filter and
   its clearing, the search box, the selection mode with its confirmation, the bulk route call, a refused record and
   the missing `delete` permission.

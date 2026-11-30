@@ -333,7 +333,7 @@ def test_spec_describes_every_kind_and_marks_required(out):
     spec = json.loads(re.search(r'MOBILE_NOTE_FIELDS: FieldSpec\[\] = (\[.*?\n\]);', client, re.S).group(1))
     kinds = {f['key']: f['kind'] for f in spec}
     assert kinds == {
-        'title': 'text', 'details': 'text', 'status': 'enum', 'priority': 'number',
+        'title': 'text', 'details': 'text', 'reference': 'text', 'status': 'enum', 'priority': 'number',
         'amount': 'decimal', 'is_done': 'boolean', 'due_on': 'date',
     }
     required = {f['key'] for f in spec if f['required']}
@@ -1249,4 +1249,32 @@ def test_field_words_ship_per_locale_with_the_english_fallback_left_to_the_looku
     shipped = json.loads(_mobile_messages_json({'en': en, 'ja': ja}, (), ('roomType', 'missing')))
     assert shipped['en']['Fields'] == {'roomType': 'Room Type'}
     assert shipped['ja']['Fields'] == {'roomType': '部屋タイプ'}
+
+
+# --- blank values of non-nullable columns (Issue #1437) -------------------------------------
+
+def test_a_blank_non_nullable_text_is_sent_as_an_empty_string(out):
+    note = json.loads(re.search(r'MOBILE_NOTE_FIELDS: FieldSpec\[\] = (\[.*?\n\]);', _read(out, 'lib/mobile_note/mobile_client.ts'), re.S).group(1))
+    by_key = {f['key']: f for f in note}
+    # `reference String @default("")`: null would be refused by the database (HTTP 500).
+    assert by_key['reference']['blankValue'] == 'empty'
+    assert by_key['reference']['required'] is False
+    # A nullable column keeps sending null; a boolean is never blank.
+    assert 'blankValue' not in by_key['details']
+    assert 'blankValue' not in by_key['priority']
+    assert 'blankValue' not in by_key['is_done']
+    http = _read(out, 'lib/entity-http.ts')
+    assert "spec.blankValue === 'omit'" in http
+    assert "spec.blankValue === 'empty' ? ''" in http
+
+
+def test_blank_value_rule():
+    from mobile_entities import _blank_value, KIND_BOOLEAN, KIND_DATETIME, KIND_ENUM, KIND_NUMBER, KIND_RELATION, KIND_TEXT
+    assert _blank_value({'type': 'string', 'default': ''}, KIND_TEXT) == 'empty'
+    assert _blank_value({'type': ['string', 'null']}, KIND_TEXT) is None
+    assert _blank_value({'type': 'integer', 'default': 0}, KIND_NUMBER) == 'omit'
+    assert _blank_value({'type': 'string', 'enum': ['a'], 'default': 'a'}, KIND_ENUM) == 'omit'
+    assert _blank_value({'type': 'string', 'format': 'date-time'}, KIND_DATETIME) == 'omit'
+    assert _blank_value({'type': 'boolean'}, KIND_BOOLEAN) is None
+    assert _blank_value({'type': 'string'}, KIND_RELATION) is None
 

@@ -153,6 +153,11 @@ export type FieldSpec = {
   custom?: { upsert: boolean; view: boolean };
   /** A credential the API never returns (an upsert-only string such as a password): the detail screen does not list it. */
   writeOnly?: boolean;
+  /**
+   * A non-nullable column left blank: `empty` sends '' (a text column, as the Web form does), `omit` leaves the key
+   * out (the server keeps the default or the stored value). Absent: a blank is sent as null.
+   */
+  blankValue?: 'empty' | 'omit';
 };
 
 /** One row of a `child_rows` field as the form holds it: the saved row's id (absent on a new row) and the field values. */
@@ -215,7 +220,10 @@ export function formDataToBody(
     }
     const raw = formData.get(key);
     if (raw === null) continue;
-    body[spec.kind === 'relation' || spec.kind === 'attachment' ? spec.bodyKey ?? key : key] = fieldBodyValue(spec, String(raw));
+    const bodyKey = spec.kind === 'relation' || spec.kind === 'attachment' ? spec.bodyKey ?? key : key;
+    // A non-nullable column refuses null: a blank text is sent as '', any other blank is left out.
+    if (String(raw) === '' && spec.blankValue === 'omit') continue;
+    body[bodyKey] = String(raw) === '' && spec.blankValue === 'empty' ? '' : fieldBodyValue(spec, String(raw));
   }
   return body;
 }

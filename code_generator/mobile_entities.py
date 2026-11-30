@@ -139,6 +139,24 @@ def entity_label_key(name: str) -> str:
     return f'EntityLabel.{to_camel_case(name)}'
 
 
+def _is_nullable(defn: dict) -> bool:
+    types = defn.get('type')
+    return isinstance(types, list) and 'null' in types
+
+
+def _blank_value(defn: dict, kind: str) -> str | None:
+    """What the form sends for a blank, non-nullable column, or None when a blank is sent as null.
+
+    A non-nullable text column takes the empty string, as the Web Server Action keeps it (`data.get()`
+    is `''`); null would be refused by the database. Any other non-nullable column the form may leave
+    blank has a schema default (a required one is stopped by the required-field check first), so the
+    key is left out and the server keeps the default (create) or the stored value (update).
+    """
+    if _is_nullable(defn) or kind in (KIND_BOOLEAN, KIND_RELATION, KIND_RELATION_MANY, KIND_ATTACHMENT, KIND_CHILD_ROWS):
+        return None
+    return 'empty' if kind == KIND_TEXT else 'omit'
+
+
 def _picker_children(ctx: dict) -> list[dict]:
     """The children that are drawn as pickers: many-to-many lists and attachable one-to-many lists.
 
@@ -660,6 +678,9 @@ def build_mobile_entity_spec(ctx: dict, validation_ctx: dict, title, api_entitie
         # A credential field (upsert-only string, e.g. a password) is never read back: the screens do not list it.
         if is_write_only_prop(props[name]):
             entry['write_only'] = True
+        blank = _blank_value(props[name], entry['kind'])
+        if blank:
+            entry['blank_value'] = blank
     # Foreign keys and one-to-one selectors are columns of the entity, so they take
     # their place among the scalar fields; the Prisma relation field the REST detail
     # embeds is the column name without `_id` (a selector carries its own name).
