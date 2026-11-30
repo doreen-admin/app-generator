@@ -1167,3 +1167,86 @@ def test_row_editor_strings_exist_in_both_locales():
     for locale in ('en', 'ja'):
         common = json.loads((REPO / 'messages' / f'{locale}.json').read_text(encoding='utf-8'))['Common']
         assert 'add' in common and 'delete' in common, locale
+
+
+# --- translated labels (Issue #1436) --------------------------------------------------------
+
+@pytest.fixture(scope='module')
+def out_i18n(tmp_path_factory):
+    """The fixture generated into a project that has the repository's own messages/<locale>.json files."""
+    tmp_path = tmp_path_factory.mktemp('mobile_entities_i18n')
+    (tmp_path / 'prisma').mkdir()
+    shutil.copy(FIXTURE / 'schema.prisma', tmp_path / 'prisma' / 'schema.prisma')
+    shutil.copytree(REPO / 'messages', tmp_path / 'messages')
+    intermediate = tmp_path / 'generated_json_schema.yaml'
+    build_user_schema(FIXTURE / 'json_schema.yaml', FIXTURE / 'schema.prisma', intermediate)
+    generate(str(intermediate), str(tmp_path))
+    return tmp_path
+
+
+def test_each_field_names_the_dictionary_key_the_web_reads(out_i18n):
+    out = out_i18n
+    note = json.loads(re.search(r'MOBILE_NOTE_FIELDS: FieldSpec\[\] = (\[.*?\n\]);', _read(out, 'lib/mobile_note/mobile_client.ts'), re.S).group(1))
+    assert {f['key']: f['labelKey'] for f in note}['is_done'] == 'Fields.isDone'
+    task = json.loads(re.search(r'MOBILE_TASK_FIELDS: FieldSpec\[\] = (\[.*?\n\]);', _read(out, 'lib/mobile_task/mobile_client.ts'), re.S).group(1))
+    by_key = {f['key']: f for f in task}
+    # A foreign key is labelled by its relation name, as generators_i18n writes the key.
+    assert by_key['mobile_group_id']['labelKey'] == 'Fields.mobileGroup'
+    assert by_key['tags']['labelKey'] == 'Fields.tags'
+    # Every key the screens look up exists in the messages the Web generation writes.
+    en = json.loads((out / 'messages/en.json').read_text())
+    for f in note + task:
+        assert f['labelKey'].split('.', 1)[1] in en['Fields'], f['labelKey']
+    assert 'mobileNote' in en['EntityLabel']
+
+
+def test_the_screens_show_the_localized_labels_and_entity_name(out):
+    list_screen = _read(out, 'components/mobile_note/List.tsx')
+    assert 'useLocalizedFields(MOBILE_NOTE_QUERY_FIELDS)' in list_screen
+    assert 'tl("EntityLabel.mobileNote", "Mobile Note")' in list_screen
+    assert 'queryFields.find((f) => f.key === key)' in list_screen
+    for rel in ('FormView', 'FormUpsert'):
+        screen = _read(out, f'components/mobile_note/{rel}.tsx')
+        assert 'MOBILE_NOTE_FIELDS as BASE_FIELDS' in screen, rel
+        assert 'const FIELDS = useLocalizedFields(BASE_FIELDS);' in screen, rel
+    messages = _read(out, 'lib/messages.ts')
+    assert 'export function useLocalizedFields' in messages
+    assert 'localize(field.rowFields, locale)' in messages
+
+
+def test_the_app_ships_the_field_and_entity_words_of_its_screens(out_i18n):
+    bundle = json.loads(re.search(r'const MESSAGES: .*?> = (\{.*?\n\});', _read(out_i18n, 'lib/messages.ts'), re.S).group(1))
+    assert bundle['en']['Fields']['isDone'] == 'Is Done'
+    assert bundle['en']['Fields']['mobileGroup'] == 'Mobile Group'
+    assert bundle['en']['EntityLabel']['mobileNote'] == 'Mobile Note'
+    # Every locale ships the same keys (a missing translation is the English placeholder generate-code writes).
+    assert set(bundle['ja']['Fields']) == set(bundle['en']['Fields'])
+    # The built-in keys still ship.
+    assert bundle['en']['Fields']['comments'] and bundle['en']['EntityLabel']['auditLog']
+
+
+def test_label_keys_cover_row_fields_relation_columns_and_split_parts():
+    from generate import mobile_label_keys
+    spec = {
+        'title_key': 'EntityLabel.shipment',
+        'fields': [
+            {'label_key': 'Fields.lines', 'row_fields': [{'label_key': 'Fields.quantity'}]},
+            {'label_key': 'Fields.kind', 'option_label_keys': ['EntityLabel.purchaseOrder']},
+        ],
+        'relation_columns': [{'label_key': 'Fields.roomType'}],
+        'split': {'quantity_label_key': 'Fields.amount', 'parts': [{'label_key': 'Fields.mobileGroup'}]},
+    }
+    assert mobile_label_keys([spec]) == {
+        'Fields': ('amount', 'kind', 'lines', 'mobileGroup', 'quantity', 'roomType'),
+        'EntityLabel': ('purchaseOrder', 'shipment'),
+    }
+
+
+def test_field_words_ship_per_locale_with_the_english_fallback_left_to_the_lookup():
+    from generate import _mobile_messages_json
+    en = {'Fields': {'roomType': 'Room Type', 'other': 'Other'}, 'EntityLabel': {'auditLog': 'Audit Log'}}
+    ja = {'Fields': {'roomType': '部屋タイプ'}, 'EntityLabel': {}}
+    shipped = json.loads(_mobile_messages_json({'en': en, 'ja': ja}, (), ('roomType', 'missing')))
+    assert shipped['en']['Fields'] == {'roomType': 'Room Type'}
+    assert shipped['ja']['Fields'] == {'roomType': '部屋タイプ'}
+

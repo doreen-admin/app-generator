@@ -117,7 +117,10 @@ export type FieldKind =
 /** One field of an entity's form, as described by the schema. */
 export type FieldSpec = {
   key: string;
+  /** English title of the field; shown when the dictionary has no word for `labelKey`. */
   label: string;
+  /** Dictionary key of the field's label (`Fields.<camelCase>`), the key the Web screens read. */
+  labelKey?: string;
   kind: FieldKind;
   required: boolean;
   readonly: boolean;
@@ -292,6 +295,7 @@ export async function postApprovalAction(
 export type SplitConfig = {
   quantityField: string;
   quantityLabel: string;
+  quantityLabelKey?: string;
   /** Fields every part must specify: a relation field is a picker, any other a text input. */
   parts: FieldSpec[];
   /** Fields of the record forwarded to the part pickers' autocomplete filter. */

@@ -50,6 +50,7 @@ further schema key. An entity is no longer left out of the mobile app only becau
 """
 from __future__ import annotations
 
+from helpers.naming import to_camel_case
 from helpers.schema_helpers import _get_actual_type, is_write_only_prop
 
 # Field kinds the native form widgets know how to draw.
@@ -122,6 +123,20 @@ _APPROVAL_LOCKDOWN_FLAGS = ('has_edit_guard', 'has_delete_guard', 'write_locked_
 
 # At most this many columns appear on a list row.
 MAX_LIST_COLUMNS = 3
+
+
+def field_label_key(name: str) -> str:
+    """The `messages/<locale>.json` key of a field's label: the key the Web screens read (`tf('<camelCase>')`).
+
+    `name` is the name the label is derived from: the column name, or for a foreign key the relation name
+    (the column without `_id`), as `generators_i18n._collect_field_keys` writes them.
+    """
+    return f'Fields.{to_camel_case(name)}'
+
+
+def entity_label_key(name: str) -> str:
+    """The `messages/<locale>.json` key of an entity's name (`EntityLabel.<camelCase>`)."""
+    return f'EntityLabel.{to_camel_case(name)}'
 
 
 def _picker_children(ctx: dict) -> list[dict]:
@@ -414,6 +429,7 @@ def _field_entry(name: str, defn: dict, kind: str, ctx: dict, required: set[str]
     entry = {
         'key': name,
         'label': title(name),
+        'label_key': field_label_key(name),
         'kind': kind,
         'required': name in required,
         'readonly': name in readonly,
@@ -467,9 +483,11 @@ def _relation_entry(rel: dict, ctx: dict, required: set[str], readonly: set[str]
                     relation_name: str, many_to_one: bool = False) -> dict:
     """Field entry for a foreign key or one-to-one selector."""
     name = rel['prop_name']
+    base = name[:-3] if name.endswith('_id') else name
     return {
         'key': name,
-        'label': title(name[:-3] if name.endswith('_id') else name),
+        'label': title(base),
+        'label_key': field_label_key(base),
         'kind': KIND_RELATION,
         'required': name in required,
         'readonly': name in readonly,
@@ -495,6 +513,7 @@ def _attachment_entry(rel: dict, required: set[str], readonly: set[str], title) 
     return {
         'key': name,
         'label': title(rel['relation_name']),
+        'label_key': field_label_key(rel['relation_name']),
         'kind': KIND_ATTACHMENT,
         'required': name in required or bool(rel.get('required')),
         'readonly': name in readonly,
@@ -518,6 +537,7 @@ def _relation_many_entry(child: dict, readonly: set[str], title, parent: str | N
     return {
         'key': name,
         'label': title(name),
+        'label_key': field_label_key(name),
         'kind': KIND_RELATION_MANY,
         'required': False,
         'readonly': name in readonly,
@@ -562,6 +582,7 @@ def _child_rows_entry(child: dict, kinds: dict[str, str], title) -> dict:
     return {
         'key': name,
         'label': title(name),
+        'label_key': field_label_key(name),
         'kind': KIND_CHILD_ROWS,
         'required': False,
         'readonly': False,
@@ -590,12 +611,13 @@ def _split_entry(ctx: dict, entries: dict[str, dict], required: set[str], title)
             parts.append({**entry, 'required': True, 'readonly': False})
         else:
             parts.append({
-                'key': name, 'label': title(name), 'kind': KIND_TEXT, 'required': name in required,
+                'key': name, 'label': title(name), 'label_key': field_label_key(name), 'kind': KIND_TEXT, 'required': name in required,
                 'readonly': False, 'options': [],
             })
     return {
         'quantity_field': quantity,
         'quantity_label': title(quantity),
+        'quantity_label_key': field_label_key(quantity),
         'parts': parts,
         'context_fields': list(ctx['split_config'].get('context_fields') or []),
     }
@@ -684,7 +706,7 @@ def build_mobile_entity_spec(ctx: dict, validation_ctx: dict, title, api_entitie
         if f'{relation}_id' not in fk_names:
             continue
         relation_columns.append({
-            'key': relation, 'label': title(relation), 'kind': KIND_TEXT, 'required': False,
+            'key': relation, 'label': title(relation), 'label_key': field_label_key(relation), 'kind': KIND_TEXT, 'required': False,
             'readonly': True, 'options': [],
         })
         sort_keys.append(relation)
@@ -698,6 +720,7 @@ def build_mobile_entity_spec(ctx: dict, validation_ctx: dict, title, api_entitie
         'name': ctx['parent'],
         'pascal': ctx['parent_pascal'],
         'title': title(ctx['parent']),
+        'title_key': entity_label_key(ctx['parent']),
         'fields': fields,
         'list_keys': list_keys,
         'relation_columns': relation_columns,

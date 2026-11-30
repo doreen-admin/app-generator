@@ -91,8 +91,11 @@ without an icon uses `folder`. Both defaults are constants in `mobile_nav.py`
 ### Labels and language
 
 Labels come from the same derivation as the sidebar (`to_title_case` of the entity or group name) and,
-per locale, from `messages/<locale>.json` (`Nav.groups.<slug>`, `Nav.<camelCaseEntity>`). The language
+per locale, from `messages/<locale>.json` (`Nav.groups.<slug>`, `Nav.<camelCaseEntity>`). The fixed Search tab
+reads `Nav.search` when a project defines it, else `Common.search`, the word every locale file has. The language
 button in the header cycles through the locales found in `messages/`; the choice is stored on the device.
+The entity screens follow the same choice for entity and field names (see
+[Field and entity names](#field-and-entity-names)).
 
 ## Header
 
@@ -553,8 +556,22 @@ sends an instant): the form edits the local time of day as `HH:mm:ss`, and `form
 of that time today (`timeOfDayToInstant()`), while a stored value is shown back as local `HH:mm:ss`. A blank value is not this check's concern: a required field is
 rejected by the required-field check.
 
+### Field and entity names
+
+Field labels and entity names come from the same dictionary words the Web screens show: each field spec carries
+`labelKey` (`Fields.<camelCase>`; a foreign key uses its relation name, `Fields.roomType` for `room_type_id`, as
+`generators_i18n._collect_field_keys` writes the keys) next to its English `label`, and the entity carries
+`EntityLabel.<camelCase>`. The screens resolve them through `mobile/lib/messages.ts`: `useLocalizedFields()` gives the
+list, detail and form screens (and the split section) their field specs with each label in the current language,
+child-row fields included, and `tl(key, fallback)` gives the entity name on the list title and the delete confirmation.
+A word the dictionary does not have falls back to the English title. `generate-code` bundles exactly the `Fields` and
+`EntityLabel` words the screens use (`mobile_label_keys()` in `generate.py`); for a fixture or a new entity the
+non-English files hold the English placeholder until someone translates it (the build log lists those keys). Option
+values of an enum and the built-in validation sentences (`Title is required`, shared with the Web form) are not
+translated by this.
+
 Messages come from `messages/<locale>.json` (`Common`, `Errors`, `ValidationMessages`) through
-`mobile/lib/messages.ts`; field labels are the title-cased column names.
+`mobile/lib/messages.ts`.
 
 ### Permissions
 
@@ -697,7 +714,7 @@ schema's tabs and the entity specs need the fixture entities:
 
 | Mode | Schema of the copy | Specs | Tests |
 |------|--------------------|-------|-------|
-| `fixture` | default plus `code_generator/tests/fixtures/mobile_entity_e2e_gate/` | `entity-crud`, `relation-pickers`, `list-capabilities`, `inline-create-checkout`, `comments`, `approval-actions`, `split-action`, `reservation`, `attachments`, `child-rows`, `entity-select`, `bridge-attachments`, `custom-components` (13 specs) | 103 |
+| `fixture` | default plus `code_generator/tests/fixtures/mobile_entity_e2e_gate/` | `entity-crud`, `relation-pickers`, `list-capabilities`, `inline-create-checkout`, `comments`, `approval-actions`, `split-action`, `reservation`, `attachments`, `child-rows`, `entity-select`, `bridge-attachments`, `custom-components`, `url-fields` (14 specs) | 109 |
 | `default` | default, unmodified | `audit-log`, `auth`, `drill-down`, `footer-nav`, `header` (5 specs) | 17 |
 | `scheduled` | default plus `code_generator/tests/fixtures/scheduled_task_e2e_gate/`, the test user holds the `ScheduledTaskRunner` role | `scheduled-task` (1 spec) | 6 |
 
@@ -773,7 +790,7 @@ does for the other end-to-end fixtures, and signs in as the seeded administrator
 - `mobile/e2e/entity-crud.spec.ts` covers list paging, create, edit, delete with confirmation, the shared
   validation (no request is sent for an invalid form), a server-side rejection, and every permission-hidden
   action (New, the form without `create`, Edit and Delete on a record the caller cannot change, a
-  list-and-view-only entity).
+  list-and-view-only entity); and the field, entity and Search tab names following the language.
 - `mobile/e2e/list-capabilities.spec.ts` covers sorting (the request parameter and the row order), a filter and
   its clearing, the search box, the selection mode with its confirmation, the bulk route call, a refused record and
   the missing `delete` permission.
@@ -934,8 +951,8 @@ undecided. See [dependency-and-resource-controls.md](dependency-and-resource-con
 - The one-to-one bridge grid (`x-bridge`).
 - The paid / waiting status of an `x-payment` record (no REST route exposes it).
 - Native calendar and clock pickers (date, date-time and time fields are typed text with a *Today* / *Now* button).
+- Translated enum option values (a nativeEnum's namespace words) on the entity screens.
 - CSV export and import: the export and import routes accept a mobile access token (`resolveActorId()` in
   `lib/api-auth.ts` dispatches a bearer token by shape), but the app has no CSV screens. Bulk import and export
   stay in the Web admin screens.
-- Translated field labels.
 - A blocking dependency audit of `mobile/` (the `audit-mobile` CI job only reports; see [Dependency audit in CI](#dependency-audit-in-ci)).

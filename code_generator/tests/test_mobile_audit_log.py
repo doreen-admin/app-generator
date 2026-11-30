@@ -99,15 +99,22 @@ def test_audit_log_strings_are_bundled_for_every_locale(out):
             assert bundle[locale]['Errors'][key], (locale, key)
         for key in ('goBack', 'nextPage', 'previousPage'):
             assert bundle[locale]['Common'][key], (locale, key)
-    # Only the keys the screens read (audit log, comment thread, approval section, attachment list) are carried from the larger namespaces.
-    # EntityLabel is carried one key at a time: the audit log screen's, plus the entity-name words an
-    # `x-entity-select` field offers (the fixture's mobile_rule.entity_name).
+    # Only the keys the screens read (audit log, comment thread, approval section, attachment list, and the entity
+    # screens' own field labels and entity names) are carried from the larger namespaces.
+    # EntityLabel is carried one key at a time: the audit log screen's, the entity names of the screens, plus the
+    # entity-name words an `x-entity-select` field offers (the fixture's mobile_rule.entity_name).
     client = _read(out, 'lib/mobile_rule/mobile_client.ts')
     spec = json.loads(re.search(r'MOBILE_RULE_FIELDS: FieldSpec\[\] = (\[.*?\n\]);', client, re.S).group(1))
     offered = {key.removeprefix('EntityLabel.') for f in spec for key in f.get('optionLabelKeys', [])}
     assert offered
-    assert set(bundle['en']['EntityLabel']) == {'auditLog'} | offered
+    clients = list((out / 'mobile' / 'lib').glob('*/mobile_client.ts'))
+    screen_titles = {m for c in (out / 'mobile' / 'components').glob('*/List.tsx')
+                     for m in re.findall(r'tl\("EntityLabel\.(\w+)"', c.read_text())}
+    assert screen_titles
+    assert set(bundle['en']['EntityLabel']) == {'auditLog'} | offered | screen_titles
+    field_labels = {m for c in clients for m in re.findall(r'"labelKey": "Fields\.(\w+)"', c.read_text())}
+    assert field_labels
     assert set(bundle['en']['Fields']) == {
         'action', 'actorUser', 'created_at', 'metadata', 'targetId', 'targetTable',
         'comments', 'approvalRequests', 'approve', 'reject', 'withdraw', 'message', 'images', 'attachments',
-    }
+    } | field_labels

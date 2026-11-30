@@ -1,4 +1,5 @@
 // Generated from messages/<locale>.json: the namespaces the entity screens use.
+import { useMemo } from 'react';
 import { useLocale } from './locale';
 
 type Values = Record<string, string | number>;
@@ -20,7 +21,8 @@ function format(template: string, values?: Values): string {
 /**
  * Translators with the shape the entity hooks take: `terr` is scoped to the
  * `Errors` namespace, `tmsg` is the root translator (it also answers has()).
- * `t` is the root translator for the screens' own strings.
+ * `t` is the root translator for the screens' own strings. `tl` names a field or an
+ * entity: the dictionary's word for `key`, or `fallback` (the English title) when there is none.
  */
 export function useMessages() {
   const { locale } = useLocale();
@@ -29,8 +31,30 @@ export function useMessages() {
     return found === undefined ? key : format(found, values);
   };
   const terr = (key: string, values?: Values): string => t(`Errors.${key}`, values);
+  const tl = (key: string | undefined, fallback: string): string => (key ? lookup(locale, key) ?? fallback : fallback);
   const tmsg = Object.assign((key: string, values?: Values): string => t(key, values), {
     has: (key: string): boolean => lookup(locale, key) !== undefined,
   });
-  return { t, terr, tmsg };
+  return { t, terr, tmsg, tl };
+}
+
+/** What a field label is made of: the English title and the dictionary key of its word. */
+type Labelled = { label: string; labelKey?: string; rowFields?: Labelled[] };
+
+function localize<T extends Labelled>(fields: T[], locale: string): T[] {
+  return fields.map((field) => {
+    const word = field.labelKey ? lookup(locale, field.labelKey) : undefined;
+    const rowFields = field.rowFields ? localize(field.rowFields, locale) : undefined;
+    if (word === undefined && rowFields === undefined) return field;
+    return { ...field, label: word ?? field.label, ...(rowFields ? { rowFields } : {}) } as T;
+  });
+}
+
+/**
+ * The field specs with each `label` in the current language (the `Fields` word the Web screens show), the
+ * English title where the dictionary has none. The same array is returned until the language changes.
+ */
+export function useLocalizedFields<T extends Labelled>(fields: T[]): T[] {
+  const { locale } = useLocale();
+  return useMemo(() => localize(fields, locale), [fields, locale]);
 }

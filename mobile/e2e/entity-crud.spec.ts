@@ -203,3 +203,32 @@ test.describe('Native entity screens: permission-hidden actions', () => {
     await expect(page.getByTestId('entity-setting')).toBeVisible();
   });
 });
+
+test.describe('Entity and field names follow the language (Issue #1436)', () => {
+  // messages/ja.json translates the field words `title` and `status` and the entity word `organization`; a word
+  // the dictionary does not translate (a fixture entity's name) stays the English title.
+  test('the list, form and detail screens show the dictionary words', async ({ page }) => {
+    await openList(page, 'mobile_note');
+    await page.getByTestId('header-locale').click();
+    await expect(page.getByTestId('footer-tab-search')).toContainText('検索');
+    await page.getByTestId('list-sort-toggle').click();
+    await expect(page.getByTestId('list-sort-title')).toHaveText('タイトル');
+    await page.getByTestId('list-filter-toggle').click();
+    await expect(page.getByTestId('list-filter-panel')).toContainText('ステータス');
+    await page.getByTestId('list-new').click();
+    await expect(page.getByTestId('form-new-mobile_note')).toContainText('タイトル');
+    await expect(page.getByTestId('form-new-mobile_note')).not.toContainText('Title');
+    await page.getByTestId('field-title').fill('Japanese labels');
+    await page.getByTestId('field-status-open').click();
+    await page.getByTestId('form-save').click();
+    await expect(page.getByTestId('view-mobile_note')).toContainText('ステータス');
+    await expect(page.getByTestId('view-mobile_note')).not.toContainText('Status');
+    // An entity whose name the dictionary translates.
+    await page.goto('/entity/organization');
+    await expect(page.getByTestId('list-title')).toHaveText('組織');
+    // Back to English.
+    await page.getByTestId('header-locale').click();
+    await expect(page.getByTestId('list-title')).toHaveText('Organization');
+    await expect(page.getByTestId('footer-tab-search')).toContainText('Search');
+  });
+});

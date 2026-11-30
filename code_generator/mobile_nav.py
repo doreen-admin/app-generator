@@ -240,7 +240,8 @@ def build_mobile_nav(
             'kind': 'search',
             'key': 'search',
             'label': 'Search',
-            'labels': _locale_labels(messages, ('Nav', 'search')),
+            # `Nav.search` when a project defines it, else the search word every locale file has (`Common.search`).
+            'labels': {**_locale_labels(messages, ('Common', 'search')), **_locale_labels(messages, ('Nav', 'search'))},
             'icon': _icon(SEARCH_TAB_ICON),
         },
         'icon_substitutions': list(SUBSTITUTED_ICONS),

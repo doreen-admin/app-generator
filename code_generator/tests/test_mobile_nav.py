@@ -242,3 +242,13 @@ def test_scheduled_task_link_follows_the_audit_log_in_the_administration_group()
 def test_scheduled_task_link_is_a_flat_tab_without_an_administration_group():
     nav = build_mobile_nav([_entity('role')], _schema({'role': {}}), include_scheduled_tasks=True)
     assert _keys(nav['tabs']) == ['/role', '/scheduled_task_run']
+
+
+def test_search_tab_label_falls_back_to_the_common_search_word():
+    """Issue #1436: `Nav.search` is not written by the generator; every locale file has `Common.search`."""
+    messages = {'en': {'Common': {'search': 'Search'}}, 'ja': {'Common': {'search': '検索'}}}
+    nav = build_mobile_nav([], _schema({}), messages)
+    assert nav['search_tab']['labels'] == {'en': 'Search', 'ja': '検索'}
+    # A project's own Nav.search still wins.
+    messages['ja']['Nav'] = {'search': 'さがす'}
+    assert build_mobile_nav([], _schema({}), messages)['search_tab']['labels']['ja'] == 'さがす'
