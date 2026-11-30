@@ -39,7 +39,7 @@ import {
 {% if can_delete and has_form_hook %}
 import { getEntityFormErrorMessage } from '@/lib/{{ name }}/use_entity_form';
 {% endif %}
-import { toDisplayText } from '@/components/native/FieldInput';
+import { toDisplayText, toRecordDisplayText } from '@/components/native/FieldInput';
 
 const PAGE_SIZE = 20;
 
@@ -323,7 +323,8 @@ export function {{ pascal }}List() {
 {% endif %}
             {keys.map((key, index) => {
               const spec = fieldOf(key);
-              const text = spec ? toDisplayText(spec, item[key], t) : String(item[key] ?? '-');
+              // A relation column shows the label of the record the REST list embeds under the relation name.
+              const text = spec ? toRecordDisplayText(spec, item, t) : String(item[key] ?? '-');
               return (
                 <Text key={key} style={index === 0 ? styles.rowTitle : styles.rowDetail} testID={`list-cell-${item.id}-${key}`}>
                   {index === 0 ? text : `${spec?.label ?? key}: ${text}`}

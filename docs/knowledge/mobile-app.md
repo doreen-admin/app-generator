@@ -227,7 +227,15 @@ The service still refuses an attach that would break these rules, and the form s
 have native screens of its own.
 
 The detail screen names a relation by the label column (`labelField` of the relationship) of the record the
-REST detail embeds. A list row shows scalar columns only: the REST list does not embed related labels.
+REST detail embeds. A list row does the same for a many-to-one foreign key or a one-to-one selector listed in
+`x-display.table` (by its relation name, `stage`, or its column, `stage_id`): the REST list
+(`GET /api/<entity>`) already embeds each such related record under the relation name (the list getter's
+`include`, the one the Web list uses), so the row shows its label with `toRecordDisplayText()`, as the detail
+screen does, and `-` when the relation is empty (Issue #1447). Many-to-many lists, attachments, child rows and
+credentials are never listed. When no `x-display.table` column can be shown, the row falls back to the plain
+scalar columns, then the relations, and only last to a column a hand-written field component draws (such a column,
+a JSON blob for example, means nothing without its component, which the list does not mount). At most three
+columns are shown; the rule is `_list_keys()` in `code_generator/mobile_entities.py`.
 
 A required foreign key is checked by the same `form_validation.ts` the Web form runs (`Mobile Group is
 required`), before any request. Form state, submit and error mapping stay in `use_entity_form.ts`; the picker
@@ -729,7 +737,7 @@ schema's tabs and the entity specs need the fixture entities:
 
 | Mode | Schema of the copy | Specs | Tests |
 |------|--------------------|-------|-------|
-| `fixture` | default plus `code_generator/tests/fixtures/mobile_entity_e2e_gate/` | `entity-crud`, `relation-pickers`, `list-capabilities`, `inline-create-checkout`, `comments`, `approval-actions`, `split-action`, `reservation`, `attachments`, `child-rows`, `entity-select`, `bridge-attachments`, `custom-components`, `url-fields` (14 specs) | 111 |
+| `fixture` | default plus `code_generator/tests/fixtures/mobile_entity_e2e_gate/` | `entity-crud`, `relation-pickers`, `list-capabilities`, `inline-create-checkout`, `comments`, `approval-actions`, `split-action`, `reservation`, `attachments`, `child-rows`, `entity-select`, `bridge-attachments`, `custom-components`, `url-fields` (14 specs) | 112 |
 | `default` | default, unmodified | `audit-log`, `auth`, `drill-down`, `footer-nav`, `header` (5 specs) | 17 |
 | `scheduled` | default plus `code_generator/tests/fixtures/scheduled_task_e2e_gate/`, the test user holds the `ScheduledTaskRunner` role | `scheduled-task` (1 spec) | 6 |
 
@@ -799,7 +807,7 @@ these screens.
 
 The fixture mode merges `code_generator/tests/fixtures/mobile_entity_e2e_gate/` (`mobile_note` with full
 CRUD and a non-nullable `reference` text with an empty default, `mobile_log` list-and-view only, `mobile_task` with a required foreign key, a many-to-many and a one-to-one
-selector to `mobile_group` / `mobile_tag` / `mobile_profile`, `mobile_org_item` with a foreign key to `organization`, `mobile_ticket` with an `x-create-inline` foreign key to `mobile_category`, `mobile_order` with `x-payment`, `mobile_request` with `x-approval`, `mobile_shipment` with `x-approval` and `x-splittable`, `mobile_thread` commentable and list-and-view only, `mobile_invoice` with a child collection) into the copy's schema, as `scripts/compose_child_datagrid_e2e_fixture.py`
+selector to `mobile_group` / `mobile_tag` / `mobile_profile` (the foreign key and the selector are list columns), `mobile_org_item` with a foreign key to `organization`, `mobile_ticket` with an `x-create-inline` foreign key to `mobile_category`, `mobile_order` with `x-payment`, `mobile_request` with `x-approval`, `mobile_shipment` with `x-approval` and `x-splittable`, `mobile_thread` commentable and list-and-view only, `mobile_invoice` with a child collection) into the copy's schema, as `scripts/compose_child_datagrid_e2e_fixture.py`
 does for the other end-to-end fixtures, and signs in as the seeded administrator.
 
 - `mobile/e2e/entity-crud.spec.ts` covers list paging, create, edit, delete with confirmation, the shared
@@ -809,7 +817,8 @@ does for the other end-to-end fixtures, and signs in as the seeded administrator
 - `mobile/e2e/list-capabilities.spec.ts` covers sorting (the request parameter and the row order), a filter and
   its clearing, the search box, the selection mode with its confirmation, the bulk route call, a refused record and
   the missing `delete` permission.
-- `mobile/e2e/relation-pickers.spec.ts` covers the pickers and the detail screen's links to related records: select, search with the current selection kept,
+- `mobile/e2e/relation-pickers.spec.ts` covers the pickers, the relation columns of a list row (the label of the
+  embedded record, `-` for an empty selector) and the detail screen's links to related records: select, search with the current selection kept,
   the hosting entity and form values sent with the search, the shared required-field check, edit, a
   disabled field without read on the target, clear, a one-to-one already linked elsewhere, adding and
   removing many-to-many records, an emptied set sent as an empty list, a self-referencing one-to-many list

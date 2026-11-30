@@ -641,6 +641,33 @@ def _split_entry(ctx: dict, entries: dict[str, dict], required: set[str], title)
     }
 
 
+def _list_keys(fields: list[dict], table: list[str], scalar_keys: list[str]) -> list[str]:
+    """The columns of a list row: those of `x-display.table` the row can show, else a fallback.
+
+    A row shows scalar columns and many-to-one / one-to-one relations: the REST list embeds each such
+    related record (the list getter's include), so a relation is shown by its label, as on the Web
+    DataGrid. A table column names a relation by its relation name (`stage`) or its column (`stage_id`).
+    Many-to-many lists, attachments, child rows and credentials are never listed.
+
+    Without a usable table column the row falls back to the plain scalar columns, then the relations,
+    and last the columns a hand-written component draws: such a column (a JSON blob, say) is only
+    meaningful through its component, which the list does not mount, so it never becomes the row title
+    while anything else is there.
+    """
+    by_column: dict[str, str] = {}
+    for f in fields:
+        if f['key'] in scalar_keys or f['kind'] == KIND_RELATION:
+            by_column[f['key']] = f['key']
+            if f['kind'] == KIND_RELATION:
+                by_column.setdefault(f['relation_name'], f['key'])
+    keys = list(dict.fromkeys(by_column[c] for c in table if c in by_column))
+    if not keys:
+        custom = {f['key'] for f in fields if f.get('custom')}
+        relations = [f['key'] for f in fields if f['kind'] == KIND_RELATION]
+        keys = ([k for k in scalar_keys if k not in custom] + relations + [k for k in scalar_keys if k in custom]) or [fields[0]['key']]
+    return keys[:MAX_LIST_COLUMNS]
+
+
 def build_mobile_entity_spec(ctx: dict, validation_ctx: dict, title, api_entities: set[str] | None = None) -> dict | None:
     """Field description for an eligible entity, or None.
 
@@ -705,12 +732,9 @@ def build_mobile_entity_spec(ctx: dict, validation_ctx: dict, title, api_entitie
         return None
 
     table = [next(iter(col)) for col in (ctx.get('xdisplay_table') or []) if isinstance(col, dict) and col]
-    # A list row shows scalar columns only: a relation column holds an id, and the
-    # REST list does not embed the related record's label.
     scalar_keys = [f['key'] for f in fields
                    if f['kind'] not in (KIND_RELATION, KIND_RELATION_MANY, KIND_ATTACHMENT, KIND_CHILD_ROWS) and not f.get('write_only')]
-    list_keys = [k for k in table if k in kind_by_field and k in scalar_keys] or scalar_keys or [fields[0]['key']]
-    list_keys = list_keys[:MAX_LIST_COLUMNS]
+    list_keys = _list_keys(fields, table, scalar_keys)
     # The REST list sorts and filters on scalar columns, and on the relation display columns
     # of getters.ts (`sort_filter_relation_fields`): a foreign key shown in x-display.table whose
     # target has a single-column labelField sorts and filters by the related record's label, keyed by

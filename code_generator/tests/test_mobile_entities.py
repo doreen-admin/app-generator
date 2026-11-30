@@ -184,7 +184,7 @@ def test_entity_name_chips_and_texts_read_the_dictionary_not_the_english_title(o
     field_input = _read(out, 'components/native/FieldInput.tsx')
     assert 'spec.optionLabelKeys?.[index]' in field_input
     assert '{optionText(spec, option, t)}' in field_input
-    assert 'toDisplayText(spec, item[key], t)' in _read(out, 'components/mobile_rule/List.tsx')
+    assert 'toRecordDisplayText(spec, item, t)' in _read(out, 'components/mobile_rule/List.tsx')
     assert '<RelationValue spec={spec} record={record} translate={t}' in _read(out, 'components/mobile_rule/FormView.tsx')
 
 
@@ -469,9 +469,17 @@ def test_relation_fields_describe_target_label_and_request_key(out):
     assert 'mobile_group_id: mobileGroupId' in (out / 'app/api/mobile_task/route.ts').read_text()
 
 
-def test_list_row_shows_scalar_columns_only(out):
+def test_list_row_shows_the_relation_columns_of_the_table_by_their_label(out):
+    """Issue #1447: x-display.table lists `mobile_group` (the relation name); the row shows its label."""
     client = _read(out, 'lib/mobile_task/mobile_client.ts')
-    assert 'MOBILE_TASK_LIST_KEYS: string[] = ["title"]' in client
+    assert 'MOBILE_TASK_LIST_KEYS: string[] = ["title", "mobile_group_id"]' in client
+    # The REST list the row reads already embeds the related record under the relation name.
+    getters = (out / 'lib/mobile_task/getters_internal.ts').read_text()
+    page = getters[getters.index('export async function getMobileTaskPage'):]
+    assert 'mobile_group: true' in page[:page.index('return { rows, total, page, pageSize }')]
+    assert 'mobile_group: mobileTask.mobile_group' in page
+    # The row draws a relation by the embedded record's label, as the detail screen does.
+    assert 'toRecordDisplayText(spec, item, t)' in _read(out, 'components/mobile_task/List.tsx')
 
 
 def test_relation_screens_still_use_the_shared_hooks_and_validation(out):
@@ -1167,6 +1175,54 @@ def test_row_editor_strings_exist_in_both_locales():
     for locale in ('en', 'ja'):
         common = json.loads((REPO / 'messages' / f'{locale}.json').read_text(encoding='utf-8'))['Common']
         assert 'add' in common and 'delete' in common, locale
+
+
+# --- list row columns (Issue #1447) ---------------------------------------------------------
+
+def _list_fields():
+    from mobile_entities import KIND_RELATION, KIND_TEXT
+    return {
+        'stage': {'key': 'stage_id', 'kind': KIND_RELATION, 'relation_name': 'stage'},
+        'board': {'key': 'board_id', 'kind': KIND_RELATION, 'relation_name': 'board'},
+        'cleared_at': {'key': 'cleared_at', 'kind': 'datetime'},
+        'best_cost': {'key': 'best_cost', 'kind': 'number'},
+        'layout': {'key': 'layout', 'kind': KIND_TEXT, 'custom': {'upsert': True, 'view': True}},
+        'note': {'key': 'note', 'kind': KIND_TEXT},
+    }
+
+
+def test_a_relation_column_of_the_table_is_listed_by_relation_name_or_column():
+    from mobile_entities import _list_keys
+    f = _list_fields()
+    fields = [f['stage'], f['cleared_at'], f['best_cost']]
+    scalars = ['cleared_at', 'best_cost']
+    assert _list_keys(fields, ['stage', 'cleared_at', 'best_cost'], scalars) == ['stage_id', 'cleared_at', 'best_cost']
+    assert _list_keys(fields, ['stage_id', 'best_cost'], scalars) == ['stage_id', 'best_cost']
+
+
+def test_a_table_of_relations_only_lists_the_relations_not_a_custom_json_column():
+    from mobile_entities import _list_keys
+    f = _list_fields()
+    fields = [f['stage'], f['layout'], f['board']]
+    assert _list_keys(fields, ['stage', 'board'], ['layout']) == ['stage_id', 'board_id']
+
+
+def test_the_fallback_puts_a_custom_component_column_last():
+    from mobile_entities import _list_keys
+    f = _list_fields()
+    # No usable table column: plain scalars first, then relations, the component-drawn column last.
+    assert _list_keys([f['layout'], f['stage'], f['note']], ['unknown'], ['layout', 'note']) == ['note', 'stage_id', 'layout']
+    assert _list_keys([f['layout'], f['stage']], [], ['layout']) == ['stage_id', 'layout']
+
+
+def test_many_to_many_attachment_and_child_columns_are_never_listed():
+    from mobile_entities import _list_keys, KIND_RELATION_MANY, KIND_ATTACHMENT
+    fields = [
+        {'key': 'title', 'kind': 'text'},
+        {'key': 'tags', 'kind': KIND_RELATION_MANY, 'relation_name': 'tags'},
+        {'key': 'file_id', 'kind': KIND_ATTACHMENT, 'relation_name': 'file'},
+    ]
+    assert _list_keys(fields, ['tags', 'file', 'file_id', 'title'], ['title']) == ['title']
 
 
 # --- translated labels (Issue #1436) --------------------------------------------------------

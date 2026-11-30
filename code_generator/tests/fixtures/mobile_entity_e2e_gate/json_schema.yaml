@@ -176,6 +176,8 @@ definitions:
         - title:
             primary: true
         - mobile_group: {}
+        # A nullable one-to-one selector: an empty one shows `-` on the list row.
+        - mobile_profile: {}
     x-relationships:
       tags:
         type: many-to-many
