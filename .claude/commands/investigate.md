@@ -16,7 +16,7 @@ Task: $ARGUMENTS
 - If a proposal would require code changes, present the option(s) with tradeoffs
   but do not implement. Ask whether to proceed; if so, the user will switch to the
   appropriate task type (`/generate-schema`, `/update-generator`, `/add-component`,
-  or `/update-code`).
+  `/update-code`, or `/update-docs` for a documentation-only change).
 
 ## Completion gate
 

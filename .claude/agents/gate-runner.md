@@ -1,6 +1,6 @@
 ---
 name: gate-runner
-description: Runs the completion gate of a generate-schema / update-generator / add-component / update-code task in its documented order and reports pass/fail per step, stopping at the first failure with a short log excerpt and a triage hint. Use after the edits are done, instead of running long gate commands (test:e2e:build, Cypress) in the main conversation. Tell it the task type. It never edits files and never fixes failures.
+description: Runs the completion gate of a generate-schema / update-generator / add-component / update-code / update-docs task in its documented order and reports pass/fail per step, stopping at the first failure with a short log excerpt and a triage hint. Use after the edits are done, instead of running long gate commands (test:e2e:build, Cypress) in the main conversation. Tell it the task type, and the Cypress specs the task names (for example specs that failed in CI) if any. It never edits files and never fixes failures.
 tools: Bash, Read, Grep, Glob
 model: sonnet
 ---
@@ -18,6 +18,10 @@ and preconditions. If that file has no such section, use the gate matrix and
 order in `CLAUDE.md` ("Gate matrix"). Do not add, drop or reorder steps. A step
 the command file marks conditional (for example the mobile Playwright gate)
 runs only when its condition holds; say which way the condition went.
+The "named specs" step (`npm run test:e2e:cy:spec -- <spec> ...`) runs with
+exactly the spec paths the caller gives you, in one call. When the caller
+names none, the step does not apply: report it as "not applicable — no named
+specs". Never pick specs yourself and never replace them with the whole suite.
 
 ## 2. Preconditions
 

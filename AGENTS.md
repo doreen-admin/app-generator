@@ -45,7 +45,7 @@ Dev environment sets no `REDIS_URL` in `.env.development`, so `getRateLimiter()`
 
 ## Task classification
 
-Every request is one of five types. Identify the type before touching anything;
+Every request is one of six types. Identify the type before touching anything;
 if unclear, ask. Each type has its own completion gate.
 
 ### generate-schema
@@ -56,15 +56,7 @@ are **unchanged**.
 
 Use `/generate-schema` slash command. In Codex, use `.codex/prompts/generate-schema.md`.
 
-Gate:
-
-1. `npm run test:e2e:build`  — docker:up:test + generate-code + db:push + db:generate + db:seed-baseline + build
-2. `npm run check:generated` — validates generator-emitted output (run after generate-code inside step 1)
-3. `npm run test:e2e:cy:api` — API Cypress specs only
-4. `npm run lint`
-5. `npm audit --omit=dev --audit-level=high`
-
-(`npm run test:pytest` and `npm run test` are skipped — Python generators and component code unchanged.)
+Gate: the `## Completion gate` section of `.claude/commands/generate-schema.md` (summary in the Gate matrix below).
 
 ### update-generator
 
@@ -74,17 +66,7 @@ under `docs/knowledge/`.
 
 Use `/update-generator` slash command. In Codex, use `.codex/prompts/update-generator.md`.
 
-Gate:
-
-1. `npm run test:pytest`
-2. `npm run test:e2e:build`
-3. `npm run check:generated`
-4. `npm run test:e2e:cy:api`
-5. `npm run test:e2e:cy:ui`
-6. `npm run test:vitest`
-7. `npm run lint`
-8. `npm audit --omit=dev --audit-level=high`
-9. `pip-audit -r requirements.txt`
+Gate: the `## Completion gate` section of `.claude/commands/update-generator.md` (summary in the Gate matrix below).
 
 ### add-component
 
@@ -93,13 +75,7 @@ update the corresponding component test.
 
 Use `/add-component` slash command. In Codex, use `.codex/prompts/add-component.md`.
 
-Gate:
-
-1. `npm run test:e2e:build`
-2. `npm run test` — component tests
-3. `npm run test:e2e:cy:api`
-4. `npm run lint`
-5. `npm audit --omit=dev --audit-level=high`
+Gate: the `## Completion gate` section of `.claude/commands/add-component.md` (summary in the Gate matrix below).
 
 ### update-code
 
@@ -108,12 +84,19 @@ than UI components). May include build config, middleware, auth, etc.
 
 Use `/update-code` slash command. In Codex, use `.codex/prompts/update-code.md`.
 
-Gate:
+Gate: the `## Completion gate` section of `.claude/commands/update-code.md` (summary in the Gate matrix below).
 
-1. `npm run test:e2e:build`
-2. `npm run test:e2e:cy:api`
-3. `npm run lint`
-4. `npm audit --omit=dev --audit-level=high`
+### update-docs
+
+Changes documentation only: the paths CI treats as docs-only (`docs/**` except
+`docs/consumer-commands/**`, `README.md`, `README_ja.md`, `CHANGELOG.md`, `CLAUDE.md`,
+`LICENSE`). `AGENTS.md`, `.claude/**`, `.codex/**` and `docs/consumer-commands/**` are
+update-code. The gate's first step checks the scope mechanically.
+See `docs/knowledge/update-docs-gate.md`.
+
+Use `/update-docs` slash command. In Codex, use `.codex/prompts/update-docs.md`.
+
+Gate: the `## Completion gate` section of `.claude/commands/update-docs.md` (summary in the Gate matrix below).
 
 ### investigate
 
@@ -131,30 +114,28 @@ Gate: none. Cite findings with `file:line` references.
 > human-readable summary and may lag behind the commands files. When
 > in doubt, read the commands file.
 
-| Task type        | pytest | build | check:generated | component test | e2e API | e2e UI | vitest | eslint | npm audit | pip-audit |
-|------------------|:------:|:-----:|:---------------:|:--------------:|:-------:|:------:|:------:|:------:|:---------:|:---------:|
-| generate-schema  | -      | ✓     | ✓               | -              | ✓       | -      | -      | ✓      | ✓         | -         |
-| update-generator | ✓      | ✓     | ✓               | -              | ✓       | ✓      | ✓†     | ✓      | ✓         | ✓         |
-| add-component    | -      | ✓     | -               | ✓              | ✓       | -      | -      | ✓      | ✓         | -         |
-| update-code      | -      | ✓     | -               | -              | ✓       | -      | -      | ✓      | ✓         | -         |
-| investigate      | -      | -     | -               | -              | -       | -      | -      | -      | -         | -         |
-
-† conditional — `npm run test` is skipped when component code is unchanged
-(see `.claude/commands/update-generator.md §Completion gate`).
+| Task type        | lint | pytest | vitest | build + checks | e2e API | e2e UI | audit | readme-sync | other |
+|------------------|:----:|:------:|:------:|:--------------:|:-------:|:------:|:-----:|:-----------:|-------|
+| generate-schema  | ✓    | ✓      | ✓      | ✓              | ✓       | named  | npm   | ✓           |       |
+| update-generator | ✓    | ✓      | ✓      | ✓              | ✓       | ✓      | npm + pip | ✓       | fixture gates, Semgrep, mobile Playwright (path-triggered) |
+| add-component    | ✓    | ✓      | ✓      | ✓              | ✓       | named  | npm   | ✓           |       |
+| update-code      | ✓    | ✓      | ✓      | ✓              | ✓       | named  | npm   | ✓           |       |
+| update-docs      | -    | ✓      | -      | -              | -       | -      | -     | ✓           | docs-only scope check (first) |
+| investigate      | -    | -      | -      | -              | -       | -      | -     | -           |       |
 
 Gate commands:
+- **lint**: `npm run lint` — runs first, before generate-code (`docs/knowledge/lint-gate-must-match-ci-precondition.md`)
 - **pytest**: `npm run test:pytest`
-- **build**: `npm run test:e2e:build` (docker:up:test + generate-code + db:push + db:generate + db:seed-baseline + build)
-- **check:generated**: `npm run check:generated` (run after generate-code; see below)
-- **component test**: `npm run test`
+- **vitest**: `npm run test:vitest`
+- **build + checks**: `npm run test:e2e:build` (docker:up:test + generate-code + db:push + db:generate + db:seed-baseline + build), then `npm run check:generated`, `npm run check:security-matrix`, `npm run check:handwritten-routes`
 - **e2e API**: `npm run test:e2e:cy:api`
-- **e2e UI**: `npm run test:e2e:cy:ui` (non-API Cypress specs: desktop + mobile)
-- **vitest**: `npm run test:vitest` (component/unit tests, non-watch)
-- **eslint**: `npm run lint`
-- **npm audit**: `npm audit --omit=dev --audit-level=high`
-- **pip-audit**: `pip-audit -r requirements.txt`
+- **e2e UI**: `npm run test:e2e:cy:ui` (non-API Cypress specs: desktop + mobile + auth)
+- **named**: `npm run test:e2e:cy:spec -- <spec> ...` — only when the task names failing Cypress specs (for example UI specs that failed in CI) or quotes a CI log naming them; when CI failed but no spec can be identified, ask. See `docs/knowledge/testing-cypress.md` "Re-running named specs".
+- **audit**: `npm audit --omit=dev --audit-level=high` (npm), `pip-audit -r requirements.txt` (pip)
+- **readme-sync**: `npm run check:readme-sync`
+- **docs-only scope check**: `npm run check:docs-only`
 
-Run in the order listed above.
+Run in the order of the `## Completion gate` section of the command file.
 
 See also: [§ Generated-code prerequisites for gates](#generated-code-prerequisites-for-gates) for rules on isolated gate runs.
 
@@ -222,12 +203,12 @@ See also: [§ Gate matrix](#gate-matrix) for the standard sequence.
 - If a generate-schema change starts requiring Python or non-generated TypeScript edits,
   it has become update-generator or add-component — switch gates and announce the change.
 - Slash commands `/generate-schema`, `/update-generator`, `/add-component`, `/update-code`,
-  `/investigate` correspond to the five task types. In Codex, use the matching prompt files
+  `/update-docs`, `/investigate` correspond to the six task types. In Codex, use the matching prompt files
   under `.codex/prompts/` as copyable workflow prompts.
 
 ## Common rules
 
-1. `npm run lint` must pass.
+1. `npm run lint` must pass (every task type whose gate includes it; not update-docs or investigate).
 2. If a gate step fails: investigate root cause → fix → re-run until it passes.
 3. Always maintain compatibility between Prisma schema and JSON schema.
 4. Follow model and field naming conventions (e.g., no models ending with `_detail`).

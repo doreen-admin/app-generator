@@ -47,7 +47,7 @@ Dev environment sets no `REDIS_URL` in `.env.development`, so `getRateLimiter()`
 
 ## Task classification
 
-Every request is one of five types. Identify the type before touching anything;
+Every request is one of six types. Identify the type before touching anything;
 if unclear, ask. Each type has its own completion gate.
 
 ### generate-schema
@@ -80,6 +80,16 @@ than UI components). May include build config, middleware, auth, etc.
 
 Use `/update-code` slash command.
 
+### update-docs
+
+Changes documentation only: the paths CI treats as docs-only (`docs/**` except
+`docs/consumer-commands/**`, `README.md`, `README_ja.md`, `CHANGELOG.md`, `CLAUDE.md`,
+`LICENSE`). `AGENTS.md`, `.claude/**`, `.codex/**` and `docs/consumer-commands/**` are
+update-code. The gate's first step checks the scope mechanically.
+See `docs/knowledge/update-docs-gate.md`.
+
+Use `/update-docs` slash command.
+
 ### investigate
 
 Reading code, answering "how does X work?", or proposing solutions. **No** edits
@@ -89,26 +99,30 @@ Use `/investigate` slash command.
 
 ## Gate matrix
 
-| Task type        | pytest | build | component test | e2e API | eslint |
-|------------------|:------:|:-----:|:--------------:|:-------:|:------:|
-| generate-schema  | -      | ✓     | -              | ✓       | ✓      |
-| update-generator | ✓      | ✓     | -              | ✓       | ✓      |
-| add-component    | -      | ✓     | ✓              | ✓       | ✓      |
-| update-code      | -      | ✓     | -              | ✓       | ✓      |
-| investigate      | -      | -     | -              | -       | -      |
+The canonical gate of each task type is the `## Completion gate` section of
+`.claude/commands/<type>.md` (`gate-runner` runs exactly that). This table summarizes it.
 
-Gate commands:
-- **pytest**: `npm run test:pytest`
-- **build**: `npm run test:e2e:build` (docker:up:test + generate-code + db:push + db:generate + db:seed-baseline + build)
-- **component test**: `npm run test`
-- **e2e API**: `npm run test:e2e:cy:api`
-- **eslint**: `npm run lint`
+| Task type        | lint | pytest | vitest | build + checks | e2e API | e2e UI | audit | readme-sync | other |
+|------------------|:----:|:------:|:------:|:--------------:|:-------:|:------:|:-----:|:-----------:|-------|
+| generate-schema  | ✓    | ✓      | ✓      | ✓              | ✓       | named  | npm   | ✓           |       |
+| update-generator | ✓    | ✓      | ✓      | ✓              | ✓       | ✓      | npm + pip | ✓       | fixture gates, Semgrep, mobile Playwright (path-triggered) |
+| add-component    | ✓    | ✓      | ✓      | ✓              | ✓       | named  | npm   | ✓           |       |
+| update-code      | ✓    | ✓      | ✓      | ✓              | ✓       | named  | npm   | ✓           |       |
+| update-docs      | -    | ✓      | -      | -              | -       | -      | -     | ✓           | docs-only scope check (first) |
+| investigate      | -    | -      | -      | -              | -       | -      | -     | -           |       |
 
-Run in the order listed above (pytest → build → component test → e2e API → eslint).
+- **build + checks**: `npm run test:e2e:build` (docker:up:test + generate-code + db:push + db:generate +
+  db:seed-baseline + build), then `check:generated`, `check:security-matrix`, `check:handwritten-routes`
+- **e2e API**: `npm run test:e2e:cy:api`; **e2e UI**: `npm run test:e2e:cy:ui`
+- **named**: `npm run test:e2e:cy:spec -- <spec> ...` runs only when the task names failing Cypress specs
+  (for example UI specs that failed in CI) or quotes a CI log naming them; when CI failed but no spec can
+  be identified, ask. See `docs/knowledge/testing-cypress.md` "Re-running named specs".
+- **docs-only scope check**: `npm run check:docs-only`
+- Lint runs first, before generate-code (`docs/knowledge/lint-gate-must-match-ci-precondition.md`).
 
 ## Common rules
 
-1. `npm run lint` must pass.
+1. `npm run lint` must pass (every task type whose gate includes it; not update-docs or investigate).
 2. If a gate step fails: investigate root cause → fix → re-run until it passes.
 3. Always maintain compatibility between Prisma schema and JSON schema.
 4. Follow model and field naming conventions (e.g., no models ending with `_detail`).

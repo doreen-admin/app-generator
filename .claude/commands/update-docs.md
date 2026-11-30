@@ -1,0 +1,55 @@
+---
+description: Update documentation only (docs/knowledge, README, CHANGELOG, CLAUDE.md) — docs-only scope check + pytest + README sync gate.
+argument-hint: <change description>
+---
+
+This is an **update-docs** task. Read CLAUDE.md before starting.
+
+Minimum docs to read before starting:
+- CLAUDE.md
+- `docs/knowledge/update-docs-gate.md` (what counts as docs-only, and why this gate is enough)
+- The `docs/knowledge/` files being changed, and any code they describe (docs must match the code)
+
+Task: $ARGUMENTS
+
+## Scope
+
+Only paths that this repo's CI treats as docs-only (`.github/workflows/ci.yml`, `detect-changes` job):
+`docs/**` except `docs/consumer-commands/**`, `README.md`, `README_ja.md`, `CHANGELOG.md`, `CLAUDE.md`,
+`LICENSE`.
+
+Not in scope — use `/update-code` instead: `AGENTS.md`, `.claude/**`, `.codex/**`, `.github/**`,
+`docs/consumer-commands/**` (the gate and CI source distributed to consumers), `scripts/**`, and anything
+else. CI runs the full suite for those, so the local gate must too.
+
+If the docs change shows that code or a generator is wrong, the fix is a separate task of its own type —
+or switch this task to that type and announce it (its gate replaces this one).
+
+## Common rules
+
+1. Follow the docs (`docs/knowledge/` is the source of truth). When a doc you edit contradicts the code,
+   check which one is wrong before editing: a doc changed to describe a bug is worse than a stale doc.
+2. If you discover a new rule or useful skill, update the rule/skill documentation (`learning-observer`).
+3. A README.md change needs the matching README_ja.md change in the same task, and vice versa
+   (`readme-bilingual-sync` skill, `docs/knowledge/readme-en-ja-sync-gate.md`).
+
+## Completion gate
+
+Run in this order:
+
+1. `npm run check:docs-only` — every change on this branch (committed, uncommitted and untracked,
+   against `origin/develop`; pass another base as `npm run check:docs-only -- <ref>`) is on CI's
+   docs-only list. A failure means this is not an update-docs task: switch to `/update-code` and run its
+   gate. Fails closed when the base ref cannot be resolved (`git fetch origin` first).
+2. `npm run test:pytest` — several pytest modules read documentation (`CLAUDE.md`, and tables in
+   `docs/knowledge/`); the list is in `docs/knowledge/update-docs-gate.md`. Run the whole suite, not
+   only those modules, so a module added later is not missed.
+3. `npm run check:readme-sync` — fails closed if this branch's diff touches README.md without also
+   touching README_ja.md (or vice versa). It only proves both were touched; bring the content in line
+   before this step.
+
+Not run, and why (see `docs/knowledge/update-docs-gate.md`): lint (ESLint does not lint `.md`), vitest
+and Cypress (no spec reads `docs/knowledge`, README, CHANGELOG or CLAUDE.md), build, `check:generated`,
+`check:security-matrix`, `check:handwritten-routes` and the audits (no input of theirs is a docs-only
+path). CI's lint, unit-test, pytest and audit jobs still run on the push, and only its E2E jobs are
+skipped — for exactly the paths step 1 allows.

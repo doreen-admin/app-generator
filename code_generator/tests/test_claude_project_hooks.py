@@ -172,6 +172,14 @@ def test_other_task_command_ends_investigate_mode(repo):
     assert run_hook(repo, 'investigate-verify', session).stdout == ''
 
 
+def test_update_docs_command_ends_investigate_mode(repo):
+    session = {'session_id': 's3d'}
+    run_hook(repo, 'investigate-snapshot', {**session, 'prompt': '/investigate X'})
+    (repo / 'tracked.ts').write_text('export const a = 5;\n')
+    run_hook(repo, 'investigate-snapshot', {**session, 'prompt': 'This is an **update-docs** task. Read CLAUDE.md'})
+    assert run_hook(repo, 'investigate-verify', session).stdout == ''
+
+
 # --------------------------------------------------------------------------- session-env
 
 def test_session_env_exports_the_venv(repo, tmp_path):

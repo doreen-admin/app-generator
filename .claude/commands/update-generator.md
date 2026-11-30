@@ -73,6 +73,12 @@ Run in this order:
     README.md without also touching README_ja.md (or vice versa)
 22. `npm run test:e2e:mobile:pw` — **path-triggered**: builds and RUNS the Expo web app in three modes (fixture, default, scheduled) and runs its Playwright specs; about 20 minutes (see below)
 
+**Specs named by the task (for example UI specs that failed in CI)**: steps 17 and 18 already run every
+Cypress spec, so they need no gate step of their own here. While fixing, re-run just those specs after
+`test:e2e:build` with `npm run test:e2e:cy:spec -- <spec> [<spec> ...]` (see
+`docs/knowledge/testing-cypress.md` "Re-running named specs"), and name them in the report's step 17/18
+lines.
+
 **Step 22 (`test:e2e:mobile:pw`, path-triggered)**: unlike steps 2-14, this step runs only when the change
 touches a path the mobile suite exercises. The decision is mechanical, not a judgment call:
 `bash scripts/mobile_pw_gate_applies.sh` (default base `origin/develop`; pass another base ref if the

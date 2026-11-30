@@ -8,7 +8,7 @@ description: |
   task it lists each proposal with its evidence and destination, and applies
   none outside the current change without the user's approval.
   Use during any generate-schema / update-generator / add-component /
-  update-code / investigate task: when the user corrects you ("no, don't…",
+  update-code / update-docs / investigate task: when the user corrects you ("no, don't…",
   "that's wrong", "always…", "we never…"), when a gate fails for a reason the
   docs don't cover, when you find an undocumented rule, and in the CLAUDE.md
   sanity check before stopping.
@@ -78,7 +78,8 @@ List proposals at the end of your final message, after the sanity check:
 ```
 
 When the user approves a proposal, apply it under the matching task type
-(docs and skills: the current edit task, or `/update-code` from investigate;
+(docs and skills: the current edit task, or from investigate `/update-docs`
+for a `docs/knowledge/` page and `/update-code` for a skill or command;
 a hook or check: `/update-code`, or `/update-generator` for a generator
 check), and run that task's gates. When the user declines, drop it and do
 not raise it again in this session.
