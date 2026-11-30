@@ -2,7 +2,7 @@ import { apiFetch, ApiError } from './api-base';
 import type { ActionFailure, ErrorCode, MessageArgs, ValidationReason } from './_errors';
 import type { ModelPermissions } from './authz';
 import type { SortItem } from './_list_query';
-import { timeOfDayToInstant } from './_date_value';
+import { localDateTimeToInstant, timeOfDayToInstant } from './_date_value';
 
 export type { SortItem };
 
@@ -117,7 +117,10 @@ export type FieldKind =
 /** One field of an entity's form, as described by the schema. */
 export type FieldSpec = {
   key: string;
+  /** English title of the field; shown when the dictionary has no word for `labelKey`. */
   label: string;
+  /** Dictionary key of the field's label (`Fields.<camelCase>`), the key the Web screens read. */
+  labelKey?: string;
   kind: FieldKind;
   required: boolean;
   readonly: boolean;
@@ -150,6 +153,11 @@ export type FieldSpec = {
   custom?: { upsert: boolean; view: boolean };
   /** A credential the API never returns (an upsert-only string such as a password): the detail screen does not list it. */
   writeOnly?: boolean;
+  /**
+   * A non-nullable column left blank: `empty` sends '' (a text column, as the Web form does), `omit` leaves the key
+   * out (the server keeps the default or the stored value). Absent: a blank is sent as null.
+   */
+  blankValue?: 'empty' | 'omit';
 };
 
 /** One row of a `child_rows` field as the form holds it: the saved row's id (absent on a new row) and the field values. */
@@ -161,6 +169,8 @@ function fieldBodyValue(spec: FieldSpec, text: string): unknown {
   if (spec.kind === 'boolean') return text === 'true';
   if (text === '') return null;
   if (spec.kind === 'time') return timeOfDayToInstant(text) ?? text;
+  // The form holds a date-time as local text; the API stores the UTC instant.
+  if (spec.kind === 'datetime') return localDateTimeToInstant(text) ?? text;
   // The API hands the value to Prisma, which wants a full instant; the Web form reads a date as UTC midnight.
   if (spec.kind === 'date') return /^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00.000Z` : text;
   if (spec.kind === 'number' || (spec.kind === 'enum' && spec.numericEnum)) return Number(text);
@@ -212,7 +222,10 @@ export function formDataToBody(
     }
     const raw = formData.get(key);
     if (raw === null) continue;
-    body[spec.kind === 'relation' || spec.kind === 'attachment' ? spec.bodyKey ?? key : key] = fieldBodyValue(spec, String(raw));
+    const bodyKey = spec.kind === 'relation' || spec.kind === 'attachment' ? spec.bodyKey ?? key : key;
+    // A non-nullable column refuses null: a blank text is sent as '', any other blank is left out.
+    if (String(raw) === '' && spec.blankValue === 'omit') continue;
+    body[bodyKey] = String(raw) === '' && spec.blankValue === 'empty' ? '' : fieldBodyValue(spec, String(raw));
   }
   return body;
 }
@@ -292,6 +305,7 @@ export async function postApprovalAction(
 export type SplitConfig = {
   quantityField: string;
   quantityLabel: string;
+  quantityLabelKey?: string;
   /** Fields every part must specify: a relation field is a picker, any other a text input. */
   parts: FieldSpec[];
   /** Fields of the record forwarded to the part pickers' autocomplete filter. */

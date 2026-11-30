@@ -11,6 +11,8 @@ model mobile_note {
   id         String           @id @default(cuid())
   title      String
   details    String?
+  // Non-nullable text with a default: a blank value is saved as '' (Issue #1437).
+  reference  String           @default("")
   status     MobileNoteStatus
   priority   Int?
   amount     Decimal?         @db.Decimal(10, 2)
@@ -36,6 +38,7 @@ model mobile_note {
 model mobile_log {
   id         String   @id @default(cuid())
   message    String
+  logged_at  DateTime? @db.Timestamptz(0)
   created_at DateTime @default(now()) @db.Timestamptz(0)
   updated_at DateTime @updatedAt @db.Timestamptz(0)
   creator_id String
@@ -43,6 +46,7 @@ model mobile_log {
   updater_id String
   updater    user     @relation("MobileLogUpdater", fields: [updater_id], references: [id])
   @@index([message])
+  @@index([logged_at])
   @@index([creator_id])
   @@index([updater_id])
 }

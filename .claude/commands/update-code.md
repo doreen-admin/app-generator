@@ -43,6 +43,7 @@ Run in this order:
 4b. `npm run check:security-matrix` — every cell of the security matrix has a test marker or a reasoned allowlist entry (`docs/knowledge/security-test-matrix.md`); needs the `.security-manifest.json` that step `test:e2e:build` writes
 4c. `npm run check:handwritten-routes` — every hand-written API route that writes has a permission check and rate limiting
 5. `npm run test:e2e:cy:api` — API Cypress specs only
+5a. `npm run test:e2e:cy:spec -- <spec> [<spec> ...]` — **conditional**: only the Cypress specs the task names (see step 5a below)
 6. `npm audit --omit=dev --audit-level=high`
 7. `npm run check:readme-sync` — fails closed if this branch's diff touches
    README.md without also touching README_ja.md (or vice versa)
@@ -63,6 +64,18 @@ Steps 2 and 3 run unconditionally, with no "unless affected" exemption: CI's
 no path filter, so a local gate that conditionally skips either can go green
 while CI goes red on the same commit (see
 `docs/knowledge/gate-exemption-must-be-machine-checkable.md` — cmd_498).
+
+**Step 5a (named specs, conditional)** re-runs the Cypress specs the task
+names — typically UI specs that failed in CI, which this gate's API-only step
+5 never runs. The step applies when the task text names spec files, or
+quotes or links a CI run whose Cypress log names failing specs (the
+`cypress/e2e/...cy.ts` rows of the "Run Finished" table): run all of them in
+one call. If the task says an E2E or UI test failed in CI but no spec can be
+identified from what you have, ask the user for the spec or the CI log — do
+not drop the step. Otherwise it does not apply; say so in the report. Run it
+as often as needed while fixing; the gate run is the one after the final
+`test:e2e:build`. A skipped or pending test in a named spec is a failure. See
+`docs/knowledge/testing-cypress.md` "Re-running named specs".
 
 Step 7 only proves both README files were touched, not that their content
 actually agrees — if this task's diff includes a README.md change, bring

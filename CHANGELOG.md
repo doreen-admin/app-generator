@@ -28,6 +28,14 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   (`project create`, `env add/rm --environment`, `env rm --confirm-name`). Tests: `scripts/vercel-blob-setup.test.ts`.
   See `docs/knowledge/attachment-storage.md`.
 
+### Internal
+- New `update-docs` task type (`/update-docs`, consumers: `docs/consumer-commands/update-docs.md`): a docs-only
+  change runs a scope check against CI's docs-only list (`npm run check:docs-only`), pytest and the README sync
+  check instead of the full build and Cypress gate. See `docs/knowledge/update-docs-gate.md`.
+- `npm run test:e2e:cy:spec -- <spec>` re-runs only the named Cypress specs, and the update-code, add-component and
+  generate-schema gates (and the consumer gates) run it when the task names specs that failed in CI. See
+  `docs/knowledge/testing-cypress.md` "Re-running named specs".
+
 ## [7.0.2] - 2026-11-25
 ### Security
 - **Code scanning alerts fixed** Python packages, Dependabot, and other security / CI related configurations are updated. As a result, majority of code scanning issues will be solved. 

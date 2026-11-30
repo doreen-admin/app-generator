@@ -51,9 +51,9 @@ IGNORED_PREFIXES = ('.claude/worktrees/',)
 INVESTIGATE_RE = re.compile(
     r"^\s*/investigate\b|<command-name>/?investigate</command-name>|This is an \*\*investigate\*\* task")
 OTHER_TASK_RE = re.compile(
-    r"^\s*/(?:generate-schema|update-generator|add-component|update-code)\b"
-    r"|<command-name>/?(?:generate-schema|update-generator|add-component|update-code)</command-name>"
-    r"|This is an \*\*(?:generate-schema|update-generator|add-component|update-code)\*\* task")
+    r"^\s*/(?:generate-schema|update-generator|add-component|update-code|update-docs)\b"
+    r"|<command-name>/?(?:generate-schema|update-generator|add-component|update-code|update-docs)</command-name>"
+    r"|This is an \*\*(?:generate-schema|update-generator|add-component|update-code|update-docs)\*\* task")
 
 
 # --------------------------------------------------------------------------- helpers

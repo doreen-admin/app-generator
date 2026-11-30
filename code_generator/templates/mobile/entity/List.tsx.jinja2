@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { router } from 'expo-router';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useMessages } from '@/lib/messages';
+import { useLocalizedFields, useMessages } from '@/lib/messages';
 import type { PageOpts, SortItem } from '@/lib/entity-http';
 import { toListFieldSpec } from '@/lib/label-spec';
 import {
@@ -39,7 +39,7 @@ import {
 {% if can_delete and has_form_hook %}
 import { getEntityFormErrorMessage } from '@/lib/{{ name }}/use_entity_form';
 {% endif %}
-import { toDisplayText } from '@/components/native/FieldInput';
+import { toDisplayText, toRecordDisplayText } from '@/components/native/FieldInput';
 
 const PAGE_SIZE = 20;
 
@@ -52,7 +52,10 @@ const LIST_QUERY_SPEC: ListQuerySpec = {
 };
 
 export function {{ pascal }}List() {
-  const { t, terr{% if can_delete and has_form_hook %}, tmsg{% endif %} } = useMessages();
+  const { t, tl, terr{% if can_delete and has_form_hook %}, tmsg{% endif %} } = useMessages();
+  // Field labels in the current language; the English titles where the dictionary has no word.
+  const queryFields = useLocalizedFields({{ const_name }}_QUERY_FIELDS);
+  const entityTitle = tl({{ title_key | tojson }}, {{ title | tojson }});
   const [rows, setRows] = useState<{{ pascal }}[]>([]);
   const [total, setTotal] = useState(0);
   // The REST list is zero-based: page 0 is the first page.
@@ -163,13 +166,13 @@ export function {{ pascal }}List() {
     router.push(`/entity/{{ name }}/${id}/edit` as never);
 {% endif %}
   };
-  const fieldOf = (key: string) => {{ const_name }}_QUERY_FIELDS.find((f) => f.key === key);
+  const fieldOf = (key: string) => queryFields.find((f) => f.key === key);
 
   return (
     <View style={styles.container} testID="list-{{ name }}">
       <View style={styles.titleRow}>
         <Text style={styles.title} testID="list-title">
-          {{ title }}
+          {entityTitle}
         </Text>
 {% if can_new %}
         {canCreate ? (
@@ -282,7 +285,7 @@ export function {{ pascal }}List() {
       ) : null}
       {confirming ? (
         <View style={styles.confirm} testID="list-bulk-confirm">
-          <Text>{t('Common.deleteMessage', { entity: {{ title | tojson }} })}</Text>
+          <Text>{t('Common.deleteMessage', { entity: entityTitle })}</Text>
           <View style={styles.toolbar}>
             <Pressable style={styles.danger} onPress={confirmBulkDelete} testID="list-bulk-confirm-yes">
               <Text style={styles.primaryText}>{t('Common.delete')}</Text>
@@ -320,7 +323,8 @@ export function {{ pascal }}List() {
 {% endif %}
             {keys.map((key, index) => {
               const spec = fieldOf(key);
-              const text = spec ? toDisplayText(spec, item[key], t) : String(item[key] ?? '-');
+              // A relation column shows the label of the record the REST list embeds under the relation name.
+              const text = spec ? toRecordDisplayText(spec, item, t) : String(item[key] ?? '-');
               return (
                 <Text key={key} style={index === 0 ? styles.rowTitle : styles.rowDetail} testID={`list-cell-${item.id}-${key}`}>
                   {index === 0 ? text : `${spec?.label ?? key}: ${text}`}

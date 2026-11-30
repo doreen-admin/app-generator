@@ -2,7 +2,7 @@ import { useRef, useState, type ComponentType } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useMessages } from '@/lib/messages';
 import type { ChildRowState, FieldKind, FieldSpec, RelationRow } from '@/lib/entity-http';
-import { DATE_VALUE_HINTS, instantToTimeOfDay, currentDateValue, isValidDateValue, normalizeDateValue, type DateValueFormat } from '@/lib/_date_value';
+import { DATE_VALUE_HINTS, instantToLocalDateTime, instantToTimeOfDay, toLocalDateTimeText, currentDateValue, isValidDateValue, normalizeDateValue, type DateValueFormat } from '@/lib/_date_value';
 import { RelationPicker, relationLabel, type InlineCreateProps } from '@/components/native/RelationPicker';
 {% if has_attachment %}
 import { AttachmentInput } from '@/components/native/AttachmentInput';
@@ -26,8 +26,13 @@ const DATE_SHORTCUT_LABELS: Record<DateValueFormat, string> = { date: 'Today', '
 
 /**
  * Date, date-time and time input. Validates with the same rules as the Web form and the API
- * (lib/_date_value.ts), stores the shared value shape, and shows a field-level error on blur.
+ * (lib/_date_value.ts) and shows a field-level error on blur. A date-time is typed and shown in local time
+ * (`YYYY-MM-DD HH:mm:ss`); the request carries the UTC instant (formDataToBody). A date has no time zone.
  */
+function normalizeInput(format: DateValueFormat, text: string): string | null {
+  return format === 'date-time' ? toLocalDateTimeText(text) : normalizeDateValue(format, text);
+}
+
 function DateValueInput({ spec, format, value, onChange, locked }: {
   spec: FieldSpec;
   format: DateValueFormat;
@@ -40,8 +45,8 @@ function DateValueInput({ spec, format, value, onChange, locked }: {
   const invalid = text.trim() !== '' && !isValidDateValue(format, text);
   const commit = () => {
     setTouched(true);
-    const normalized = normalizeDateValue(format, text);
-    // Valid text is rewritten to the shared shape; invalid text is kept so submit is blocked.
+    const normalized = normalizeInput(format, text);
+    // Valid text is rewritten to the input's shape; invalid text is kept so submit is blocked.
     if (normalized !== null && normalized !== text) onChange(normalized);
   };
   return (
@@ -60,7 +65,7 @@ function DateValueInput({ spec, format, value, onChange, locked }: {
         />
         {locked ? null : (
           <Pressable
-            onPress={() => { setTouched(true); onChange(currentDateValue(format)); }}
+            onPress={() => { setTouched(true); onChange(normalizeInput(format, currentDateValue(format)) ?? currentDateValue(format)); }}
             style={styles.chip}
             testID={`field-${spec.key}-now`}
           >
@@ -88,6 +93,8 @@ export function toFieldState(spec: FieldSpec, value: unknown): FieldValueState {
   if (value === null || value === undefined) return '';
   if (spec.kind === 'date') return String(value).slice(0, 10);
   if (spec.kind === 'time') return instantToTimeOfDay(String(value));
+  // The stored UTC instant is edited as local time.
+  if (spec.kind === 'datetime') return toLocalDateTimeText(String(value)) ?? String(value);
   return String(value);
 }
 
@@ -129,6 +136,8 @@ export function toDisplayText(spec: FieldSpec, value: unknown, translate?: Trans
   if (spec.kind === 'enum') return optionText(spec, String(value), translate);
   if (spec.kind === 'date') return String(value).slice(0, 10);
   if (spec.kind === 'time') return instantToTimeOfDay(String(value));
+  // The REST JSON carries a UTC instant; it is shown in the device's local time, as the Web shows it.
+  if (spec.kind === 'datetime') return instantToLocalDateTime(String(value));
   return String(value);
 }
 

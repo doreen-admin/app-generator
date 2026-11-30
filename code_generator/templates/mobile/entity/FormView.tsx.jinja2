@@ -1,7 +1,7 @@
 import { {% if custom_fields | selectattr('custom.view') | list %}createElement, {% endif %}useEffect, useState } from 'react';
 import { router{% if is_payment %}, useLocalSearchParams{% endif %} } from 'expo-router';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useMessages } from '@/lib/messages';
+import { useLocalizedFields, useMessages } from '@/lib/messages';
 import type { ModelPermissions } from '@/lib/authz';
 import { useEntityCapabilities } from '@/lib/{{ name }}/use_entity_capabilities';
 import {
@@ -17,7 +17,7 @@ import {
 {% if can_delete %}
   remove{{ pascal }},
 {% endif %}
-  {{ const_name }}_FIELDS as FIELDS,
+  {{ const_name }}_FIELDS as BASE_FIELDS,
   type {{ pascal }},
 } from '@/lib/{{ name }}/mobile_client';
 {% if has_form_hook %}
@@ -66,7 +66,9 @@ const REACTION_TYPES: string[] = {{ reaction_types_json }};
 {% endif %}
 
 export function {{ pascal }}FormView({ id }: { id: string }) {
-  const { t, terr{% if has_form_hook %}, tmsg{% endif %} } = useMessages();
+  const { t, {% if can_delete %}tl, {% endif %}terr{% if has_form_hook %}, tmsg{% endif %} } = useMessages();
+  // Field labels in the current language; the English titles where the dictionary has no word.
+  const FIELDS = useLocalizedFields(BASE_FIELDS);
   const [record, setRecord] = useState<{{ pascal }} | null>(null);
   const [permissions, setPermissions] = useState<ModelPermissions | undefined>(undefined);
   const [state, setState] = useState<'loading' | 'ready' | 'missing'>('loading');
@@ -213,7 +215,7 @@ export function {{ pascal }}FormView({ id }: { id: string }) {
 {% if can_delete %}
       {confirming ? (
         <View style={styles.confirm} testID="view-delete-confirm">
-          <Text>{t('Common.deleteMessage', { entity: {{ title | tojson }} })}</Text>
+          <Text>{t('Common.deleteMessage', { entity: tl({{ title_key | tojson }}, {{ title | tojson }}) })}</Text>
           <View style={styles.actions}>
             <Pressable style={styles.danger} onPress={confirmDelete} testID="view-delete-confirm-yes">
               <Text style={styles.primaryText}>{t('Common.delete')}</Text>

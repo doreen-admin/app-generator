@@ -1120,6 +1120,7 @@ _MOBILE_MESSAGE_NAMESPACES = ('Common', 'Errors', 'ValidationMessages', 'Payment
 
 # Single keys of the namespaces too large to ship whole (`Fields` holds every field label, `EntityLabel`
 # every entity name): the comment thread, the approval section and the built-in audit log screens read these.
+# The labels of the entity screens' own fields and the entity names are added per app (`mobile_label_keys`).
 _MOBILE_MESSAGE_KEYS = {
     'EntityLabel': ('auditLog',),
     'Fields': (
@@ -1134,10 +1135,44 @@ def _render_timezone_ts(env: Environment) -> str:
     return _render(env, 'timezone.ts.jinja2', {'timezones': TIMEZONES, 'default_member': DEFAULT_MEMBER})
 
 
-def _mobile_messages_json(messages: dict, entity_label_keys: tuple[str, ...] = ()) -> str:
-    """The messages the app ships. `entity_label_keys` adds the EntityLabel words of the entity names an
-    `x-entity-select` field offers, on top of the single keys every app reads."""
-    keys_by_ns = {**_MOBILE_MESSAGE_KEYS, 'EntityLabel': (*_MOBILE_MESSAGE_KEYS['EntityLabel'], *entity_label_keys)}
+def mobile_label_keys(mobile_specs: list[dict]) -> dict[str, tuple[str, ...]]:
+    """The `Fields` and `EntityLabel` keys the entity screens look up, by namespace (without the prefix).
+
+    Every field label (including child-row fields, the list-only relation columns and the split section's
+    fields) and every entity name; `x-entity-select` option words are `EntityLabel` keys too.
+    """
+    keys: dict[str, set[str]] = {'Fields': set(), 'EntityLabel': set()}
+
+    def add(dotted: str | None) -> None:
+        if not dotted or '.' not in dotted:
+            return
+        namespace, key = dotted.split('.', 1)
+        if namespace in keys:
+            keys[namespace].add(key)
+
+    def add_field(f: dict) -> None:
+        add(f.get('label_key'))
+        for option_key in f.get('option_label_keys', []):
+            add(option_key)
+        for row in f.get('row_fields') or []:
+            add_field(row)
+
+    for spec in mobile_specs:
+        add(spec.get('title_key'))
+        for f in [*spec['fields'], *spec.get('relation_columns', []), *((spec.get('split') or {}).get('parts') or [])]:
+            add_field(f)
+        add((spec.get('split') or {}).get('quantity_label_key'))
+    return {ns: tuple(sorted(v)) for ns, v in keys.items()}
+
+
+def _mobile_messages_json(messages: dict, entity_label_keys: tuple[str, ...] = (), field_keys: tuple[str, ...] = ()) -> str:
+    """The messages the app ships. `entity_label_keys` adds EntityLabel words (the entity names of the screens
+    and of the options an `x-entity-select` field offers) and `field_keys` the Fields words of the screens'
+    field labels, on top of the single keys every app reads."""
+    keys_by_ns = {
+        'EntityLabel': (*_MOBILE_MESSAGE_KEYS['EntityLabel'], *entity_label_keys),
+        'Fields': (*_MOBILE_MESSAGE_KEYS['Fields'], *field_keys),
+    }
     return json.dumps({
         locale: {
             **{ns: bundle[ns] for ns in _MOBILE_MESSAGE_NAMESPACES if isinstance(bundle.get(ns), dict)},
@@ -1188,7 +1223,8 @@ def resolve_mobile_view_links(mobile_specs: list[dict]) -> None:
 def _mobile_field_json(f: dict) -> dict:
     """A field entry of the mobile spec as the `FieldSpec` the app reads."""
     return {
-        'key': f['key'], 'label': f['label'], 'kind': f['kind'], 'required': f['required'],
+        'key': f['key'], 'label': f['label'], **({'labelKey': f['label_key']} if f.get('label_key') else {}),
+        'kind': f['kind'], 'required': f['required'],
         'readonly': f['readonly'], 'options': f['options'], 'optionLabels': f.get('option_labels', []), 'optionLabelKeys': f.get('option_label_keys', []), 'numericEnum': f.get('numeric_enum', False),
         **(
             {
@@ -1205,6 +1241,8 @@ def _mobile_field_json(f: dict) -> dict:
         **({'custom': f['custom']} if f.get('custom') else {}),
         **({'writeOnly': True} if f.get('write_only') else {}),
         **({'defaultValue': f['default_value']} if 'default_value' in f else {}),
+        # A blank value of a non-nullable column: sent as '' (text) or left out (the server keeps the default).
+        **({'blankValue': f['blank_value']} if f.get('blank_value') else {}),
         # A one-to-many child collection: the row editor draws these fields for each row.
         **(
             {'relationName': f['relation_name'], 'bodyKey': f['body_key'], 'rowFields': [_mobile_field_json(r) for r in f['row_fields']]}
@@ -1231,6 +1269,7 @@ def generate_mobile_entity(spec: dict, ctx: dict, schema: dict, mobile_dir: Path
             {
                 'quantityField': split['quantity_field'],
                 'quantityLabel': split['quantity_label'],
+                'quantityLabelKey': split['quantity_label_key'],
                 'parts': [_mobile_field_json(f) for f in split['parts']],
                 'contextFields': split['context_fields'],
             },
@@ -1343,6 +1382,7 @@ def generate_mobile_target(
         entities, schema, messages, include_audit_log=True, include_scheduled_tasks=has_scheduled_tasks,
     )
     search_label_keys = {t: to_camel_case(t) for t in search_entity_types or []}
+    label_keys = mobile_label_keys(mobile_specs or [])
     locales = sorted(messages) or ['en']
     if 'en' in locales:
         locales = ['en'] + [loc for loc in locales if loc != 'en']
@@ -1353,10 +1393,11 @@ def generate_mobile_target(
         'tabs_json': json.dumps(nav['tabs'], indent=2, ensure_ascii=False),
         'search_tab_json': json.dumps(nav['search_tab'], indent=2, ensure_ascii=False) if has_search else 'null',
         'locales_json': json.dumps(locales),
-        'messages_json': _mobile_messages_json(messages, tuple(sorted({
-            key.removeprefix('EntityLabel.')
-            for spec in mobile_specs or [] for f in spec['fields'] for key in f.get('option_label_keys', [])
-        } | set(search_label_keys.values())))),
+        'messages_json': _mobile_messages_json(
+            messages,
+            tuple(sorted(set(label_keys['EntityLabel']) | set(search_label_keys.values()))),
+            label_keys['Fields'],
+        ),
         # Search result entity type -> the EntityLabel key naming it on the result row.
         'search_labels_json': json.dumps(search_label_keys, indent=2),
         'entities': mobile_specs or [],

@@ -63,6 +63,24 @@ prefix_rule(
 )
 
 prefix_rule(
+    pattern = ["npm", "run", "test:e2e:cy:spec"],
+    decision = "allow",
+    justification = "Conditional named-specs gate step: re-runs only the Cypress specs a task names (generate-schema, add-component, update-code tasks).",
+)
+
+prefix_rule(
+    pattern = ["npm", "run", "check:docs-only"],
+    decision = "allow",
+    justification = "Required docs-only scope check (update-docs tasks).",
+)
+
+prefix_rule(
+    pattern = ["npm", "run", "check:readme-sync"],
+    decision = "allow",
+    justification = "Required README sync gate step.",
+)
+
+prefix_rule(
     pattern = ["npm", "run", "test:e2e:cy:start"],
     decision = "allow",
     justification = "Required full e2e Cypress gate step.",

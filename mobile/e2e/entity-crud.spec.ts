@@ -3,7 +3,7 @@ import { login } from './helpers';
 
 // Runs only against the app built by scripts/run_mobile_entity_playwright.sh,
 // whose schema adds mobile_note (full create / edit / delete) and mobile_log
-// (list and view only, one seeded row) to the default one.
+// (list and view only, one seeded row whose logged_at is 2026-11-29T03:15:00Z) to the default one.
 
 async function openList(page: Page, entity: string) {
   await login(page);
@@ -82,7 +82,7 @@ test.describe('Native entity screens: create, edit, delete, list', () => {
     await page.getByTestId('list-new').click();
     await page.getByTestId('field-title').fill('Bad time');
     await page.getByTestId('field-status-open').click();
-    await expect(page.getByTestId('field-remind_at')).toHaveAttribute('placeholder', 'YYYY-MM-DDTHH:mm:ssZ');
+    await expect(page.getByTestId('field-remind_at')).toHaveAttribute('placeholder', 'YYYY-MM-DD HH:mm:ss');
     await page.getByTestId('field-remind_at').fill('test');
     await page.getByTestId('field-remind_at').blur();
     await expect(page.getByTestId('field-remind_at-error')).toBeVisible();
@@ -96,9 +96,10 @@ test.describe('Native entity screens: create, edit, delete, list', () => {
     await page.getByTestId('list-new').click();
     await page.getByTestId('field-title').fill('With times');
     await page.getByTestId('field-status-open').click();
-    await page.getByTestId('field-remind_at').fill('2026-10-09T12:30:00.000Z');
+    // A date-time is typed in local time; a value without seconds is completed.
+    await page.getByTestId('field-remind_at').fill('2026-10-09 21:30');
     await page.getByTestId('field-remind_at').blur();
-    await expect(page.getByTestId('field-remind_at')).toHaveValue('2026-10-09T12:30:00Z');
+    await expect(page.getByTestId('field-remind_at')).toHaveValue('2026-10-09 21:30:00');
     await page.getByTestId('field-remind_time').fill('08:30');
     await page.getByTestId('field-remind_time').blur();
     await expect(page.getByTestId('field-remind_time')).toHaveValue('08:30:00');
@@ -201,5 +202,138 @@ test.describe('Native entity screens: permission-hidden actions', () => {
     // `setting` has no list screen, so it keeps the placeholder (`user` has native screens: its MfaToggle is a slot).
     await page.goto('/entity/setting');
     await expect(page.getByTestId('entity-setting')).toBeVisible();
+  });
+});
+
+test.describe('A blank text column that is not nullable (Issue #1437)', () => {
+  // mobile_note.reference is `String @default("")`: null is refused by the database, so a blank value
+  // is sent as '' (what the Web form saves), not as null.
+  function captureBodies(page: Page, method: 'POST' | 'PUT') {
+    const bodies: Record<string, unknown>[] = [];
+    void page.route('**/api/mobile_note**', (route) => {
+      const request = route.request();
+      if (request.method() === method && /\/api\/mobile_note(\/[^/?]+)?$/.test(new URL(request.url()).pathname)) {
+        bodies.push(request.postDataJSON() as Record<string, unknown>);
+      }
+      return route.continue();
+    });
+    return bodies;
+  }
+
+  test('a record left blank in that column is saved', async ({ page }) => {
+    const bodies = captureBodies(page, 'POST');
+    await openList(page, 'mobile_note');
+    await createNote(page, 'Blank reference');
+    await expect(page.getByTestId('view-field-reference')).toHaveText('-');
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].reference).toBe('');
+    // A nullable column left blank is still sent as null.
+    expect(bodies[0].details).toBeNull();
+  });
+
+  test('clearing the column on the edit form saves the empty string', async ({ page }) => {
+    await openList(page, 'mobile_note');
+    await page.getByTestId('list-new').click();
+    await page.getByTestId('field-title').fill('Cleared reference');
+    await page.getByTestId('field-status-open').click();
+    await page.getByTestId('field-reference').fill('REF-1');
+    await page.getByTestId('form-save').click();
+    await expect(page.getByTestId('view-field-reference')).toHaveText('REF-1');
+    const bodies = captureBodies(page, 'PUT');
+    await page.getByTestId('view-edit').click();
+    await expect(page.getByTestId('field-reference')).toHaveValue('REF-1');
+    await page.getByTestId('field-reference').fill('');
+    await page.getByTestId('form-save').click();
+    await expect(page.getByTestId('view-field-reference')).toHaveText('-');
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].reference).toBe('');
+  });
+});
+
+test.describe('Date-time values are shown in local time (Issue #1448)', () => {
+  // UTC+9 all year, so the expected text does not depend on the machine the suite runs on.
+  test.use({ timezoneId: 'Asia/Tokyo' });
+
+  test('the list row and the detail screen show the local date and time, not the UTC instant', async ({ page }) => {
+    await openList(page, 'mobile_log');
+    await expect(page.getByTestId('list-cell-log-seed-1-logged_at')).toHaveText('Logged At: 2026-11-29 12:15');
+    await page.getByTestId('list-row-log-seed-1').click();
+    await expect(page.getByTestId('view-field-logged_at')).toHaveText('2026-11-29 12:15');
+  });
+
+  test('a date-time is typed in local time and saved as the UTC instant', async ({ page }) => {
+    const bodies: Record<string, unknown>[] = [];
+    await page.route('**/api/mobile_note', (route) => {
+      if (route.request().method() === 'POST') bodies.push(route.request().postDataJSON() as Record<string, unknown>);
+      return route.continue();
+    });
+    await openList(page, 'mobile_note');
+    await page.getByTestId('list-new').click();
+    await page.getByTestId('field-title').fill('Local reminder');
+    await page.getByTestId('field-status-open').click();
+    await expect(page.getByTestId('field-remind_at')).toHaveAttribute('placeholder', 'YYYY-MM-DD HH:mm:ss');
+    await page.getByTestId('field-remind_at').fill('2026-10-09 21:30:00');
+    await page.getByTestId('form-save').click();
+    await expect(page.getByTestId('view-field-remind_at')).toHaveText('2026-10-09 21:30');
+    // Asia/Tokyo is UTC+9: the instant stored is nine hours earlier.
+    expect(bodies[0].remind_at).toBe('2026-10-09T12:30:00Z');
+    // The edit form shows the stored instant in local time again.
+    await page.getByTestId('view-edit').click();
+    await expect(page.getByTestId('field-remind_at')).toHaveValue('2026-10-09 21:30:00');
+    // An instant typed with an offset is accepted and shown in local time.
+    await page.getByTestId('field-remind_at').fill('2026-10-10T00:00:00Z');
+    await page.getByTestId('field-remind_at').blur();
+    await expect(page.getByTestId('field-remind_at')).toHaveValue('2026-10-10 09:00:00');
+  });
+
+  test('a date is the same calendar day, with no time zone conversion', async ({ page }) => {
+    const bodies: Record<string, unknown>[] = [];
+    await page.route('**/api/mobile_note', (route) => {
+      if (route.request().method() === 'POST') bodies.push(route.request().postDataJSON() as Record<string, unknown>);
+      return route.continue();
+    });
+    await openList(page, 'mobile_note');
+    await page.getByTestId('list-new').click();
+    await page.getByTestId('field-title').fill('Dated note');
+    await page.getByTestId('field-status-open').click();
+    await page.getByTestId('field-due_on').fill('2026-10-09');
+    await page.getByTestId('form-save').click();
+    await expect(page.getByTestId('view-field-due_on')).toHaveText('2026-10-09');
+    expect(bodies[0].due_on).toBe('2026-10-09T00:00:00.000Z');
+  });
+
+  test('an empty date-time still shows -', async ({ page }) => {
+    await openList(page, 'mobile_note');
+    await createNote(page, 'No reminder');
+    await expect(page.getByTestId('view-field-remind_at')).toHaveText('-');
+  });
+});
+
+test.describe('Entity and field names follow the language (Issue #1436)', () => {
+  // messages/ja.json translates the field words `title` and `status` and the entity word `organization`; a word
+  // the dictionary does not translate (a fixture entity's name) stays the English title.
+  test('the list, form and detail screens show the dictionary words', async ({ page }) => {
+    await openList(page, 'mobile_note');
+    await page.getByTestId('header-locale').click();
+    await expect(page.getByTestId('footer-tab-search')).toContainText('検索');
+    await page.getByTestId('list-sort-toggle').click();
+    await expect(page.getByTestId('list-sort-title')).toHaveText('タイトル');
+    await page.getByTestId('list-filter-toggle').click();
+    await expect(page.getByTestId('list-filter-panel')).toContainText('ステータス');
+    await page.getByTestId('list-new').click();
+    await expect(page.getByTestId('form-new-mobile_note')).toContainText('タイトル');
+    await expect(page.getByTestId('form-new-mobile_note')).not.toContainText('Title');
+    await page.getByTestId('field-title').fill('Japanese labels');
+    await page.getByTestId('field-status-open').click();
+    await page.getByTestId('form-save').click();
+    await expect(page.getByTestId('view-mobile_note')).toContainText('ステータス');
+    await expect(page.getByTestId('view-mobile_note')).not.toContainText('Status');
+    // An entity whose name the dictionary translates.
+    await page.goto('/entity/organization');
+    await expect(page.getByTestId('list-title')).toHaveText('組織');
+    // Back to English.
+    await page.getByTestId('header-locale').click();
+    await expect(page.getByTestId('list-title')).toHaveText('Organization');
+    await expect(page.getByTestId('footer-tab-search')).toContainText('Search');
   });
 });

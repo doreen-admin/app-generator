@@ -200,6 +200,34 @@ as an explicit curated addition to `test:e2e:cy:api`, which never matched
 If a future UI regression needs to become a hard gate, add its spec path to the
 `--spec` value in `package.json` directly — no separate config file governs this.
 
+## Re-running named specs (`test:e2e:cy:spec`)
+
+The UI suite is not part of the local gate of `/update-code`, `/add-component` or `/generate-schema`
+(only `/update-generator` runs `test:e2e:cy:ui`), and CI runs every spec. So a UI spec can pass locally and
+fail in CI, in app-generator or — more often — in a consumer. To re-run exactly the specs that failed:
+
+```bash
+npm run test:e2e:cy:spec -- cypress/e2e/import_modal.cy.ts cypress/e2e/mobile/layout.cy.ts
+# from a consumer repo (paths are relative to app-generator/, as in the consumer's CI log):
+npm --prefix app-generator run test:e2e:cy:spec -- cypress/e2e/<spec>.cy.ts
+```
+
+- It runs against the production build of `test:e2e:build`, on `PORT` from `.env.test`, like
+  `test:e2e:cy:api` (`scripts/run-e2e-spec.js` → `scripts/run-e2e.js`). Run `test:e2e:build` first; a
+  generated spec does not exist before generate-code.
+- Arguments are spec files or directories under `cypress/e2e/`, space- or comma-separated. No argument, a
+  glob pattern, a path outside `cypress/e2e/` or a missing path exits 1 instead of running nothing or
+  everything.
+- Like `test:e2e:cy:ui`, its `pre` hook writes the mock-OAuth sentinel; the auth specs also need
+  `MOCK_GOOGLE_OAUTH_TEST=true` in `.env.test.local` and empty `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`
+  (see `.claude/commands/update-generator.md` step 18).
+- Gate use: those command files (and `docs/consumer-commands/{update-code,update-component,generate-schema}.md`)
+  have a conditional "named specs" step that applies when the task names failing specs or quotes or
+  links a CI run whose log names them. To get a UI spec re-run, name the spec or paste the CI log in the
+  task. When the task says CI failed but no spec can be identified, the agent asks instead of skipping the
+  step. The step is conditional on purpose: running the whole UI suite on every task was rejected as too
+  slow for how rarely it catches something the API gate misses.
+
 ---
 
 ## Cypress commands and helpers

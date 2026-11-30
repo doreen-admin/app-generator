@@ -167,13 +167,80 @@ the host.
 
 ## iOS (future steps, not run)
 
-Producing and installing an iOS build is not covered by a verified run. These are the routes and what each needs:
+Producing and installing an iOS build is not covered by a verified run. These are the routes and what each needs
+(all read):
 
-| Route | Needs | Source |
-|---|---|---|
-| Ad hoc build installed on registered iPhones | Paid Apple Developer Program membership, the device UDID registered with `eas device:create`, an EAS build; a new device needs a rebuild or `eas build:resign`; at most 100 iPhones per year | <https://docs.expo.dev/build/internal-distribution/> |
-| Local iOS build | A Mac with Xcode | <https://docs.expo.dev/get-started/set-up-your-environment/> |
-| Expo Go on the iPhone against a development server | Per Expo's current setup page, an Apple Developer Program membership and TestFlight; Expo calls Expo Go a playground that is not meant for production projects | <https://docs.expo.dev/get-started/set-up-your-environment/> |
+| Route | Who can install | Needs | Source |
+|---|---|---|---|
+| App Store | Anyone; Apple states no device or user limit for it | Paid Apple Developer Program membership, an app record in App Store Connect, an App Store build, App Review | <https://docs.expo.dev/submit/ios/>, <https://docs.expo.dev/build/setup/> |
+| TestFlight | Up to 100 internal testers (members of the team in App Store Connect) and up to 10,000 external testers (by email or public link); a tester installs on up to 30 devices | The same App Store build uploaded to App Store Connect; the first build shared with external testers needs Beta App Review | <https://developer.apple.com/testflight/> |
+| Ad hoc build installed on registered iPhones | Only registered devices | Paid Apple Developer Program membership, the device UDID registered with `eas device:create`, an EAS build; a new device needs a rebuild or `eas build:resign` | <https://docs.expo.dev/build/internal-distribution/> |
+| Local iOS build | Depends on the distribution chosen when archiving | A Mac with Xcode | <https://docs.expo.dev/get-started/set-up-your-environment/> |
+| Expo Go on the iPhone against a development server | Developers only; see [Expo Go](#expo-go-against-a-development-server) | Per Expo's current setup page, an Apple Developer Program membership and TestFlight | <https://docs.expo.dev/get-started/set-up-your-environment/> |
+
+**The 100-device limit applies to ad hoc distribution only**, not to the App Store or TestFlight. Apple: "Members of
+the Apple Developer Program [...] can register up to 100 of the following devices, per product family, per
+membership year" (<https://developer.apple.com/help/account/devices/devices-overview/>). Disabling a device during
+the year does not give the slot back; the count is restored at the start of the next membership year.
+
+### App Store and TestFlight with EAS (not run)
+
+The App Store does not need a local build or a Mac. EAS Build makes the build on Expo's macOS servers, and EAS
+Submit uploads it to App Store Connect; Expo: "Expo Submit works on macOS, Linux, and Windows, so you don't need a
+Mac to ship iOS builds" (read: <https://docs.expo.dev/submit/ios/>).
+
+```bash
+eas build --platform ios --profile production      # App Store build on Expo's servers
+eas submit --platform ios                          # upload to App Store Connect
+# or both in one step
+eas build --platform ios --profile production --auto-submit
+```
+
+- `eas submit` asks for the Apple ID on its first run. Without a prompt (CI), give `ascAppId` (the app's Apple ID
+  from App Store Connect, General Information) and either an App Store Connect API key (`ascApiKeyPath`,
+  `ascApiKeyIssuerId`, `ascApiKeyId`) or `appleId` with `EXPO_APPLE_APP_SPECIFIC_PASSWORD` in the `submit` profile
+  of `eas.json` (read).
+- The uploaded build appears in App Store Connect. Add testers there for TestFlight, or submit it for App Review
+  for the App Store. The same build serves both.
+- `eas build --local` and archiving in Xcode are the alternatives; both need a Mac.
+- The generated app is not ready for this yet: it has no `ios.bundleIdentifier`, `ios.buildNumber`, `owner`,
+  `extra.eas.projectId` or `eas.json` (see [the gaps below](#app-configuration-the-generator-does-not-emit)).
+
+### Expo Go against a development server
+
+Expo Go installs nothing of the app on the phone. Metro, started on the development host with `npx expo start`,
+sends the JavaScript to Expo Go, and `EXPO_PUBLIC_API_BASE_URL` is inlined into that JavaScript
+(see [Pointing the app at an API](#pointing-the-app-at-an-api)). **The API URL is therefore set where Metro starts,
+not on the phone**, and Metro has to keep running while the app is used, even when the API is deployed in the cloud.
+
+```bash
+# from mobile/, API deployed (for example on Vercel)
+npm install
+EXPO_PUBLIC_API_BASE_URL=https://<your-app>.vercel.app npx expo start --tunnel
+```
+
+Then scan the QR code: with Expo Go on Android, with the camera app on iOS. Not run as a whole; the facts below are
+read unless marked otherwise.
+
+- Two connections must work: phone to Metro (the JavaScript) and phone to the API (sign-in and data). A cloud API
+  only solves the second.
+- Metro serves over the LAN by default. A host in WSL2 sits behind NAT, so a phone usually cannot reach it by the
+  LAN address; `--tunnel` serves Metro through ngrok and needs `npm i -g @expo/ngrok` once. Tunnel URLs are public
+  and slower (read: <https://docs.expo.dev/more/expo-cli/>).
+- The value can also go in `mobile/.env` (`EXPO_PUBLIC_API_BASE_URL=https://...`). Expo CLI loads `.env` files
+  and inlines `EXPO_PUBLIC_` variables into the bundle unless `EXPO_NO_DOTENV` / `EXPO_NO_CLIENT_ENV_VARS` is set
+  (read). After changing the value, restart Metro; add `--clear` if the old value is still used (not run).
+- Expo Go runs the bundle with `__DEV__` true, so the `https://` check in `lib/api-base.ts` does not apply; a
+  deployed API is HTTPS anyway. A local API over plain HTTP works only where the phone can reach it.
+- The rules of [Pointing the app at an API](#pointing-the-app-at-an-api) apply: no trailing `/`, and a deployment
+  behind Vercel Deployment Protection rejects the requests.
+- Install Expo Go on Android from the Play Store. On iOS, Expo's setup page requires an Apple Developer Program
+  membership: add yourself as an internal tester of Expo Go in App Store Connect and install it through TestFlight,
+  or build it with `npx eas-cli@latest go` (read: <https://docs.expo.dev/get-started/set-up-your-environment/>).
+- Expo Go must support the app's Expo SDK (58, `package.json.jinja2`). Which SDKs a given Expo Go supports is not
+  stated on the pages above; check the version shown in Expo Go.
+- Expo calls Expo Go "limited and not useful for building production-grade projects". It is for development only,
+  not a way to distribute the app.
 
 Expo Go cannot check an app that needs native modules outside Expo Go's bundled set. The generated app uses
 `expo-secure-store`, `expo-local-authentication` and `expo-document-picker`; check the SDK version of the app against

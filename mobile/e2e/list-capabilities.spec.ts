@@ -140,6 +140,8 @@ test.describe('Native list: bulk delete', () => {
     );
     await openList(page);
     await createNote(page, 'No delete', 'open', '1');
+    // Other specs add notes too: narrow the list so the record is on the first page.
+    await page.getByTestId('list-search').fill('No delete');
     await page.getByText('No delete', { exact: true }).first().hover();
     await page.mouse.down();
     await page.waitForTimeout(800);

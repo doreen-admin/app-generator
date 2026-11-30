@@ -1,7 +1,7 @@
 import { {% if custom_fields | selectattr('custom.upsert') | list %}createElement, {% endif %}useEffect, useRef, useState{% if create_fields or (custom_fields | selectattr('custom.upsert') | list) %}, type ComponentType{% endif %} } from 'react';
 import { router } from 'expo-router';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useMessages } from '@/lib/messages';
+import { useLocalizedFields, useMessages } from '@/lib/messages';
 import type { ModelPermissions } from '@/lib/authz';
 import { validateForm } from '@/components/{{ name }}/form_validation';
 import { useEntityCapabilities } from '@/lib/{{ name }}/use_entity_capabilities';
@@ -12,7 +12,7 @@ import {
 {% endif %}
   get{{ pascal }}Permissions,
   upsert{{ pascal }},
-  {{ const_name }}_FIELDS as FIELDS,
+  {{ const_name }}_FIELDS as BASE_FIELDS,
 } from '@/lib/{{ name }}/mobile_client';
 import { FieldInput, toFieldState, type FieldValueState } from '@/components/native/FieldInput';
 {% if row_fields %}
@@ -81,6 +81,8 @@ type Props = {
 export function {{ pascal }}FormUpsert({ id, onCreated, onCancel }: Props) {
   const isEdit = Boolean(id);
   const { t, terr, tmsg } = useMessages();
+  // Field labels in the current language; the English titles where the dictionary has no word.
+  const FIELDS = useLocalizedFields(BASE_FIELDS);
   const [values, setValues] = useState<Record<string, FieldValueState>>(() =>
     Object.fromEntries(FIELDS.map((spec) => [spec.key, toFieldState(spec, null)])),
   );

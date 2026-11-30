@@ -63,9 +63,9 @@ def test_spec_follows_the_rest_list_allow_list_and_kinds(out):
     sort_keys = _keys(literal, 'sortKeys')
     filter_keys = _keys(literal, 'filterKeys')
     # Every scalar column the REST list sorts on, including the audit dates; no record id.
-    assert sort_keys == ['title', 'details', 'status', 'priority', 'amount', 'is_done', 'due_on', 'created_at', 'updated_at']
+    assert sort_keys == ['title', 'details', 'reference', 'status', 'priority', 'amount', 'is_done', 'due_on', 'created_at', 'updated_at']
     # A date column is sort-only; the rest take a filter control.
-    assert filter_keys == ['title', 'details', 'status', 'priority', 'amount', 'is_done']
+    assert filter_keys == ['title', 'details', 'reference', 'status', 'priority', 'amount', 'is_done']
     assert "key: 'status', label: tf.has('status') ? tf('status') : 'Status', kind: 'enum', options: ['open', 'closed']" in literal
     assert "kind: 'number' }" in literal and "kind: 'decimal' }" in literal and "kind: 'boolean' }" in literal
     assert 'id' not in sort_keys
