@@ -197,7 +197,7 @@ NODE_ENV=test npm run db:grant-all-permissions
 if [ "$MODE" = "fixture" ]; then
   echo "-- a record for the read-only entity (it has no create route) --"
   docker exec "${PROJECT}-postgres-test-1" psql -U postgres -d my_next_test -v ON_ERROR_STOP=1 -c \
-    "INSERT INTO mobile_log (id, message, updated_at, creator_id, updater_id) SELECT 'log-seed-1', 'Seeded log entry', now(), id, id FROM \"user\" ORDER BY created_at LIMIT 1;" >/dev/null
+    "INSERT INTO mobile_log (id, message, logged_at, updated_at, creator_id, updater_id) SELECT 'log-seed-1', 'Seeded log entry', '2026-11-29T03:15:00Z', now(), id, id FROM \"user\" ORDER BY created_at LIMIT 1;" >/dev/null
   echo "-- a free room for the reservation spec --"
   docker exec "${PROJECT}-postgres-test-1" psql -U postgres -d my_next_test -v ON_ERROR_STOP=1 -c \
     "INSERT INTO mobile_room (id, room_no, category, room_state, updated_at, creator_id, updater_id) SELECT 'room-seed-1', '101', 'single', 0, now(), id, id FROM \"user\" ORDER BY created_at LIMIT 1;" >/dev/null

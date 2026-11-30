@@ -1334,3 +1334,28 @@ def test_blank_value_rule():
     assert _blank_value({'type': 'boolean'}, KIND_BOOLEAN) is None
     assert _blank_value({'type': 'string'}, KIND_RELATION) is None
 
+
+# --- date-time display (Issue #1448) --------------------------------------------------------
+
+def test_a_date_time_is_displayed_in_local_time_not_as_the_utc_instant(out):
+    field_input = _read(out, 'components/native/FieldInput.tsx')
+    display = field_input[field_input.index('export function toDisplayText'):]
+    display = display[:display.index('\n}\n')]
+    assert "if (spec.kind === 'datetime') return instantToLocalDateTime(String(value));" in display
+    # The rule is the shared module, copied unchanged; the form state still holds the instant.
+    assert 'export function instantToLocalDateTime' in _read(out, 'lib/_date_value.ts')
+    state = field_input[field_input.index('export function toFieldState'):]
+    assert 'instantToLocalDateTime' not in state[:state.index('\n}\n')]
+
+
+def test_a_date_time_is_typed_in_local_time_and_sent_as_the_utc_instant(out):
+    field_input = _read(out, 'components/native/FieldInput.tsx')
+    state = field_input[field_input.index('export function toFieldState'):]
+    # The edit form opens the stored instant in local time; blur and "Now" keep the local shape.
+    assert "if (spec.kind === 'datetime') return toLocalDateTimeText(String(value)) ?? String(value);" in state[:state.index('\n}\n')]
+    assert "format === 'date-time' ? toLocalDateTimeText(text) : normalizeDateValue(format, text)" in field_input
+    # The request carries the instant; a date keeps its calendar day (no time zone conversion).
+    http = _read(out, 'lib/entity-http.ts')
+    assert "if (spec.kind === 'datetime') return localDateTimeToInstant(text) ?? text;" in http
+    assert "if (spec.kind === 'date') return /^\\d{4}-\\d{2}-\\d{2}$/.test(text) ? `${text}T00:00:00.000Z` : text;" in http
+    assert "'date-time': 'YYYY-MM-DD HH:mm:ss'" in _read(out, 'lib/_date_value.ts')

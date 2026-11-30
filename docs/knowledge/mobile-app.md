@@ -552,9 +552,8 @@ hook runs the save inside a transition.
 ### Date, date-time and time fields
 
 `components/native/FieldInput.tsx` draws a date, date-time or time field with `DateValueInput`: a text box showing
-the format (`YYYY-MM-DD`, `YYYY-MM-DDTHH:mm:ssZ`, `HH:mm:ss`) and a *Today* / *Now* button. There is no native
-calendar or clock picker. When the box loses focus, a valid value is rewritten to the shared shape (a date-time
-typed with an offset becomes a UTC instant, one typed without an offset is read as local time) and an invalid
+the format (`YYYY-MM-DD`, `YYYY-MM-DD HH:mm:ss`, `HH:mm:ss`) and a *Today* / *Now* button. There is no native
+calendar or clock picker. When the box loses focus, a valid value is rewritten to the input's shape and an invalid
 one shows a field error and stays in the box. `form_validation.ts` then refuses to submit it, so no request is
 sent. The rules are `lib/_date_value.ts`; the Web form validation, the server write guard
 (`service_validation.ts`) and the mobile input all call it, so the three agree on what a valid value is. A value
@@ -563,6 +562,25 @@ Server Actions alike; it no longer reaches Prisma. A time column is a full DateT
 sends an instant): the form edits the local time of day as `HH:mm:ss`, and `formDataToBody()` sends it as the instant
 of that time today (`timeOfDayToInstant()`), while a stored value is shown back as local `HH:mm:ss`. A blank value is not this check's concern: a required field is
 rejected by the required-field check.
+
+**Time zones** (Issue #1448), as on the desktop app:
+
+| Field | Typed and shown on the form | Sent and stored |
+|---|---|---|
+| date-time | local time, `YYYY-MM-DD HH:mm:ss` (seconds may be left out; *Now* is the local time; text with an offset, `...Z` or `+09:00`, is accepted and rewritten to local time) | the UTC instant (`localDateTimeToInstant()` in `formDataToBody()`) |
+| date | `YYYY-MM-DD`, with no time zone conversion: the same calendar day on every device | `YYYY-MM-DDT00:00:00.000Z`, the Web form's shape |
+| time | local `HH:mm:ss` | the instant of that time today |
+
+The edit form opens a stored date-time in local time (`toLocalDateTimeText()`), so a value saved without being touched
+is the same instant again.
+
+On the list and detail screens a date-time value is shown as `YYYY-MM-DD HH:mm` in the device's time zone, the
+text the Web list and read-only fields show in the browser's time zone (`formatLabelValue()` in `lib/_format.ts`);
+the REST JSON carries the UTC instant (`2026-11-29T03:15:00.000Z`), which is no longer printed as is (Issue #1448).
+The rule is `instantToLocalDateTime()` in `lib/_date_value.ts`, so it travels with the copied module. The app has no
+per-user time zone to apply: the schema's `Timezone` columns (`app_setting.timezone`, a dashboard widget's) are the
+business-date and chart zones, not a display preference, and the Web display does not use them either. A date is
+shown as its `YYYY-MM-DD` text and a time as local `HH:mm:ss`, as before; an empty value shows `-`.
 
 ### Blank values of non-nullable columns
 
@@ -737,7 +755,7 @@ schema's tabs and the entity specs need the fixture entities:
 
 | Mode | Schema of the copy | Specs | Tests |
 |------|--------------------|-------|-------|
-| `fixture` | default plus `code_generator/tests/fixtures/mobile_entity_e2e_gate/` | `entity-crud`, `relation-pickers`, `list-capabilities`, `inline-create-checkout`, `comments`, `approval-actions`, `split-action`, `reservation`, `attachments`, `child-rows`, `entity-select`, `bridge-attachments`, `custom-components`, `url-fields` (14 specs) | 112 |
+| `fixture` | default plus `code_generator/tests/fixtures/mobile_entity_e2e_gate/` | `entity-crud`, `relation-pickers`, `list-capabilities`, `inline-create-checkout`, `comments`, `approval-actions`, `split-action`, `reservation`, `attachments`, `child-rows`, `entity-select`, `bridge-attachments`, `custom-components`, `url-fields` (14 specs) | 116 |
 | `default` | default, unmodified | `audit-log`, `auth`, `drill-down`, `footer-nav`, `header` (5 specs) | 17 |
 | `scheduled` | default plus `code_generator/tests/fixtures/scheduled_task_e2e_gate/`, the test user holds the `ScheduledTaskRunner` role | `scheduled-task` (1 spec) | 6 |
 
@@ -806,14 +824,18 @@ footer with that notice is a connection problem, not missing permissions. `mobil
 these screens.
 
 The fixture mode merges `code_generator/tests/fixtures/mobile_entity_e2e_gate/` (`mobile_note` with full
-CRUD and a non-nullable `reference` text with an empty default, `mobile_log` list-and-view only, `mobile_task` with a required foreign key, a many-to-many and a one-to-one
+CRUD and a non-nullable `reference` text with an empty default, `mobile_log` list-and-view only with a seeded
+date-time `logged_at` on its list row, `mobile_task` with a required foreign key, a many-to-many and a one-to-one
 selector to `mobile_group` / `mobile_tag` / `mobile_profile` (the foreign key and the selector are list columns), `mobile_org_item` with a foreign key to `organization`, `mobile_ticket` with an `x-create-inline` foreign key to `mobile_category`, `mobile_order` with `x-payment`, `mobile_request` with `x-approval`, `mobile_shipment` with `x-approval` and `x-splittable`, `mobile_thread` commentable and list-and-view only, `mobile_invoice` with a child collection) into the copy's schema, as `scripts/compose_child_datagrid_e2e_fixture.py`
 does for the other end-to-end fixtures, and signs in as the seeded administrator.
 
 - `mobile/e2e/entity-crud.spec.ts` covers list paging, create, edit, delete with confirmation, the shared
   validation (no request is sent for an invalid form), a server-side rejection, and every permission-hidden
   action (New, the form without `create`, Edit and Delete on a record the caller cannot change, a
-  list-and-view-only entity); a blank non-nullable text saved as `''` on create and on edit; and the field, entity and Search tab names following the language.
+  list-and-view-only entity); a blank non-nullable text saved as `''` on create and on edit; date-time values on the
+  list row and the detail screen in local time and typed in local time on the form, saved as the UTC instant and reopened
+  in local time (run with `timezoneId: 'Asia/Tokyo'`), a date saved as the same calendar day, and an empty value shown
+  as `-`; and the field, entity and Search tab names following the language.
 - `mobile/e2e/list-capabilities.spec.ts` covers sorting (the request parameter and the row order), a filter and
   its clearing, the search box, the selection mode with its confirmation, the bulk route call, a refused record and
   the missing `delete` permission.

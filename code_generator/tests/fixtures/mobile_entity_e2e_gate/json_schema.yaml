@@ -10,7 +10,7 @@ x-generator:
 #  - mobile_note: full CRUD, one field of every kind the native form draws, including two URL columns
 #    (`x-uri-kind` image and file) that take a pasted URL.
 #  - mobile_log: read-only (list and view only), to prove the screens follow the
-#    entity's own x-generate flags.
+#    entity's own x-generate flags; `logged_at` (seeded) is a date-time shown in local time on the list row.
 #  - mobile_group / mobile_tag / mobile_profile / mobile_task: the relation pickers (a required
 #    many-to-one foreign key, a many-to-many and a one-to-one selector).
 #  - mobile_step: a self-referencing one-to-many list (`children`) over a nullable `parent_id`.
@@ -85,8 +85,11 @@ definitions:
       table:
         - message:
             primary: true
+        - logged_at: {}
     properties:
       message: {}
+      logged_at:
+        format: date-time
 
   # x-entity-select: entity_name holds the name of one of the schema's entities; the native form draws
   # it as chips labelled with the entity titles and saves the entity name.

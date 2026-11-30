@@ -2,7 +2,7 @@ import { apiFetch, ApiError } from './api-base';
 import type { ActionFailure, ErrorCode, MessageArgs, ValidationReason } from './_errors';
 import type { ModelPermissions } from './authz';
 import type { SortItem } from './_list_query';
-import { timeOfDayToInstant } from './_date_value';
+import { localDateTimeToInstant, timeOfDayToInstant } from './_date_value';
 
 export type { SortItem };
 
@@ -169,6 +169,8 @@ function fieldBodyValue(spec: FieldSpec, text: string): unknown {
   if (spec.kind === 'boolean') return text === 'true';
   if (text === '') return null;
   if (spec.kind === 'time') return timeOfDayToInstant(text) ?? text;
+  // The form holds a date-time as local text; the API stores the UTC instant.
+  if (spec.kind === 'datetime') return localDateTimeToInstant(text) ?? text;
   // The API hands the value to Prisma, which wants a full instant; the Web form reads a date as UTC midnight.
   if (spec.kind === 'date') return /^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00.000Z` : text;
   if (spec.kind === 'number' || (spec.kind === 'enum' && spec.numericEnum)) return Number(text);
