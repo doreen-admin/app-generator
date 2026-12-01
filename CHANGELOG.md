@@ -16,6 +16,9 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   administrators use another role grants `audit_log` read to that role on the Permission screen.
 
 ### Added
+- **Completion gates run cheap checks first** (Issue #1451). Each gate has a `### Run order`: lint, Semgrep,
+  vitest, the audits and the tsc fixture gates run before pytest, the build and Cypress, and all of them run even
+  after one fails. See `docs/knowledge/gate-reverification.md`.
 - **Several API keys per user, each limited to roles or not** (Issue #1124). The account settings page lists the
   user's keys by name and hint and issues, limits, re-dates and revokes them (`siteConfig.auth.apiKeyMaxPerUser`,
   default 10). A key either uses every permission of its user, following later role changes, or only the roles chosen

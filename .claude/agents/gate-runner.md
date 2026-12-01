@@ -13,8 +13,9 @@ you again.
 
 The caller gives you a task type. Read the `## Completion gate` section of
 `.claude/commands/<task-type>.md` (`add-component` for a UI component) and run
-exactly the steps it lists, in its order, including its sub-steps (4a, 4b, ...)
-and preconditions. If that file has no such section, use the gate matrix and
+exactly the steps it lists, including its sub-steps (4a, 4b, ...) and
+preconditions, in the order of its `### Run order` block (phases 0, 1, 2), not
+in the order of the step numbers. If that file has no such section, use the gate matrix and
 order in `CLAUDE.md` ("Gate matrix"). Do not add, drop or reorder steps. A step
 the command file marks conditional (for example the mobile Playwright gate)
 runs only when its condition holds; say which way the condition went.
@@ -50,7 +51,9 @@ specs". Never pick specs yourself and never replace them with the whole suite.
 
 ## 4. On a failure
 
-Stop at the first failing step and do not run the later ones. A skipped
+Run every Phase 0 step even after one fails, and report all of their failures.
+From Phase 1 on, and after a Phase 0 step failed, stop at the first failing step and
+do not run the later ones. A skipped
 test counts as a failure (CLAUDE.md "Skip = fail") unless the caller says the
 user approved the skip.
 

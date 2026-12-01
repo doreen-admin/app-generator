@@ -35,7 +35,7 @@ or switch this task to that type and announce it (its gate replaces this one).
 
 ## Completion gate
 
-Run in this order:
+Steps (run them in the **Run order** below):
 
 1. `npm run check:docs-only` — every change on this branch (committed, uncommitted and untracked,
    against `origin/develop`; pass another base as `npm run check:docs-only -- <ref>`) is on CI's
@@ -51,6 +51,17 @@ Run in this order:
 3. `npm run check:readme-sync` — fails closed if this branch's diff touches README.md without also
    touching README_ja.md (or vice versa). It only proves both were touched; bring the content in line
    before this step.
+
+### Run order
+
+Run the steps in this order, not in the order of their numbers (Issue #1451). Cheap checks come first, so their
+failures show within minutes. Every step above appears in exactly one `- Phase` line.
+
+- Phase 0 (cheap; run every one even after a failure): 1, 3
+- Phase 1: 2
+
+- **Phase 0 runs to the end**: run every Phase 0 step even if one fails, and report all of its failures
+  together. From Phase 1 on, stop at the first failure.
 
 Not run, and why (see `docs/knowledge/update-docs-gate.md`): lint (ESLint does not lint `.md`), vitest
 and Cypress (no spec reads `docs/knowledge`, README, CHANGELOG or CLAUDE.md), build, `check:generated`,

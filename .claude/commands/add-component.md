@@ -39,7 +39,7 @@ change when a cell of the matrix has neither a test nor a reasoned allowlist ent
 
 ## Completion gate
 
-Run in this order:
+Steps (run them in the **Run order** below):
 
 1. `npm run lint`            — **must run before any of the generate-code steps below** (see note)
 2. `npm run test:pytest`      — Python unit tests for code generator
@@ -53,6 +53,18 @@ Run in this order:
 6. `npm audit --omit=dev --audit-level=high`
 7. `npm run check:readme-sync` — fails closed if this branch's diff touches
    README.md without also touching README_ja.md (or vice versa)
+
+### Run order
+
+Run the steps in this order, not in the order of their numbers (Issue #1451). Cheap checks come first, so their
+failures show within minutes. Every step above appears in exactly one `- Phase` line.
+
+- Phase 0 (cheap; run every one even after a failure): 1, 3c, 4, 6, 7
+- Phase 1: 2, 3, 3a, 3b
+- Phase 2: 5, 5a
+
+- **Phase 0 runs to the end**: run every Phase 0 step even if one fails, and report all of its failures
+  together. From Phase 1 on, stop at the first failure.
 
 **Step 1 (`npm run lint`) must run on a checkout where `generate-code` has
 not yet run** — that is what CI's `Lint` job actually checks (`npm ci && npm
