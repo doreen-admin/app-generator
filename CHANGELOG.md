@@ -4,6 +4,12 @@ The format is based on Keep a Changelog (https://keepachangelog.com/),
 and this project adheres to Semantic Versioning (https://semver.org/).
 
 ## [Unreleased]
+### Breaking
+- **Reading the audit log needs an `audit_log` permission row** (Issue #1124). Holding the `Administrator` role was
+  enough before. `npm run db:seed-baseline` adds the Administrator's read row when it is missing; a deployment whose
+  administrators use another role grants `audit_log` read to that role on the Permission screen. Only `read` is ever
+  granted on `audit_log`. See `docs/knowledge/multi-tenancy-and-permissions.md`.
+
 ### Fixed
 - **The `audit-mobile` CI job no longer breaks when the schema already enables mobile.** The job switched
   `x-generator.mobile.enabled` on by inserting a second `mobile:` key, so a schema that committed `mobile: enabled: true`

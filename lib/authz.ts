@@ -101,6 +101,17 @@ const EMPTY_FLAGS: OperationFlags = { create: false, read: false, update: false,
 const READ_ONLY_FLAGS: OperationFlags = { create: false, read: true, update: false, delete: false, import: false };
 const SPECIAL_ROLE_NAMES = ['Creator', 'Assignee'] as const;
 
+/** The same permissions with every operation but `read` removed. */
+function readOnly(p: RichPermissions): RichPermissions {
+  const only = (f: OperationFlags): OperationFlags => ({ ...EMPTY_FLAGS, read: f.read });
+  return {
+    ...only(p),
+    general: only(p.general),
+    creator: p.creator ? only(p.creator) : null,
+    assignee: p.assignee ? only(p.assignee) : null,
+  };
+}
+
 function mergeFlags(a: OperationFlags, b: OperationFlags): OperationFlags {
   return {
     create: a.create || b.create,
@@ -307,8 +318,8 @@ export async function invalidatePermissionCache(): Promise<void> {
  * (search_helpers.ts.jinja2) so the merge rule (general OR creator OR
  * assignee for read/update/delete; general-only for create/import) is
  * defined in exactly one place. Does not itself query the DB or apply the
- * `audit_log` / SELF_ONLY_ADMIN_BYPASS_ENTITIES fallbacks below — those are
- * single-model, DB-querying special cases that cross-entity search never
+ * `audit_log` read-only mask / SELF_ONLY_ADMIN_BYPASS_ENTITIES fallback below —
+ * those are single-model special cases that cross-entity search never
  * needs (search already applies its own x-self-only handling directly in
  * the template, with no admin-bypass path).
  */
@@ -397,21 +408,6 @@ export const getModelPermissions = cache(async (
       if (cached) return cached;
     }
 
-    // audit_log is a system-admin capability. Users holding the 'Administrator' role
-    // get full CRUD access without an explicit permission record, so audit_log does
-    // not appear in the user-facing permission list (permission.cy.ts count stays at 6).
-    if (model === 'audit_log') {
-      const adminRoleCount = await prisma.role.count({
-        where: { name: 'Administrator', users: { some: { id: resolvedUserId } } },
-      });
-      if (adminRoleCount > 0) {
-        const adminPerms: RichPermissions = { ...READ_ONLY_FLAGS, general: READ_ONLY_FLAGS, creator: null, assignee: null };
-        const result = { permissions: adminPerms, userId: resolvedUserId };
-        if (permissionCacheEnabled) permissionCache.set(cacheKey, result);
-        return result;
-      }
-    }
-
     const allRows = await getPermissionRowsForUser(resolvedUserId);
     const rows = allRows.filter((row) => row.name === model);
 
@@ -424,8 +420,7 @@ export const getModelPermissions = cache(async (
       // independently re-checks role membership and writes the audit row inside
       // each entity's own getters — would never even be reached: this coarse
       // operation-level check would deny first. Only a READ shortcut is granted
-      // (mirroring audit_log above) — there is no admin bypass on write for these
-      // entities. Checked only in the no-rows branch so it can never shadow a real
+      // — there is no admin bypass on write for these entities. Checked only in the no-rows branch so it can never shadow a real
       // grant (e.g. `dashboard`, an ordinary entity that IS in ALL_ENTITIES and can
       // have full CRUD granted through the ordinary path above).
       if (SELF_ONLY_ADMIN_BYPASS_ENTITIES.has(model)) {
@@ -446,7 +441,13 @@ export const getModelPermissions = cache(async (
       return result;
     }
 
-    const permissions = await deriveRichPermissionsFromRows(rows);
+    const derived = await deriveRichPermissionsFromRows(rows);
+    // audit_log is read-only for everyone: the database client refuses any
+    // write to it (lib/prisma.ts), so a create/update/delete/import flag on an
+    // audit_log permission row grants nothing and is dropped here. Read access
+    // comes from an ordinary permission row (the baseline seed grants it to
+    // Administrator).
+    const permissions = model === 'audit_log' ? readOnly(derived) : derived;
     const result = { permissions, userId: resolvedUserId };
     if (permissionCacheEnabled) permissionCache.set(cacheKey, result);
     return result;

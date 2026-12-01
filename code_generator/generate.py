@@ -3850,7 +3850,12 @@ def generate(schema_path: str, output_dir: str) -> None:
     # Prisma models invisible to `schema['definitions']` (Issue #614)
     # — see db_helpers_context's own docstring/comments for the full design.
     db_ctx = db_helpers_context(schema, test_entity_names=_test_entity_names, prisma_models=_prisma_models)
-    _test_entity_count = len(db_ctx['test_entity_names'])
+    # Permission rows db:grantAllPermissions seeds: one per test entity, plus the
+    # Administrator's audit_log read row (Issue #1124: audit_log access comes
+    # from a permission row, test_db_helpers.ts.jinja2 grantAllEntityPermissions).
+    _test_entity_count = len(db_ctx['test_entity_names']) + (
+        0 if 'audit_log' in db_ctx['test_entity_names'] else 1
+    )
     cypress_support = out / 'cypress' / 'support'
     cypress_e2e    = out / 'cypress' / 'e2e'
     registry_infos = []

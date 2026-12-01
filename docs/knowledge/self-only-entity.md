@@ -84,8 +84,7 @@ Every affected code path drops the `general.read`/`update`/`delete` escape entir
 
 ## Admin bypass (`admin_bypass: true`)
 
-A designated privileged role (currently: `Administrator`, matching the existing `audit_log`
-special-case in `lib/authz.ts`) can read across every user's rows — but **the bypass and the
+A designated privileged role (currently: `Administrator`) can read across every user's rows — but **the bypass and the
 audit write are inseparable**. `lib/self_only.ts`'s `trySelfOnlyAdminBypass(entity, actorUserId)`:
 
 1. Checks the actor holds the `Administrator` role. Not privileged → bypass denied, no audit
@@ -116,11 +115,11 @@ It does **not** apply to:
   self-only entity currently stays strict (owner-only) even when `admin_bypass: true` is set. If a
   real need for admin-bypass-in-search emerges, treat it as a follow-up, not an assumed side
   effect of the flag.
-- Audit log viewing — unaffected either way: `audit_log` access is already an Administrator-only
-  capability with no self-service view for ordinary users (see `getModelPermissions`'s
-  `model === 'audit_log'` special case in `lib/authz.ts`), so there is no existing "self-filtered
-  by default" surface for `x-self-only` entities to further restrict. The `self_only:admin_bypass`
-  events themselves land in the same Administrator-only `audit_log` view as any other audit event.
+- Audit log viewing — unaffected either way: `audit_log` is read through an ordinary permission
+  row (the baseline seed grants it to Administrator) with no self-service view for ordinary users,
+  so there is no existing "self-filtered by default" surface for `x-self-only` entities to further
+  restrict. The `self_only:admin_bypass` events themselves land in the same `audit_log` view as any
+  other audit event.
 
 ### Admin bypass and the coarse permission gate
 

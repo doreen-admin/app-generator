@@ -180,6 +180,25 @@ export async function grantAllEntityPermissions(): Promise<void> {
     });
   }));
 
+  // Read access to the audit log comes from an ordinary permission row (Issue
+  // #1124), as scripts/seed-baseline.ts grants it to Administrator; any other
+  // flag on it would be dropped (lib/authz.ts).
+  if (!(ALL_ENTITIES as readonly string[]).includes('audit_log')) {
+    await prisma.permission.create({
+      data: {
+        name: 'audit_log',
+        role_id: adminRole.id,
+        create: false,
+        read: true,
+        update: false,
+        delete: false,
+        import: false,
+        creator_id: testUser.id,
+        updater_id: testUser.id,
+      },
+    });
+  }
+
   await prisma.user.update({
     where: { id: testUser.id },
     data: { roles: { connect: [{ id: adminRole.id }] } },

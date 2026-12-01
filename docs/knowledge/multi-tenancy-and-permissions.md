@@ -71,7 +71,7 @@ The `should_filter_by_org` flag is threaded into every generated getter and API 
 
 ### `audit_log` is exempt from org-scoped filtering
 
-`audit_log` is not a schema-defined entity (it has no `code_generator/json_schema.yaml` `definitions` entry) and carries no `organization_id` column, so the `should_filter_by_org` mechanism above never applies to it. Reading it is gated purely by role: `lib/authz.ts`'s `getModelPermissions()` grants users holding the `Administrator` role a read-only shortcut for this model with no organization restriction, before it ever consults the `permission` table (see "Default deny" below). No other role has a permission row for `audit_log`, so every other user is denied outright -- there is no partial, per-organization view.
+`audit_log` is not a schema-defined entity (it has no `code_generator/json_schema.yaml` `definitions` entry) and carries no `organization_id` column, so the `should_filter_by_org` mechanism above never applies to it. Reading it is gated by an ordinary `audit_log` permission row, with no organization restriction (Issue #1124; before, holding the `Administrator` role was enough). The baseline seed grants `audit_log` read to `Administrator`; a role without such a row is denied outright -- there is no partial, per-organization view. Only `read` is ever granted: `getModelPermissions()` drops any other flag of an `audit_log` row, since the database client refuses every write to the table.
 
 This is a deliberate design choice, not an oversight: audit records exist to let an administrator review activity across the whole deployment. If per-organization narrowing is ever added, it must be keyed on the organization of the *target record* each entry is about (the same basis mentions and approval-flow notifications already use), which would require a column copied at write time -- not the viewer's own organization membership, which is unrelated to what a given audit entry concerns.
 
@@ -175,7 +175,7 @@ This function:
    - All `Creator` and `Assignee` role definitions (fetched for deferred item-level resolution)
 4. Merges flags into `general`, `creator`, `assignee` sub-objects
 
-**Default deny**: if no permission rows match the model at all, `deriveRichPermissionsFromRows` returns all-false flags, so every operation is denied. A new entity is unusable until a role is granted permission rows for it (see [authorization-default-deny.md](authorization-default-deny.md)); the only exceptions are the read-only shortcuts for the `Administrator` role on `audit_log` and on `x-self-only` entities with `admin_bypass: true`.
+**Default deny**: if no permission rows match the model at all, `deriveRichPermissionsFromRows` returns all-false flags, so every operation is denied. A new entity is unusable until a role is granted permission rows for it (see [authorization-default-deny.md](authorization-default-deny.md)); the only exception is the read-only shortcut for the `Administrator` role on `x-self-only` entities with `admin_bypass: true`. `audit_log` is read through an ordinary permission row (the baseline seed grants it to Administrator), and only its `read` flag is ever granted.
 
 ### Creator and Assignee roles
 
