@@ -5,10 +5,30 @@ and this project adheres to Semantic Versioning (https://semver.org/).
 
 ## [Unreleased]
 ### Breaking
+- **API keys move to their own table** (Issue #1124). `user.api_key_hash`, `api_key_issued_at` and
+  `api_key_expires_at` are replaced by `api_key` rows, and `audit_log` gains `api_key_id`. **Action:** write the
+  migration from `prisma/sql/api_key_multi_migration.sql` (`prisma migrate dev --create-only`, then replace the body):
+  each existing key becomes an unrestricted key named `Default` with the same hash and expiry, so every key keeps
+  working with the same permissions. Code of your own that reads the old columns uses `api_key`. See
+  `docs/knowledge/api-key-scope.md` ("Consumer migration").
 - **Reading the audit log needs an `audit_log` permission row** (Issue #1124). Holding the `Administrator` role was
   enough before. `npm run db:seed-baseline` adds the Administrator's read row when it is missing; a deployment whose
-  administrators use another role grants `audit_log` read to that role on the Permission screen. Only `read` is ever
-  granted on `audit_log`. See `docs/knowledge/multi-tenancy-and-permissions.md`.
+  administrators use another role grants `audit_log` read to that role on the Permission screen.
+
+### Added
+- **Several API keys per user, each limited to roles or not** (Issue #1124). The account settings page lists the
+  user's keys by name and hint and issues, limits, re-dates and revokes them (`siteConfig.auth.apiKeyMaxPerUser`,
+  default 10). A key either uses every permission of its user, following later role changes, or only the roles chosen
+  for it (Creator / Assignee included). Taking a role from the user or deleting the role removes it from the key, and a
+  limited key left with no role is refused every operation rather than falling back to every permission. Role checks
+  outside permission rows (the Administrator bypass of `x-self-only` entities, the `ScheduledTaskRunner` role,
+  approval roles) follow the key through `actorHoldsRole()` / `getUserRoleIds()`; hand-written code that checks or
+  changes role membership uses them and `pruneStaleApiKeyRoles()`. A key of an invalidated or erased user is refused,
+  and erasure deletes every key of the user. Each audit row records the API key the request used (`api_key_id`,
+  included in the digest only when set). Tests: `lib/authz_api_key_scope.test.ts`, `lib/api-key-scope.test.ts`,
+  `lib/setting/api-key-actions.test.ts`, `components/setting/ApiKeyPanel.test.tsx`,
+  `cypress/e2e/api/api_key_scope.cy.ts`, `cypress/e2e/auth/settings_api_key_issue.cy.ts`. See
+  `docs/knowledge/api-key-scope.md`.
 
 ### Fixed
 - **The `audit-mobile` CI job no longer breaks when the schema already enables mobile.** The job switched

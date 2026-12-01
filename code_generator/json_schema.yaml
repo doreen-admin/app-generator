@@ -220,9 +220,10 @@ definitions:
     x-self-only:
       admin_bypass: true
     x-view-of: user
-    # The API key is server-managed: user.api_key_hash / api_key_issued_at exist only in
-    # prisma/schema.prisma (like mfa_secret), so no form, REST body, import or export can
-    # read or set them. This panel issues a key through a Server Action and shows it once.
+    # API keys are server-managed: api_key rows exist only in prisma/schema.prisma (like
+    # mfa_secret), so no form, REST body, import or export can read or set them. This panel
+    # lists the user's keys and issues, limits and revokes them through Server Actions; a new
+    # key is shown once (docs/knowledge/api-key-scope.md).
     x-custom-components:
       - name: ApiKeyPanel
         path: "@/components/setting/ApiKeyPanel"

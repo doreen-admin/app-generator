@@ -53,11 +53,17 @@ _EXCLUDE_FIELDS = {'created_at', 'updated_at'}
 # permission rows, and the user's role membership. The generated service layer
 # drops the per-process permission cache after each of their writes commit.
 PERMISSION_CACHE_MODELS = frozenset({'role', 'permission', 'user'})
-# Entities whose rows hold an API key hash (Issue #1397). Deleting a row through
-# the generated service drops its key from the per-process API key cache
-# (lib/api-auth.ts) once the delete commits, as anonymizeUser() and a key
-# reissue already do.
+# Entities whose rows own API keys (Issue #1397; the keys are api_key rows since
+# Issue #1124). Deleting a row through the generated service drops its keys from
+# the per-process API key cache (lib/api-auth.ts) once the delete commits, as
+# anonymizeUser() and a key revocation already do.
 API_KEY_CACHE_MODELS = frozenset({'user'})
+# Entities whose update can take a role away from a user (user.roles, role.users).
+# The generated update removes, in the same transaction, the association of an
+# API key with a role its user no longer holds (Issue #1124,
+# lib/api-key-scope.ts pruneStaleApiKeyRoles()). Value: the argument naming the
+# updated row -- the user whose keys, or the role whose keys, are checked.
+API_KEY_ROLE_PRUNE_MODELS = {'user': 'userIds', 'role': 'roleIds'}
 _EXCLUDE_ID_TS  = {'id', 'created_at', 'updated_at', 'creator_id'}
 _SCALAR_TYPES   = {'string', 'integer', 'number', 'boolean'}
 
@@ -2043,8 +2049,9 @@ def build_anonymize_user_context(schema: dict) -> dict:
     Extracts x-pii annotated fields from the user entity definition and computes
     the pii_data_block string (pre-formatted TypeScript lines for the data: {} block).
 
-    Fields not in json_schema but present in schema.prisma (emailVerified, mfa_secret,
-    api_key_hash, api_key_issued_at) are hardcoded after 'image_id' to match the canonical scrub order.
+    Fields not in json_schema but present in schema.prisma (emailVerified, mfa_secret)
+    are hardcoded after 'image_id' to match the canonical scrub order. API keys are
+    rows of their own (api_key) and are deleted by the template itself.
 
     Returns:
         has_pii_user: bool — True when the user entity has at least one x-pii field.
@@ -2089,13 +2096,12 @@ def build_anonymize_user_context(schema: dict) -> dict:
     # FK, or this insertion point silently falls through to the
     # end-of-loop fallback below instead).
     INDENT = '          '
-    # The API key columns are server-managed (Prisma only, not in json_schema), so
-    # no x-pii annotation can reach them; they are always cleared with the account.
+    # These columns are Prisma only (not in json_schema), so no x-pii annotation
+    # can reach them; they are always cleared with the account. The user's API
+    # keys are rows of their own (api_key), deleted by the template (Issue #1124).
     _ANONYMIZE_PRISMA_ONLY_SCRUBS = [
         f"{INDENT}emailVerified: null,",
         f"{INDENT}mfa_secret: null,",
-        f"{INDENT}api_key_hash: null,",
-        f"{INDENT}api_key_issued_at: null,",
     ]
     lines = []
     prisma_only_inserted = False
@@ -5114,6 +5120,7 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
         is_audited=is_audited,
         invalidates_permission_cache=model in PERMISSION_CACHE_MODELS,
         invalidates_api_key_cache=model in API_KEY_CACHE_MODELS,
+        prunes_api_key_roles=API_KEY_ROLE_PRUNE_MODELS.get(model),
         item_context_select=item_context_select,
         sortable_fields_quoted=sortable_fields_quoted,
         filterable_fields_quoted=filterable_fields_quoted,

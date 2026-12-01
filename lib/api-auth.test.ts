@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-const { userFindFirst, roleCount, getSessionUserId, verifyMobileAccessToken } = vi.hoisted(() => ({
-  userFindFirst: vi.fn(),
+const { keyLookup, roleCount, getSessionUserId, verifyMobileAccessToken } = vi.hoisted(() => ({
+  keyLookup: vi.fn(),
   roleCount: vi.fn(),
   getSessionUserId: vi.fn(),
   verifyMobileAccessToken: vi.fn(),
@@ -13,13 +13,35 @@ vi.mock('@/lib/mobile-auth', () => ({
   MobileAuthError: class MobileAuthError extends Error {},
 }));
 
+// `keyLookup` answers with the key's user (`id`), expiry and user state; the
+// api_key row shape authenticateApiKey() selects is filled in here.
 vi.mock('@/lib/prisma', () => ({
-  default: { user: { findFirst: userFindFirst }, role: { count: roleCount } },
+  default: {
+    api_key: {
+      findUnique: async (args: unknown) => {
+        const u = await keyLookup(args);
+        return u
+          ? {
+              id: `key-of-${u.id}`,
+              user_id: u.id,
+              expires_at: u.api_key_expires_at ?? null,
+              restricted: u.restricted ?? false,
+              user: { invalidated_at: u.invalidated_at ?? null, anonymized_at: u.anonymized_at ?? null },
+            }
+          : null;
+      },
+    },
+    role: { count: roleCount },
+  },
 }));
 
+// actorHoldsRole() is tested in lib/authz_api_key_scope.test.ts; here it asks
+// the same role count a member check always made.
 vi.mock('@/lib/authz', () => ({
   requireEntityPermission: vi.fn(), requireRecordPermission: vi.fn(),
   getSessionUserId,
+  actorHoldsRole: async (userId: string, roleName: string) =>
+    (await roleCount({ where: { name: roleName, users: { some: { id: userId } } } })) > 0,
 }));
 
 vi.mock('@/lib/rate-limit', async () => (await import('@/test/helpers/real-rate-limiter')).realRateLimiterModule());
@@ -27,6 +49,7 @@ import { _resetForTests as resetRateLimiter } from './rate-limit';
 import { ApiError, assertSameSiteCookieWrite, authenticate, authenticateApiKey, handleApiError, requireCaller, requireDualAuth, requireScheduledTaskRole, resolveActorId } from './api-auth';
 import { SCHEDULED_TASK_ROLE_NAME } from './scheduled-tasks/system-actor';
 import { hashApiKey } from './api-key';
+import { getApiKeyScope } from './_request_scope';
 
 function makeRequest(headers: Record<string, string> = {}) {
   return { headers: { get: (name: string) => headers[name] ?? null } } as unknown as Parameters<typeof requireScheduledTaskRole>[0];
@@ -34,7 +57,7 @@ function makeRequest(headers: Record<string, string> = {}) {
 
 beforeEach(() => {
   resetRateLimiter();
-  userFindFirst.mockReset();
+  keyLookup.mockReset();
   roleCount.mockReset();
   getSessionUserId.mockReset();
   verifyMobileAccessToken.mockReset();
@@ -72,7 +95,7 @@ describe('requireScheduledTaskRole', () => {
   });
 
   it('resolves an API-key caller who holds the dedicated role', async () => {
-    userFindFirst.mockResolvedValueOnce({ id: 'user-3' });
+    keyLookup.mockResolvedValueOnce({ id: 'user-3' });
     roleCount.mockResolvedValueOnce(1);
 
     const result = await requireScheduledTaskRole(makeRequest({ 'X-API-Key': 'mk_test' }));
@@ -86,17 +109,17 @@ describe('requireScheduledTaskRole', () => {
 
 describe('authenticateApiKey', () => {
   it('looks the user up by the SHA-256 of the presented key, never by the key', async () => {
-    userFindFirst.mockResolvedValueOnce({ id: 'user-h', api_key_expires_at: null });
+    keyLookup.mockResolvedValueOnce({ id: 'user-h', api_key_expires_at: null });
 
     await authenticateApiKey(makeRequest({ 'X-API-Key': 'mk_lookup_probe' }));
 
-    const query = userFindFirst.mock.calls[0][0];
-    expect(query.where).toEqual({ api_key_hash: hashApiKey('mk_lookup_probe') });
+    const query = keyLookup.mock.calls[0][0];
+    expect(query.where).toEqual({ key_hash: hashApiKey('mk_lookup_probe') });
     expect(JSON.stringify(query)).not.toContain('mk_lookup_probe');
   });
 
   it('resolves a key with no expiry (null = never expires)', async () => {
-    userFindFirst.mockResolvedValueOnce({ id: 'user-4', api_key_expires_at: null });
+    keyLookup.mockResolvedValueOnce({ id: 'user-4', api_key_expires_at: null });
 
     const result = await authenticateApiKey(makeRequest({ 'X-API-Key': 'mk_test' }));
 
@@ -105,7 +128,7 @@ describe('authenticateApiKey', () => {
 
   it('resolves a key whose expiry is in the future', async () => {
     const future = new Date(Date.now() + 60_000);
-    userFindFirst.mockResolvedValueOnce({ id: 'user-5', api_key_expires_at: future });
+    keyLookup.mockResolvedValueOnce({ id: 'user-5', api_key_expires_at: future });
 
     const result = await authenticateApiKey(makeRequest({ 'X-API-Key': 'mk_test' }));
 
@@ -114,7 +137,7 @@ describe('authenticateApiKey', () => {
 
   it('throws 401 for a key whose expiry is in the past', async () => {
     const past = new Date(Date.now() - 60_000);
-    userFindFirst.mockResolvedValueOnce({ id: 'user-6', api_key_expires_at: past });
+    keyLookup.mockResolvedValueOnce({ id: 'user-6', api_key_expires_at: past });
 
     await expect(authenticateApiKey(makeRequest({ 'X-API-Key': 'mk_test' }))).rejects.toMatchObject({
       statusCode: 401,
@@ -124,7 +147,7 @@ describe('authenticateApiKey', () => {
 
   it('throws 401 for a key whose expiry is exactly now (boundary is exclusive)', async () => {
     const now = new Date();
-    userFindFirst.mockResolvedValueOnce({ id: 'user-7', api_key_expires_at: now });
+    keyLookup.mockResolvedValueOnce({ id: 'user-7', api_key_expires_at: now });
 
     await expect(authenticateApiKey(makeRequest({ 'X-API-Key': 'mk_test' }))).rejects.toMatchObject({
       statusCode: 401,
@@ -133,7 +156,7 @@ describe('authenticateApiKey', () => {
   });
 
   it('throws 401 for an unknown key', async () => {
-    userFindFirst.mockResolvedValueOnce(null);
+    keyLookup.mockResolvedValueOnce(null);
 
     await expect(authenticateApiKey(makeRequest({ 'X-API-Key': 'mk_unknown' }))).rejects.toMatchObject({
       statusCode: 401,
@@ -141,8 +164,28 @@ describe('authenticateApiKey', () => {
     } satisfies Partial<ApiError>);
   });
 
+  it.each([
+    ['invalidated', { invalidated_at: new Date() }],
+    ['erased', { anonymized_at: new Date(), invalidated_at: new Date() }],
+  ])('throws 401 for a key of an %s user, like an unknown key (Issue #1124)', async (_label, state) => {
+    keyLookup.mockResolvedValueOnce({ id: 'user-off', api_key_expires_at: null, ...state });
+
+    await expect(authenticateApiKey(makeRequest({ 'X-API-Key': 'mk_off' }))).rejects.toMatchObject({
+      statusCode: 401,
+      message: 'Invalid API key.',
+    } satisfies Partial<ApiError>);
+  });
+
+  it.each([false, true])('records the key and its mode (restricted: %s) in the request scope', async (restricted) => {
+    keyLookup.mockResolvedValueOnce({ id: 'user-scope', api_key_expires_at: null, restricted });
+
+    await authenticateApiKey(makeRequest({ 'X-API-Key': `mk_scope_${restricted}` }));
+
+    expect(getApiKeyScope()).toEqual({ userId: 'user-scope', apiKeyId: 'key-of-user-scope', restricted });
+  });
+
   it('answers 429 with Retry-After once one unknown key has failed 10 times in a minute', async () => {
-    userFindFirst.mockResolvedValue(null);
+    keyLookup.mockResolvedValue(null);
     const request = makeRequest({ 'X-API-Key': 'mk_probe' });
     for (let i = 0; i < 10; i++) {
       await expect(authenticateApiKey(request)).rejects.toMatchObject({ statusCode: 401 });
@@ -155,7 +198,7 @@ describe('authenticateApiKey', () => {
   });
 
   it('never throttles a valid key, however often it is used', async () => {
-    userFindFirst.mockResolvedValue({ id: 'user-9', api_key_expires_at: null });
+    keyLookup.mockResolvedValue({ id: 'user-9', api_key_expires_at: null });
     for (let i = 0; i < 30; i++) {
       await expect(authenticateApiKey(makeRequest({ 'X-API-Key': 'mk_valid' }))).resolves.toEqual({ userId: 'user-9' });
     }
@@ -164,7 +207,7 @@ describe('authenticateApiKey', () => {
   it('keys the limiter by a hash of the presented key, never the raw key', async () => {
     const { getRateLimiter } = await import('./rate-limit');
     const check = vi.spyOn(getRateLimiter(), 'check');
-    userFindFirst.mockResolvedValue(null);
+    keyLookup.mockResolvedValue(null);
 
     await authenticateApiKey(makeRequest({ 'X-API-Key': 'mk_secret_value' })).catch(() => undefined);
 
@@ -176,7 +219,7 @@ describe('authenticateApiKey', () => {
     await expect(authenticateApiKey(makeRequest())).rejects.toMatchObject({
       statusCode: 401,
     } satisfies Partial<ApiError>);
-    expect(userFindFirst).not.toHaveBeenCalled();
+    expect(keyLookup).not.toHaveBeenCalled();
   });
 });
 
@@ -193,7 +236,7 @@ describe('requireCaller', () => {
 
   it('does not fall back to the session when a credential header is present but invalid', async () => {
     getSessionUserId.mockResolvedValue('cookie-user');
-    userFindFirst.mockResolvedValue(null);
+    keyLookup.mockResolvedValue(null);
     await expect(requireCaller(makeRequest({ 'X-API-Key': 'not-a-real-key' }))).rejects.toBeInstanceOf(ApiError);
     expect(getSessionUserId).not.toHaveBeenCalled();
   });
@@ -203,7 +246,7 @@ const MOBILE_JWT = 'header.payload.signature';
 
 describe('authenticate', () => {
   it('resolves X-API-Key first when a mobile access token is also sent', async () => {
-    userFindFirst.mockResolvedValue({ id: 'key-user', api_key_expires_at: null });
+    keyLookup.mockResolvedValue({ id: 'key-user', api_key_expires_at: null });
     await expect(
       authenticate(makeRequest({ 'X-API-Key': 'mk_test', Authorization: `Bearer ${MOBILE_JWT}` })),
     ).resolves.toEqual({ userId: 'key-user' });
@@ -211,7 +254,7 @@ describe('authenticate', () => {
   });
 
   it('resolves identically to resolveActorId and requireCaller when both credentials are sent', async () => {
-    userFindFirst.mockResolvedValue({ id: 'key-user', api_key_expires_at: null });
+    keyLookup.mockResolvedValue({ id: 'key-user', api_key_expires_at: null });
     const headers = { 'X-API-Key': 'mk_test', Authorization: `Bearer ${MOBILE_JWT}` };
     const viaAuthenticate = await authenticate(makeRequest(headers));
     const viaActor = await resolveActorId(makeRequest(headers));
@@ -233,7 +276,7 @@ describe('resolveActorId', () => {
     verifyMobileAccessToken.mockResolvedValue({ userId: 'mobile-user', sessionId: 's1' });
     await expect(resolveActorId(makeRequest({ Authorization: `Bearer ${MOBILE_JWT}` }))).resolves.toBe('mobile-user');
     expect(verifyMobileAccessToken).toHaveBeenCalledWith(MOBILE_JWT);
-    expect(userFindFirst).not.toHaveBeenCalled();
+    expect(keyLookup).not.toHaveBeenCalled();
     expect(getSessionUserId).not.toHaveBeenCalled();
   });
 
@@ -247,13 +290,13 @@ describe('resolveActorId', () => {
   });
 
   it('still resolves an API key sent as a bearer credential', async () => {
-    userFindFirst.mockResolvedValue({ id: 'key-user', api_key_expires_at: null });
+    keyLookup.mockResolvedValue({ id: 'key-user', api_key_expires_at: null });
     await expect(resolveActorId(makeRequest({ Authorization: 'Bearer mk_test' }))).resolves.toBe('key-user');
     expect(verifyMobileAccessToken).not.toHaveBeenCalled();
   });
 
   it('still resolves X-API-Key as an API key, even next to a bearer token', async () => {
-    userFindFirst.mockResolvedValue({ id: 'key-user', api_key_expires_at: null });
+    keyLookup.mockResolvedValue({ id: 'key-user', api_key_expires_at: null });
     await expect(
       resolveActorId(makeRequest({ 'X-API-Key': 'mk_test', Authorization: `Bearer ${MOBILE_JWT}` })),
     ).resolves.toBe('key-user');
@@ -261,7 +304,7 @@ describe('resolveActorId', () => {
   });
 
   it('rejects an unknown API key with 401', async () => {
-    userFindFirst.mockResolvedValue(null);
+    keyLookup.mockResolvedValue(null);
     await expect(resolveActorId(makeRequest({ 'X-API-Key': 'nope' }))).rejects.toMatchObject({ statusCode: 401 });
   });
 
@@ -386,7 +429,7 @@ describe('cookie-authenticated writes from another site', () => {
   });
 
   it('does not apply to an API key, which the browser never attaches by itself', async () => {
-    userFindFirst.mockResolvedValue({ id: 'key-user', api_key_expires_at: null });
+    keyLookup.mockResolvedValue({ id: 'key-user', api_key_expires_at: null });
     await expect(
       requireCaller(write({ 'X-API-Key': 'k1', 'Sec-Fetch-Site': 'cross-site' })),
     ).resolves.toEqual({ userId: 'key-user' });

@@ -415,6 +415,12 @@ export async function update{{ parent_pascal }}(actorId: string, id: string{% if
       tx,
     });
 {% endif %}
+{% if prunes_api_key_roles %}
+    // Issue #1124: a role this update took away from a user is removed from
+    // that user's API keys too, so giving the role back later does not bring
+    // it back to a key limited to it (lib/api-key-scope.ts).
+    await pruneStaleApiKeyRoles(tx, { {{ prunes_api_key_roles }}: [id] });
+{% endif %}
     // cmd_923b: post-update side effect hook, called in-tx -- symmetric to
     // afterCreate in add{{ parent_pascal }}() above (see cmd_923a).
     await afterUpdate(tx, id);
@@ -554,6 +560,12 @@ export async function delete{{ parent_pascal }}(actorId: string | null, ids: str
     // (optional) post-approval delete guard and the (always emitted)
     // validateOnDelete hook below, so the same ids aren't queried twice.
     const _deleteRows = await tx.{{ model }}.findMany({ where: { id: { in: ids } } });
+{% if invalidates_api_key_cache %}
+    // The rows' API keys go with them (onDelete: Cascade, Issue #1124).
+    for (const _key of await tx.api_key.findMany({ where: { user_id: { in: ids } }, select: { key_hash: true } })) {
+      _deletedApiKeyHashes.push(_key.key_hash);
+    }
+{% endif %}
 {% if has_delete_guard %}
     for (const _row of _deleteRows) {
       assertDeleteAllowed(_row);
@@ -580,11 +592,6 @@ export async function delete{{ parent_pascal }}(actorId: string | null, ids: str
 {% if bridge_post_delete_cleanups %}
 {{ bridge_post_delete_cleanups | replace('await prisma.', '    await tx.') }}
 {% endif %}
-{% if invalidates_api_key_cache %}
-    for (const _row of _deleteRows) {
-      if (_row.api_key_hash) _deletedApiKeyHashes.push(_row.api_key_hash);
-    }
-{% endif %}
     for (const { id } of _deleteRows) {
       await recordAuditEvent({
         action: '{{ parent }}:delete',
@@ -605,7 +612,7 @@ export async function delete{{ parent_pascal }}(actorId: string | null, ids: str
   await invalidatePermissionCache();
 {% endif %}
 {% if invalidates_api_key_cache %}
-  // The delete is committed: a deleted user's API key must stop authenticating
+  // The delete is committed: a deleted user's API keys must stop authenticating
   // on this instance at once, not after the cache TTL (Issue #1397). Other
   // instances keep their entry until it expires (API_KEY_TTL_MS in lib/api-auth.ts).
   for (const _hash of _deletedApiKeyHashes) invalidateApiKeyCache(_hash);
@@ -636,6 +643,12 @@ export async function delete{{ parent_pascal }}(ids: string[]): Promise<void> {
   // docs/knowledge/post-create-side-effect-hook.md.
   await prisma.$transaction(async (tx) => {
     const _deleteRows = await tx.{{ model }}.findMany({ where: { id: { in: ids } } });
+{% if invalidates_api_key_cache %}
+    // The rows' API keys go with them (onDelete: Cascade, Issue #1124).
+    for (const _key of await tx.api_key.findMany({ where: { user_id: { in: ids } }, select: { key_hash: true } })) {
+      _deletedApiKeyHashes.push(_key.key_hash);
+    }
+{% endif %}
 {% if has_delete_guard %}
     for (const _row of _deleteRows) {
       assertDeleteAllowed(_row);
@@ -662,11 +675,6 @@ export async function delete{{ parent_pascal }}(ids: string[]): Promise<void> {
     // side effects exactly once.
     if (_deleted.count === 0) return;
 {% endif %}
-{% if invalidates_api_key_cache %}
-    for (const _row of _deleteRows) {
-      if (_row.api_key_hash) _deletedApiKeyHashes.push(_row.api_key_hash);
-    }
-{% endif %}
     for (const { id } of _deleteRows) {
       await afterDelete(tx, id);
     }
@@ -678,7 +686,7 @@ export async function delete{{ parent_pascal }}(ids: string[]): Promise<void> {
   await invalidatePermissionCache();
 {% endif %}
 {% if invalidates_api_key_cache %}
-  // The delete is committed: a deleted user's API key must stop authenticating
+  // The delete is committed: a deleted user's API keys must stop authenticating
   // on this instance at once, not after the cache TTL (Issue #1397). Other
   // instances keep their entry until it expires (API_KEY_TTL_MS in lib/api-auth.ts).
   for (const _hash of _deletedApiKeyHashes) invalidateApiKeyCache(_hash);

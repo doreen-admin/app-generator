@@ -218,6 +218,27 @@ export default defineConfig({
           const { sqlSha256 } = require('./cypress/support/settings-save-helpers');
           return await sqlSha256(value);
         },
+        // API key scope coverage (cypress/e2e/api/api_key_scope.cy.ts, Issue #1124)
+        async 'apiKeyScope:seed'() {
+          const { seedApiKeyScopeScenario } = require('./cypress/support/api-key-scope-helpers');
+          return await seedApiKeyScopeScenario();
+        },
+        async 'apiKeyScope:addKey'(params: { email: string; apiKey: string; roleNames?: string[] }) {
+          const { addApiKey } = require('./cypress/support/api-key-scope-helpers');
+          return await addApiKey(params);
+        },
+        async 'apiKeyScope:keyRoleIds'(apiKey: string) {
+          const { apiKeyRoleIds } = require('./cypress/support/api-key-scope-helpers');
+          return await apiKeyRoleIds(apiKey);
+        },
+        async 'apiKeyScope:keyId'(apiKey: string) {
+          const { apiKeyId } = require('./cypress/support/api-key-scope-helpers');
+          return await apiKeyId(apiKey);
+        },
+        async 'apiKeyScope:auditApiKeyIds'(targetId: string) {
+          const { auditApiKeyIds } = require('./cypress/support/api-key-scope-helpers');
+          return await auditApiKeyIds(targetId);
+        },
         async 'apiKey:hash'(value: string) {
           const { hashForSpec } = require('./cypress/support/settings-save-helpers');
           return hashForSpec(value);
@@ -449,7 +470,7 @@ export default defineConfig({
               email: 'testuser2_reaction@example.com',
               name: 'Test User 2',
               password: 'not_needed',
-              api_key_hash: hashApiKey(user2ApiKey),
+              api_keys: { create: { name: 'test', key_hash: hashApiKey(user2ApiKey), key_hint: 'test_mk_user' } },
             },
           });
           return user2ApiKey;
@@ -537,7 +558,7 @@ export default defineConfig({
               email: 'creator_only_role_search@example.com',
               name: 'Creator Only User (Search Test)',
               password: 'not_needed',
-              api_key_hash: hashApiKey(creatorApiKey),
+              api_keys: { create: { name: 'test', key_hash: hashApiKey(creatorApiKey), key_hint: 'test_mk_crea' } },
               roles: { connect: [{ id: creatorRole.id }] },
             },
           });

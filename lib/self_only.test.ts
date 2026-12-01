@@ -8,6 +8,9 @@ const { roleCount, auditCreate } = vi.hoisted(() => ({
 vi.mock('@/lib/prisma', () => ({
   default: { role: { count: roleCount }, audit_log: { create: auditCreate } },
 }));
+// The role check goes through actorHoldsRole() (lib/authz.ts), which narrows it
+// to a restricted API key's roles; outside such a request it is this count.
+vi.mock('@/auth', () => ({ auth: vi.fn(async () => null) }));
 
 import { trySelfOnlyAdminBypass } from './self_only';
 

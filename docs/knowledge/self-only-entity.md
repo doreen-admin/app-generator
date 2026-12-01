@@ -87,8 +87,9 @@ Every affected code path drops the `general.read`/`update`/`delete` escape entir
 A designated privileged role (currently: `Administrator`) can read across every user's rows — but **the bypass and the
 audit write are inseparable**. `lib/self_only.ts`'s `trySelfOnlyAdminBypass(entity, actorUserId)`:
 
-1. Checks the actor holds the `Administrator` role. Not privileged → bypass denied, no audit
-   write attempted.
+1. Checks the actor holds the `Administrator` role (`actorHoldsRole()` in `lib/authz.ts`, so a
+   request made with an API key limited to other roles is not privileged, see
+   [api-key-scope.md](api-key-scope.md)). Not privileged → bypass denied, no audit write attempted.
 2. Attempts to write an audit row (`self_only:admin_bypass`, via `recordAuditEvent` with a forced
    non-swallowing failure path). Write succeeds → bypass granted. **Write fails → bypass denied**,
    falling back to the ordinary `creator_id`-restricted view.

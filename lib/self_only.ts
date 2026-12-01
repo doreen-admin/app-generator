@@ -13,6 +13,7 @@
 import { logger } from '@/lib/logger';
 import prisma from '@/lib/prisma';
 import { recordAuditEvent } from '@/lib/audit-log';
+import { actorHoldsRole } from '@/lib/authz';
 
 const PRIVILEGED_ROLE_NAME = 'Administrator';
 
@@ -23,10 +24,9 @@ const PRIVILEGED_ROLE_NAME = 'Administrator';
  * fail-closed default is "no bypass".
  */
 export async function trySelfOnlyAdminBypass(entity: string, actorUserId: string): Promise<boolean> {
-  const privilegedRoleCount = await prisma.role.count({
-    where: { name: PRIVILEGED_ROLE_NAME, users: { some: { id: actorUserId } } },
-  });
-  if (privilegedRoleCount === 0) return false;
+  // Through the API key's scope: a key that is not associated with the
+  // privileged role gets no bypass (Issue #1124).
+  if (!(await actorHoldsRole(actorUserId, PRIVILEGED_ROLE_NAME))) return false;
 
   try {
     // `tx: prisma` is not really a transaction client here — it's passed

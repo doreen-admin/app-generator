@@ -63,7 +63,8 @@ Minimum docs to read before starting:
 - [ ] `AUTH_SECRET` required — `authConfig.secret = process.env.AUTH_SECRET`; missing at runtime causes JWT signing to fail
 - [ ] Google OAuth secrets gated — `isGoogleEnabled()` requires both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`; provider not registered if absent
 - [ ] `REDIS_URL` optional but required for production rate limiting — in-memory limiter is per-process and NOT a security boundary in multi-replica prod deployments (`lib/rate-limit/index.ts:~36`)
-- [ ] `api_key_hash` is a SHA-256 hash — `user.api_key_hash` holds the digest, never the key; the key is shown once at issue time (`lib/setting/api-key-actions.ts`); no read, export or log path may return the hash either
+- [ ] `api_key.key_hash` is a SHA-256 hash — each `api_key` row holds the digest, never the key; the key is shown once at issue time (`lib/setting/api-key-actions.ts`); no read, export or log path may return the hash either
+- [ ] A role-membership check uses `actorHoldsRole()` / `getUserRoleIds()` (`lib/authz.ts`), never `role.count({ where: { users: … } })`, so an API key limited to roles cannot pass it; code that changes role membership calls `pruneStaleApiKeyRoles()` (`docs/knowledge/api-key-scope.md`)
 - [ ] `.env` files not committed — verify `.gitignore` covers `.env`, `.env.local`, `.env.production`
 
 ## Current implementation (proj_a specific)

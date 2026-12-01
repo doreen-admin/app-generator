@@ -26,7 +26,7 @@ Scope: $ARGUMENTS (if empty, review the entire codebase)
 ### Missing indexes
 
 - [ ] `user.tenant_id` — `@@index([tenant_id])` present (`prisma/schema.prisma:98`)
-- [ ] `user.api_key_hash` — `@@index([api_key_hash])` present (`prisma/schema.prisma:96`)
+- [ ] `api_key.key_hash` — `@unique` (its index) present on `model api_key` (`prisma/schema.prisma`)
 - [ ] `user.creator_id` — `@@index([creator_id])` present (`prisma/schema.prisma:97`)
 - [ ] `audit_log` — indexes on `actor_user_id`, `(target_table, target_id)`, `created_at` present (`prisma/schema.prisma:~286`)
 - [ ] Generated entity models — each generated model has `@@index([creator_id])`; check whether models with `assignee_id` or `organization_id` also have indexes on those FK columns

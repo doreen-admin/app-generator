@@ -15,6 +15,10 @@ const FACTORIES: Record<string, (ctx: Ctx, row: string, column: string, value: s
   user: (c, _row, column, value) => c.prisma.user.update({ where: { id: c.victimId }, data: { [column]: value } }),
   mfa_recovery_code: (c, _row, column, value) =>
     c.prisma.mfa_recovery_code.create({ data: { user_id: c.victimId, code_hash: 'x', [column]: value } }),
+  api_key: (c, _row, column, value) =>
+    c.prisma.api_key.create({
+      data: { user_id: c.victimId, name: 'canary', key_hash: createId(), key_hint: 'mk_canary', [column]: value },
+    }),
   mobile_session: (c, _row, column, value) =>
     c.prisma.mobile_session.create({
       data: {

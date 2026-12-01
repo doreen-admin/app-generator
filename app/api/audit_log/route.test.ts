@@ -15,7 +15,19 @@ vi.mock('@/lib/mobile-auth', () => ({
   verifyMobileAccessToken,
   MobileAuthError: class MobileAuthError extends Error {},
 }));
-vi.mock('@/lib/prisma', () => ({ default: { user: { findFirst: userFindFirst } } }));
+// `userFindFirst` answers with the key's user; the api_key row is filled in here.
+vi.mock('@/lib/prisma', () => ({
+  default: {
+    api_key: {
+      findUnique: async (args: unknown) => {
+        const u = await userFindFirst(args);
+        return u
+          ? { id: `key-of-${u.id}`, user_id: u.id, expires_at: u.api_key_expires_at ?? null, restricted: false, user: { invalidated_at: null, anonymized_at: null } }
+          : null;
+      },
+    },
+  },
+}));
 vi.mock('@/lib/rate-limit', async () => (await import('@/test/helpers/real-rate-limiter')).realRateLimiterModule());
 vi.mock('@/lib/authz', () => ({ requireEntityPermission, requireRecordPermission, getSessionUserId: vi.fn() }));
 vi.mock('@/lib/audit_log/getters_internal', () => ({ getAuditLogPage, getAuditLogDetail }));

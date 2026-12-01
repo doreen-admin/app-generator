@@ -139,14 +139,16 @@ immediately:
    (`lib/api-auth.ts`) without a password. Generate a new value and replace
    it:
    ```sql
-   UPDATE "user"
-   SET api_key_hash = encode(sha256(convert_to('<new-key>', 'UTF8')), 'hex'),
-       api_key_issued_at = now()
-   WHERE email = 'admin@example.com';
+   UPDATE api_key
+   SET key_hash = encode(sha256(convert_to('<new-key>', 'UTF8')), 'hex'),
+       key_hint = left('<new-key>', 9),
+       issued_at = now()
+   WHERE user_id = (SELECT id FROM "user" WHERE email = 'admin@example.com');
    ```
    (generate `<new-key>` out-of-band as `mk_` followed by 64 random hex
-   characters; only its hash is stored. Alternatively sign in and issue a key
-   from the account settings page.)
+   characters; only its hash and first 9 characters are stored. Alternatively
+   sign in, issue a new key from the account settings page and revoke the
+   seeded one there.)
 3. **Prefer creating a fresh admin and disabling the default one** over just
    rotating in place — this also removes `admin@example.com` as a
    guessable, publicly-known login name, and matches the operational
@@ -154,7 +156,7 @@ immediately:
    - Sign in with the rotated credentials from step 1.
    - Create a new user, assign the `Administrator` role (Permissions page).
    - Sign in as the new admin, then either delete the `admin@example.com`
-     user or clear its `password`/`api_key_hash` columns (`NULL`) to disable
+     user or clear its `password` (`NULL`) and delete its `api_key` rows to disable
      credential-based sign-in for that account without breaking any
      `creator_id`/`updater_id`/`actor_user_id` foreign keys still pointing
      at it.

@@ -222,8 +222,10 @@ ALLOWLIST: list[tuple[str, str, str]] = [
      'Subject is the pending-challenge session; completes the caller\'s own MFA step.'),
     (r'app/\[locale\]/setting/(?:mfa|accounts)/actions\.ts', r'\w+Action',
      'Every action derives the subject from the session and touches only that user\'s own MFA / account rows.'),
-    (r'lib/setting/api-key-actions\.ts', r'(?:getApiKeyStatus|issueApiKey|setApiKeyExpiry)',
-     'Subject is the session user; reads or replaces only that user\'s own API key hash and expiry; the new key is returned once.'),
+    (r'lib/setting/api-key-actions\.ts', r'(?:listApiKeys|issueApiKey|updateApiKeyScope|setApiKeyExpiry|revokeApiKey)',
+     'Subject is the session user; lists, issues, limits, re-dates or revokes only that user\'s own API keys '
+     '(rows found by id AND user_id, another user\'s key id is answered as not found); a key may be limited only to '
+     'roles the user holds and Creator / Assignee; the new key is returned once.'),
     (r'lib/attachment/direct_actions\.ts', r'createDirectAttachment',
      'Actor comes from the session and the update is scoped to rows that actor uploaded and not yet linked.'),
     # --- delegating wrappers: the check lives in the delegate ---

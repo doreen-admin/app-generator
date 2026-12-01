@@ -161,6 +161,16 @@ can be found together (`GET /api/audit_log?filter=...` accepts `request_id`).
   value added to an old row afterwards is reported like any other edit. Archive files written before the column existed have no
   `request_id` key and are read as null.
 
+## API key id
+
+Every row also carries `api_key_id` (Issue #1124): the API key the request that wrote it authenticated with, null for a
+session, a mobile access token and rows written outside a request ([api-key-scope.md](api-key-scope.md)). It is a plain
+id without a foreign key, so the row keeps it after the key is revoked. `GET /api/audit_log?filter=...` accepts it.
+
+- The digest serializes it only when it is set, so periods closed before the column existed keep verifying. When it is
+  set, `request_id` is written before it even when null, so neither can be read as the other. Archive files written
+  before the column existed have no `api_key_id` key and are read as null.
+
 ## What a consumer sets up
 
 0. **Upgrading an existing database** (the major version that adds `request_id`): add the column in a migration,

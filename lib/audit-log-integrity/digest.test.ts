@@ -46,6 +46,21 @@ describe('audit_log digest serialization', () => {
     expect(serializeAuditRow(row({ request_id: 'r2' }))).not.toBe(withId);
   });
 
+  // Issue #1124: api_key_id follows the same rule, without ever being read as a request_id.
+  it('serializes a row without api_key_id exactly as before the column existed', () => {
+    expect(serializeAuditRow(row({ request_id: 'r1', api_key_id: null }))).toBe(serializeAuditRow(row({ request_id: 'r1' })));
+    expect(serializeAuditRow(row({ api_key_id: null }))).toBe(serializeAuditRow(row()));
+  });
+
+  it('changes when api_key_id is set, and never equals a row whose request_id has the same value', () => {
+    const base = serializeAuditRow(row());
+    const withKey = serializeAuditRow(row({ api_key_id: 'k1' }));
+    expect(withKey).not.toBe(base);
+    expect(withKey).not.toBe(serializeAuditRow(row({ request_id: 'k1' })));
+    expect(serializeAuditRow(row({ request_id: 'r1', api_key_id: 'k1' }))).not.toBe(withKey);
+    expect(serializeAuditRow(row({ api_key_id: 'k2' }))).not.toBe(withKey);
+  });
+
   it('chains to the previous digest and depends on row order', async () => {
     const a = row({ id: 'a' });
     const b = row({ id: 'b' });
