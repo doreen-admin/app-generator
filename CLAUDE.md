@@ -119,8 +119,9 @@ The canonical gate of each task type is the `## Completion gate` section of
   be identified, ask. See `docs/knowledge/testing-cypress.md` "Re-running named specs".
 - **docs-only scope check**: `npm run check:docs-only`
 - Lint runs first, before generate-code (`docs/knowledge/lint-gate-must-match-ci-precondition.md`).
-- Each gate runs in the `### Run order` of its command file: cheap checks first, all of them even after
-  one fails. See `docs/knowledge/gate-reverification.md`.
+- Each gate runs in the `### Run order` of its command file (cheap checks first), each step through
+  `python3 scripts/gate_plan.py run <type> <step>`. After a fix, `python3 scripts/gate_plan.py plan <type>`
+  says which steps must run again; the rest carry over. See `docs/knowledge/gate-reverification.md`.
 
 ## Common rules
 

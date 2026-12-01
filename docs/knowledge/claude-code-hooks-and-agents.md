@@ -27,6 +27,8 @@ rule can be checked mechanically (`gate-exemption-must-be-machine-checkable.md`)
 | `PostToolUse` (`Edit\|Write\|MultiEdit`) | `check-written-file` | (1) Reports (exit 2) a direct `@mui` import in a `code_generator/templates/**/*.jinja2` file (same regex as `test_template_mui_imports.py`; a test keeps them equal). (2) Reports a `$queryRawUnsafe(` / `$executeRawUnsafe(` / `Prisma.raw(` call in a `.ts/.tsx/.js/.mjs/.cjs/.jinja2` file. Comment lines that only name the API pass, and `.semgrep/` fixtures are exempt (`raw-sql-policy.md`). (3) Runs `git add -N` on a new, untracked, not-ignored `.ts/.tsx/.js/.mjs/.cjs/.py` file. `check_tracked_generated_imports.py` reads the git index, so a tracked file that imports a brand-new untracked module would otherwise fail pytest. Intent-to-add stages no content. |
 | `UserPromptSubmit` | `investigate-snapshot` | When the prompt is an investigate task (`/investigate …` or its expanded text), records a fingerprint of the work tree: sha256 of every changed or untracked, not-ignored file. It is stored in `<git-dir>/claude-hooks/investigate-<session>.json`, so it is never tracked. A later generate-schema / update-generator / add-component / update-code / update-docs command ends investigate mode. Other follow-up prompts keep it. |
 | `Stop` | `investigate-verify` | If an investigate snapshot exists and a file changed since then, blocks the stop and tells Claude to report the changed files to the user, and not to revert them without approval. Changes made before the investigate task started don't count. Never blocks twice in a row (`stop_hook_active`). |
+| `UserPromptSubmit` | `gate-task` | When the prompt is a generate-schema / update-generator / add-component / update-code / update-docs task, stores its type in `<git-dir>/claude-hooks/gate-task-<session>.json`; any other prompt removes the file. |
+| `Stop` | `gate-verify` | For that task type, runs `scripts/gate_plan.py`'s plan and blocks the stop once while a gate step has no pass that carries over to the current work tree, listing the steps (`gate-reverification.md`). Never blocks twice in a row (`stop_hook_active`). |
 | `Stop` | (prompt hook) | Model-judged sanity check: task type stated, gates reported, nothing left. See `claude-code-settings-consumer-side.md` §6. |
 
 `.claude/worktrees/` (nested worktrees) is ignored by all hooks.
@@ -53,14 +55,13 @@ prompt).
 Agent files are free until invoked. Each invocation starts with a fresh
 context, so it costs tokens to rebuild what it needs.
 
-- **`gate-runner`** (Sonnet): takes a task type and runs the steps of the
-  `## Completion gate` section of `.claude/commands/<type>.md` in order, each
-  as a standalone command so the `settings.json` allow rules match. It stops
-  at the first failure and returns a pass/fail table, about 40 relevant log
-  lines and the CLAUDE.md "Debug priority" row. It never edits or fixes
-  anything. Use it so that `test:e2e:build` and Cypress output stay out of
-  the main conversation. The main session still owns the fix and reports
-  the gate result (the Stop hook checks that).
+- **`gate-runner`** (Sonnet): takes a task type, asks `python3 scripts/gate_plan.py plan <type>` which
+  steps of the `## Completion gate` section of `.claude/commands/<type>.md` must run on the current tree
+  (in the gate's `### Run order`), and runs each with `python3 scripts/gate_plan.py run <type> <step>`, which
+  records passes in the gate ledger. It runs every Phase 0 step even after one fails, stops at the
+  first later failure and returns a table of passed / carried over / failed steps, about 40 relevant log lines per failure and the CLAUDE.md "Debug priority" row. It never
+  edits or fixes anything. Use it so that `test:e2e:build` and Cypress output stay out of the main
+  conversation. The main session still owns the fix and reports the gate result (the Stop hooks check that).
 - **`schema-consistency-reviewer`** (inherits the session model): read-only
   review of a `prisma/schema.prisma` / `json_schema.yaml` change against
   `prisma-schema-conventions.md`, `schema-yaml-configuration.md`,
@@ -95,8 +96,10 @@ from their own root, so nothing here applies to them automatically. To adopt:
   The hook reads `.generated-manifest.json` from the project root, so check
   where the consumer's `generate-code` writes it.
 - Copy the agent files. `gate-runner` reads the consumer's own
-  `.claude/commands/<type>.md` gate (`consumer-commands-canonical-source.md`),
-  so it needs no changes.
+  `.claude/commands/<type>.md` gate (`consumer-commands-canonical-source.md`)
+  through `scripts/gate_plan.py`, so a consumer also needs that script, a
+  `### Run order` block in each of its command files and the layer table
+  adjusted to its layout (`gate-reverification.md`).
 - The tests live in this repo's `code_generator/tests/` and do not travel
   with a copy.
 

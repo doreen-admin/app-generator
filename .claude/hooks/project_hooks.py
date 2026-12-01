@@ -301,6 +301,82 @@ def investigate_verify(payload: dict) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- gate ledger check
+
+GATE_TASK_RE = re.compile(
+    r"^\s*/(generate-schema|update-generator|add-component|update-code|update-docs)\b"
+    r"|<command-name>/?(generate-schema|update-generator|add-component|update-code|update-docs)</command-name>"
+    r"|This is an \*\*(generate-schema|update-generator|add-component|update-code|update-docs)\*\* task")
+
+
+def gate_task_file(root: Path, session_id: str) -> Path:
+    git_dir = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-dir').strip())
+    safe = re.sub(r'[^A-Za-z0-9_.-]', '_', session_id or 'unknown')
+    return git_dir / 'claude-hooks' / f'gate-task-{safe}.json'
+
+
+def gate_task(payload: dict) -> int:
+    """UserPromptSubmit: remember the task type of a gate task; any other prompt ends it.
+
+    The Stop prompt hook judges only the latest user request, so a follow-up request ("commit it") is not
+    held to the gate of the task before it.
+    """
+    root = project_dir(payload)
+    target = gate_task_file(root, payload.get('session_id', ''))
+    match = GATE_TASK_RE.search(payload.get('prompt') or '')
+    if match:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({'type': next(g for g in match.groups() if g)}), encoding='utf-8')
+    elif target.exists():
+        target.unlink()
+    return 0
+
+
+def load_gate_plan(root: Path):
+    import importlib.util
+    path = root / 'scripts' / 'gate_plan.py'
+    if not path.exists():
+        return None
+    sys.dont_write_bytecode = True  # no __pycache__ in the work tree the ledger hashes
+    spec = importlib.util.spec_from_file_location('gate_plan', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def gate_verify(payload: dict) -> int:
+    """Stop: a gate task must not stop while the ledger says a gate step has no pass on the current tree.
+
+    Blocks once (stop_hook_active lets the next stop through), so stopping to ask the user, to report an
+    environmental failure or to wait for approval stays possible after saying so.
+    """
+    if payload.get('stop_hook_active'):
+        return 0
+    root = project_dir(payload)
+    target = gate_task_file(root, payload.get('session_id', ''))
+    if not target.exists():
+        return 0
+    task_type = json.loads(target.read_text(encoding='utf-8')).get('type')
+    gate_plan = load_gate_plan(root)
+    if gate_plan is None or task_type not in gate_plan.TASK_TYPES:
+        return 0
+    todo = gate_plan.pending(gate_plan.plan(root, task_type))
+    if not todo:
+        return 0
+    listing = '; '.join(f'{e["id"]} `{gate_plan.command_for(e)}` ({e["reason"]})' for e in todo[:12])
+    more = f' (+{len(todo) - 12} more)' if len(todo) > 12 else ''
+    print(json.dumps({
+        'decision': 'block',
+        'reason': f'Gate ledger ({task_type}): these steps have no pass that carries over to the current work '
+                  f'tree: {listing}{more}. Run them with `python3 scripts/gate_plan.py run {task_type} <step>` '
+                  f'(or gate-runner), then report the gate. If you are stopping on purpose (a question or '
+                  f'decision for the user, an environmental failure, a step the user approved skipping), say '
+                  f'so and which steps did not run; `python3 scripts/gate_plan.py plan {task_type}` shows the '
+                  f'plan. See docs/knowledge/gate-reverification.md.',
+    }))
+    return 0
+
+
 # --------------------------------------------------------------------------- entry point
 
 COMMANDS = {
@@ -309,6 +385,8 @@ COMMANDS = {
     'check-written-file': check_written_file,
     'investigate-snapshot': investigate_snapshot,
     'investigate-verify': investigate_verify,
+    'gate-task': gate_task,
+    'gate-verify': gate_verify,
 }
 
 

@@ -51,12 +51,21 @@ Steps (run them in the **Run order** below):
 ### Run order
 
 Run the steps in this order, not in the order of their numbers (Issue #1451). Cheap checks come first, so their
-failures show within minutes. Every step above appears in exactly one `- Phase` line.
+failures show within minutes. `scripts/gate_plan.py` reads the `- Phase` lines; every step above appears in
+exactly one of them.
 
 - Phase 0 (cheap; run every one even after a failure): 1, 4c, 3, 6, 7
 - Phase 1: 2, 4, 4a, 4b
 - Phase 2: 5, 5a
 
+- **Run every step through the ledger**: `python3 scripts/gate_plan.py run update-code <step>` runs the step's command
+  and records the work tree it passed on. Before lint it runs `npm run cleanup` when generated output is present.
+  For the named-specs step, pass the specs: `python3 scripts/gate_plan.py run update-code <step> <spec> ...`.
+- **Re-verification after a fix**: `python3 scripts/gate_plan.py plan update-code` lists the steps that must run
+  again. A step carries over its earlier pass only when no file it reads changed since that pass. The script
+  decides this from the changed paths, not the agent, and an unknown path makes every step run again. This is
+  the one exemption from the unconditional-step rule below, and it is machine-checked. See
+  `docs/knowledge/gate-reverification.md`.
 - **Phase 0 runs to the end**: run every Phase 0 step even if one fails, and report all of its failures
   together. From Phase 1 on, stop at the first failure.
 

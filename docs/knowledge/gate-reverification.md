@@ -1,12 +1,13 @@
-# Gate run order
+# Gate run order, the gate ledger and re-verification after a fix
 
 Issue #1451. One update-generator gate took about 1 h 50 min, and a session typically ran it 2-3 times. A cheap
 step (Semgrep, under a minute) sat 50 minutes into the gate, and after a one-line fix every step ran again,
-including steps the fix could not affect. The first rule cuts that, without dropping a step from the run.
+including steps the fix could not affect. Two rules cut that, without dropping a step from the first run.
 
 | Rule | Where |
 |---|---|
 | Cheap checks run first, and all of them run even after one fails | `### Run order` block of each `.claude/commands/<type>.md` Completion gate |
+| After a fix, only the steps that read a changed file run again; the rest carry over their pass | `scripts/gate_plan.py` (the ledger), Stop hook `gate-verify` |
 
 The design record, with the measurements and the options not taken, is `planning/gate-runtime-reduction-design.md`
 in app-generator-project-docs.
@@ -26,7 +27,98 @@ phases:
 Semgrep can run in phase 0 because `scripts/semgrep_scan.sh` generates the app it scans in a scratch copy.
 `check:generated` and `check:security-matrix` read the output of `test:e2e:build` and stay in phase 1.
 
+## The ledger
+
+`python3 scripts/gate_plan.py run <type> <step>` runs a step's command as the command file writes it. When the
+command passes, it records the work tree the step ran on in `<git dir>/claude-hooks/gate-ledger.json`
+(per worktree, never tracked).
+
+- **The work tree id** is `git write-tree` of every tracked and untracked file that is not ignored, built in a
+  temporary copy of the index; the real index is not touched. The copy keeps tracked files that match
+  `.gitignore`. Its mtime is set to 1 s past the epoch, so git compares every file's content instead of trusting
+  cached stat data. A same-size edit made within a second of the last stat would otherwise keep the old blob, and
+  with mtime 0 git skips that check altogether. Generated output is ignored, so it is not part of
+  the id. That is sound because it is derived from files that are (the generator layer below).
+- **Keys are commands.** A pass is shared by every task type whose gate has that command: the lint pass of an
+  update-generator gate counts in an update-code gate on the same tree.
+- **Aliases.** `generate-code` and `cleanup` rewrite tracked files (`lib/site-config.ts`,
+  `app/[locale]/@sidebar/page.tsx`, `cypress/support/generated-tasks.ts`, ...), so the tree id before and after
+  them differs. When `npm run cleanup` (which `run` does before lint) or `npm run test:e2e:build` succeeds
+  through `run`, the ledger records that the two trees are equivalent. Changes are then measured from the
+  closest equivalent tree. Running `generate-code` or `cleanup` by hand records no alias; the next plan then
+  re-runs more than it needs to, never less.
+- **Before lint**, `run` runs `npm run cleanup` when `.generated-manifest.json` exists.
+- **A suite step whose only change is in its own specs** (`cypress/e2e/api/x.cy.ts` for
+  `test:e2e:cy:api`) runs just those specs (`npm run test:e2e:cy:spec -- <specs>`), and the pass counts for
+  the whole suite.
+
+`python3 scripts/gate_plan.py plan <type> [--specs <spec> ...]` prints the plan: one row per step, in run order,
+with `run`, `specs`, `carry` or `n/a` and the reason.
+
+## Which steps a change re-runs
+
+A step carries over its pass when no file in a layer it reads changed since that pass. Changes are cumulative
+from the pass to now, so an earlier generator change still counts after a later code-only fix. A step with no
+recorded pass always runs, so steps a stopped gate never reached run too.
+
+| Layer | Paths (first match wins) |
+|---|---|
+| docs | update-docs scope: `docs/**` except `docs/consumer-commands/**`, `README.md`, `README_ja.md`, `CHANGELOG.md`, `CLAUDE.md`, `LICENSE` |
+| cypress-spec | `cypress/e2e/**` |
+| cypress-support | the rest of `cypress/**`, `cypress.config.ts` |
+| code | `lib/`, `components/`, `app/`, `messages/`, `i18n/`, `public/`, `content/`, `test/`, `prisma/sql/`, `auth*.ts`, `proxy.ts`, `instrumentation.ts`, `mdx-components.tsx`, `.claude/`, `.codex/`, `AGENTS.md`, `docs/consumer-commands/` |
+| generator | everything else: `code_generator/`, `prisma/schema.prisma`, `scripts/`, `package*.json`, `requirements*.txt`, `.github/`, `mobile/`, configuration, **and any path not listed** |
+
+| Step | Layers it reads |
+|---|---|
+| lint, Semgrep, `check:security-matrix`, `test:e2e:cy:api`, named specs | generator, code, cypress-support, cypress-spec |
+| pytest, readme-sync, `check:docs-only` | all |
+| vitest, `test:e2e:build`, `check:generated`, `check:handwritten-routes`, npm audit | generator, code |
+| `test:e2e:cy:ui` | generator, cypress-support, cypress-spec |
+| fixture E2E gates (`test:*-e2e-gate`, `test:leak-canary-gate`) | generator, cypress-support (each copies the work tree and runs Cypress with its support files) |
+| tsc fixture gates, pip-audit, mobile Playwright | generator |
+
+The table lives in `scripts/gate_plan.py` (`LAYERS`, `STEP_KINDS`). A command the table does not know makes
+`plan` fail, and `code_generator/tests/test_gate_plan.py` parses every command file, so a new gate step needs an
+entry there.
+
+Consequences:
+
+- **A fix in hand-written code only** re-runs the update-code gate plus Semgrep, in any task type. That is the
+  standard an update-code task is held to. The UI suite and the fixture E2E gates carry over, and CI runs them on
+  push.
+- **A fix in one Cypress spec** re-runs lint, Semgrep, pytest (it reads the spec tree), `check:security-matrix`,
+  readme-sync and that spec. Lint's `cleanup` removes generated output, so `test:e2e:build` runs again before the
+  spec ("prerequisite" in the plan).
+- **A change in `cypress/support/`** re-runs every step that runs Cypress, including the fixture E2E gates.
+- **A generator change, or a path the table does not know**, re-runs everything.
+
+### Why this does not break the unconditional-step rule
+
+`gate-exemption-must-be-machine-checkable.md` forbids a step skipped on the agent's own judgment that "my change
+did not touch that". Here the script decides from the recorded tree and the changed paths. A path missing from the
+table counts as a generator change, and the first gate run still runs every step. What the agent does by hand
+(a pre-check run outside `gate_plan.py run`) is not recorded and saves nothing.
+
+Limits:
+
+- Ignored files are not part of the tree id. A change of `.env.test.local`, `node_modules` or Docker state needs
+  a full run by hand.
+- A step carried over against the build assumes the build on disk is the one the ledger recorded. Building
+  another tree by hand in between (outside `gate_plan.py run`) breaks that assumption.
+
+## The Stop hook
+
+- `gate-task` (`UserPromptSubmit`) remembers the type of a generate-schema / update-generator / add-component /
+  update-code / update-docs task in `<git dir>/claude-hooks/gate-task-<session>.json`. Any other prompt removes it,
+  because the Stop prompt judges only the latest request.
+- `gate-verify` (`Stop`) runs the plan for that type. While a step is `run` or `specs`, it blocks the stop once
+  with the list of steps. The next stop goes through (`stop_hook_active`), so stopping to ask the user or to report
+  an environmental failure stays possible after saying so.
+- The prompt Stop hook accepts a step reported as "carried over" (`carry` in the plan).
+
 ## Not done yet
 
-Re-running only what a fix touches (a ledger of passed steps), keeping going after a failure that does not block
-later steps, and running independent steps in parallel are stages 2-4 of the design.
+Running independent steps in parallel, and moving the step definitions into a YAML file with an orchestrator, are
+stage 4 of the design and not implemented. Consumers (app-template) keep their gates until they copy
+`scripts/gate_plan.py`, the hook sub-commands and a `### Run order` block into their own command files.
