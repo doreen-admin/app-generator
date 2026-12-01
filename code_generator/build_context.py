@@ -5136,6 +5136,9 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
         sort_filter_field_kinds=_field_kinds,
         sort_filter_relation_fields=_relation_filter_fields,
         sort_filter_enum_members=_enum_members,
+        # Decimal scale per 'decimal'-kind column (DECIMAL_SCALES), structured for the dashboard
+        # filter spec (generators.dashboard_filter_spec, Issue #907).
+        sort_filter_decimal_scales=_decimal_scales,
         # Internal bridge FK columns (approvable_id, attachable_id, ...): kept in the REST
         # allow-list above, but the Web and mobile list panels never offer them.
         sort_filter_panel_excluded=sorted(get_internal_bridge_fk_prop_names(model_def, schema)),

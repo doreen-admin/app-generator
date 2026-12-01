@@ -16,6 +16,7 @@ import {
   type ListQuerySpec,
   type ListQueryState,
 } from '@/lib/_list_query';
+import { formatDateRange, parseDateRange } from '@/lib/_list_query_date_range';
 
 /** How long typing in a text box waits before the list is queried. */
 export const LIST_QUERY_DEBOUNCE_MS = 300;
@@ -41,6 +42,10 @@ function sameFilters(a: Record<string, string>, b: Record<string, string>): bool
  * for every entity: what it offers comes from `spec`, and what the user has entered is
  * `ListQueryState` (lib/_list_query.ts), which the Expo list uses too. Typing is held back for
  * LIST_QUERY_DEBOUNCE_MS before it reaches `onChange`; every other change is passed at once.
+ *
+ * A `date` field listed in `filterKeys` gets a From / To day pair, kept as one range text
+ * (lib/_list_query_date_range.ts). The entity lists offer no date filter; the dashboard widget
+ * editor does (Issue #907).
  */
 export default function ListQueryPanel({ spec, value, onChange }: ListQueryPanelProps) {
   const tc = useTranslations('Common');
@@ -72,6 +77,11 @@ export default function ListQueryPanel({ spec, value, onChange }: ListQueryPanel
     const next = setFilterValue(filters, key, choice);
     setFilters(next);
     onChange({ ...value, search, filters: next });
+  };
+
+  // A picked day applies at once, like a choice: there is no typing to wait for.
+  const setDay = (key: string, side: 'from' | 'to', day: string) => {
+    setChoice(key, formatDateRange({ ...parseDateRange(filters[key] ?? ''), [side]: day }));
   };
 
   const primarySort = value.sort[0];
@@ -151,7 +161,27 @@ export default function ListQueryPanel({ spec, value, onChange }: ListQueryPanel
                 <Typography variant="caption" sx={{ color: 'text.secondary' }}>
                   {field.label}
                 </Typography>
-                {choices ? (
+                {field.kind === 'date' ? (
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+                    {(['from', 'to'] as const).map((side) => (
+                      <TextField
+                        key={side}
+                        size="small"
+                        type="date"
+                        label={tc(side === 'from' ? 'dateFrom' : 'dateTo')}
+                        value={parseDateRange(filters[key] ?? '')[side]}
+                        onChange={(event) => setDay(key, side, event.target.value)}
+                        slotProps={{
+                          inputLabel: { shrink: true },
+                          htmlInput: {
+                            'aria-label': `${field.label} ${tc(side === 'from' ? 'dateFrom' : 'dateTo')}`,
+                            'data-testid': `list-filter-${key}-${side}`,
+                          },
+                        }}
+                      />
+                    ))}
+                  </Box>
+                ) : choices ? (
                   <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
                     {choices.map((choice) => {
                       const on = filters[key] === choice.value;

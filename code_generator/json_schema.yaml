@@ -566,8 +566,9 @@ definitions:
           - pacific_kiritimati
         default: utc
       series_field: {}
-      filter_field: {}
-      filter_value: {}
+      # Prisma Json (`@default("[]")`): the widget's filter conditions, edited by components/dashboard/widgets.tsx
+      # with the entity list's filter panel and checked on save (lib/dashboard/widgets-validation.ts). Issue #907.
+      filter_conditions: {}
       order:
         default: 0
   dashboard:

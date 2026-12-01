@@ -2,13 +2,21 @@
 // save validation and the widget editor, so a misconfiguration reads the same everywhere. Messages are not built here:
 // the UI translates `code` (namespace DashboardWidgetProblem) with `params`. Pure and free of generated imports so the
 // unit tests run on a clean checkout; the catalog is passed in.
+import {
+  checkCondition,
+  conditionValueText,
+  parseFilterConditions,
+  EMPTY_FILTER_SPEC,
+  MAX_FILTER_CONDITIONS,
+  type ConditionKind,
+  type DashboardFilterSpec,
+} from './filter-conditions';
 
 export type ProblemSetting =
   | 'entity_name'
   | 'group_by_field'
   | 'series_field'
-  | 'filter_field'
-  | 'filter_value'
+  | 'filter_conditions'
   | 'group_by_bucket'
   | 'stack_mode'
   | 'timezone';
@@ -22,7 +30,9 @@ export type ProblemCode =
   | 'lineNeedsBucket'     // a line chart is a time series
   | 'stackNeedsSeries'    // a stack mode with no series field
   | 'timezoneNeedsDatetime' // a time zone on a field that is not a date-time
-  | 'invalidFilterValue'  // the filter value does not fit the filtered field
+  | 'invalidFilterValue'  // a filter condition's value does not fit its field
+  | 'invalidFilterOperator' // a filter condition's operator does not apply to its field
+  | 'malformedFilter'     // filter_conditions is not a list of conditions
   | 'seriesSameAsGroup';  // the series splits by the field already grouped on
 
 export interface WidgetProblem {
@@ -42,6 +52,8 @@ export interface CatalogField {
 export interface CatalogEntity {
   name: string;
   groupable_fields: CatalogField[];
+  /** What the data source can be filtered by; without it, no condition is accepted. */
+  filter?: DashboardFilterSpec;
 }
 
 export interface WidgetInput {
@@ -52,32 +64,35 @@ export interface WidgetInput {
   series_field?: string | null;
   group_by_bucket?: string | null;
   timezone?: string | null;
-  filter_field?: string | null;
-  filter_value?: string | null;
+  /** A list of filter conditions (filter-conditions.ts); anything else is a `malformedFilter`. */
+  filter_conditions?: unknown;
 }
 
 const problem = (code: ProblemCode, setting: ProblemSetting | null, params: Record<string, string> = {}): WidgetProblem =>
   ({ code, setting, params });
 
-const NUMBER_PATTERN = /^-?\d+(\.\d+)?$/;
+// The kind word a message shows for a condition's field (DashboardWidgetEditor.fieldKind).
+const KIND_WORD: Record<ConditionKind, string> = {
+  string: 'text', enum: 'enum', boolean: 'boolean', number: 'number', decimal: 'number', date: 'datetime', relation: 'fk',
+};
 
-/** A filter value is text; whether it fits depends on the filtered field. True when it does not fit. */
-export function isInvalidFilterValue(field: CatalogField, value: string): boolean {
-  switch (field.kind) {
-    case 'number':
-      return !NUMBER_PATTERN.test(value.trim());
-    case 'boolean':
-      return value !== 'true' && value !== 'false';
-    case 'datetime':
-      return Number.isNaN(new Date(value).getTime());
-    case 'enum': {
-      // A native enum stores its label; a legacy integer enum stores the index. Either spelling is accepted.
-      const values = field.enum_values ?? [];
-      return !values.includes(value) && !(/^\d+$/.test(value) && Number(value) < values.length);
+/** The problems of a widget's filter conditions, judged with the data source's filter spec. */
+export function findFilterProblems(entityName: string, spec: DashboardFilterSpec, raw: unknown): WidgetProblem[] {
+  const conditions = parseFilterConditions(raw);
+  if (!conditions) return [problem('malformedFilter', 'filter_conditions')];
+  const problems: WidgetProblem[] = [];
+  for (const c of conditions) {
+    const p = checkCondition(spec, c);
+    if (!p) continue;
+    if (p.code === 'unknownField') {
+      problems.push(problem('unknownField', 'filter_conditions', { entity: entityName, field: c.field }));
+    } else if (p.code === 'invalidFilterOperator') {
+      problems.push(problem('invalidFilterOperator', 'filter_conditions', { field: c.field, kind: KIND_WORD[p.kind], operator: p.operator }));
+    } else {
+      problems.push(problem('invalidFilterValue', 'filter_conditions', { field: c.field, kind: KIND_WORD[p.kind], value: conditionValueText(c) }));
     }
-    default:
-      return false;
   }
+  return problems;
 }
 
 /** Every problem of a widget configuration, most fundamental first. Empty when the widget can be drawn. */
@@ -102,15 +117,7 @@ export function findWidgetProblems(catalog: CatalogEntity[], widget: WidgetInput
     else if (seriesName === groupName) problems.push(problem('seriesSameAsGroup', 'series_field', { field: seriesName }));
   }
 
-  const filterName = widget.filter_field ?? '';
-  const filterValue = widget.filter_value ?? '';
-  if (filterName) {
-    const filtered = fieldOf(filterName);
-    if (!filtered) unknown('filter_field', filterName);
-    else if (filterValue !== '' && isInvalidFilterValue(filtered, filterValue)) {
-      problems.push(problem('invalidFilterValue', 'filter_value', { field: filterName, kind: filtered.kind, value: filterValue }));
-    }
-  }
+  problems.push(...findFilterProblems(entityName, entity.filter ?? EMPTY_FILTER_SPEC, widget.filter_conditions));
 
   if (group) {
     if (widget.group_by_bucket && group.kind !== 'datetime') {
@@ -137,7 +144,7 @@ export function findChartProblems(widget: WidgetInput): WidgetProblem[] {
 
 /** English text for callers that have no translations (the REST response, the thrown fallback). */
 export function describeProblem(p: WidgetProblem): string {
-  const { entity = '', field = '', kind = '', value = '', mode = '' } = p.params;
+  const { entity = '', field = '', kind = '', value = '', mode = '', operator = '' } = p.params;
   switch (p.code) {
     case 'noDataSources': return 'No entity is enabled for dashboards (x-display.dashboard: true), so there is no data source to chart.';
     case 'dataSourceUnavailable': return `Data source '${entity}' is not available for dashboards. Choose another data source.`;
@@ -147,7 +154,9 @@ export function describeProblem(p: WidgetProblem): string {
     case 'lineNeedsBucket': return 'A line chart plots a time series. Choose a time bucket.';
     case 'stackNeedsSeries': return `Stack mode '${mode}' needs a series field. Choose a series field or clear the stack mode.`;
     case 'timezoneNeedsDatetime': return `A time zone applies only to date-time fields; '${field}' is not one. Use UTC or choose a date-time field.`;
-    case 'invalidFilterValue': return `Filter value '${value}' does not fit the field '${field}' (${kind}). Enter a matching value or clear the filter.`;
+    case 'invalidFilterValue': return `Filter value '${value}' does not fit the field '${field}' (${kind}). Enter a matching value or remove the condition.`;
+    case 'invalidFilterOperator': return `Filter operator '${operator}' does not apply to the field '${field}' (${kind}). Use another operator or remove the condition.`;
+    case 'malformedFilter': return `filter_conditions must be a list of at most ${MAX_FILTER_CONDITIONS} conditions { field, operator?, value }.`;
     case 'seriesSameAsGroup': return `Series field '${field}' is the same as the group-by field. Choose a different series field.`;
   }
 }

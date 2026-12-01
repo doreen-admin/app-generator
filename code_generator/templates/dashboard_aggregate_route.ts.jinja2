@@ -6,11 +6,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authenticate, requireApiPermission, handleApiError } from '@/lib/api-auth';
 import { aggregateForWidgetCore } from '@/lib/dashboard/aggregate-core';
 import { WidgetProblemError } from '@/lib/dashboard/widget-problem';
-import type { AggregateFilter, FilterCondition } from '@/lib/dashboard/aggregate-core';
 import { resolveBucketGranularity } from '@/lib/dashboard/time-bucket';
 
 // POST /api/dashboard/aggregate
-// Body: { entity_name, group_by_field, filter?, conditions?, series_field?, group_by_bucket?, timezone? }
+// Body: { entity_name, group_by_field, filter_conditions?, series_field?, group_by_bucket?, timezone? }
+// filter_conditions is a list of { field, operator?, value }, ANDed, checked and converted by the entity
+// list's own buildFilter (lib/dashboard/filter-conditions.ts). The former `filter` and `conditions`
+// fields are refused with 400, naming filter_conditions (Issue #907).
 // group_by_bucket is the enum's string literal: day, week, month, quarter or year. An unknown value
 // (including the former integer form) returns 400, naming the allowed values.
 // timezone is the Timezone enum's string literal (e.g. 'asia_tokyo'); optional, defaults to 'utc'.
@@ -24,16 +26,23 @@ export async function POST(request: NextRequest) {
     const body = await request.json() as {
       entity_name?: string;
       group_by_field?: string;
-      filter?: AggregateFilter;
-      conditions?: FilterCondition[];
+      filter_conditions?: unknown;
+      filter?: unknown;
+      conditions?: unknown;
       series_field?: string;
       group_by_bucket?: string | null;
       timezone?: string | null;
     };
-    const { entity_name, group_by_field, filter, conditions, series_field, group_by_bucket, timezone } = body;
+    const { entity_name, group_by_field, filter_conditions, series_field, group_by_bucket, timezone } = body;
     if (!entity_name || !group_by_field) {
       return NextResponse.json(
         { error: 'entity_name and group_by_field are required' },
+        { status: 400 },
+      );
+    }
+    if (body.filter !== undefined || body.conditions !== undefined) {
+      return NextResponse.json(
+        { error: '`filter` and `conditions` were replaced by `filter_conditions`: a list of { field, operator?, value }' },
         { status: 400 },
       );
     }
@@ -44,9 +53,8 @@ export async function POST(request: NextRequest) {
       actorId,
       entity_name,
       group_by_field,
-      filter ?? null,
       series_field,
-      conditions,
+      filter_conditions,
       resolveBucketGranularity(group_by_bucket),
       timezone,
     );

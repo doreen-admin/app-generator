@@ -1,11 +1,12 @@
 'use client';
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useState } from 'react';
-import { useTranslations } from 'next-intl';
+import { useMessages, useTranslations } from 'next-intl';
 import type { GridRowsProp } from '@/components/ui/data';
 import AppAlert from '@/components/ui/AppAlert';
 import AppBox from '@/components/ui/AppBox';
 import AppButton from '@/components/ui/AppButton';
+import AppChip from '@/components/ui/AppChip';
 import AppSurface from '@/components/ui/AppSurface';
 import AppText from '@/components/ui/AppText';
 import AppFieldInput from '@/components/ui/forms/AppFieldInput';
@@ -14,6 +15,18 @@ import type { AppFieldSelectOption } from '@/components/ui/forms/AppFieldSelect'
 import { DASHBOARDABLE_ENTITIES, findDashboardEntity } from './catalog-source';
 import { getReadableDashboardEntityNames } from '@/lib/dashboard/readable-entities';
 import { findWidgetProblems } from '@/lib/dashboard/widget-problem';
+import {
+  conditionKindOf,
+  conditionValueText,
+  parseFilterConditions,
+  EMPTY_FILTER_SPEC,
+  type DashboardFilterField,
+  type DashboardFilterSpec,
+  type FilterCondition,
+} from '@/lib/dashboard/filter-conditions';
+import { enumOptionKey } from '@/lib/dashboard/localize-output';
+import ListQueryPanel from '@/components/_standard/ListQueryPanel';
+import { joinConditions, panelSpecOf, splitConditions } from './filter-panel';
 import { useProblemMessage } from './widget-problem-message';
 import {
   groupByChoices, normalizeRow, seriesChoices, showsBucket, showsSeries, stackModeEnabled,
@@ -42,6 +55,7 @@ const Widgets = forwardRef<WidgetsHandle, WidgetsProps>(function Widgets({ initi
   const tf = useTranslations('Fields');
   const te = useTranslations('EntityLabel');
   const tk = useTranslations('DashboardWidgetEditor.fieldKind');
+  const messages = useMessages() as Record<string, Record<string, unknown> | undefined>;
   const problemMessage = useProblemMessage();
   const [rows, setRows] = useState<Row[]>(() => (initialFields ?? []).map((r): Row => ({ ...r })));
   // null while loading; afterwards the catalog entities the user may read.
@@ -82,6 +96,22 @@ const Widgets = forwardRef<WidgetsHandle, WidgetsProps>(function Widgets({ initi
     return tf.has(camel) ? tf(camel) : fallback;
   }, [tf]);
 
+  // The filter panel of a data source: the entity list's own panel, offering what the list can filter by.
+  const filterFieldLabel = useCallback((f: DashboardFilterField) => fieldLabel(f.key, f.label), [fieldLabel]);
+  const panelSpec = useCallback((spec: DashboardFilterSpec) => panelSpecOf(
+    spec,
+    filterFieldLabel,
+    (f, option) => {
+      const label = f.enum_namespace ? messages[f.enum_namespace]?.[enumOptionKey(option)] : undefined;
+      return typeof label === 'string' ? label : undefined;
+    },
+  ), [filterFieldLabel, messages]);
+  const conditionLabel = (spec: DashboardFilterSpec, c: FilterCondition) => {
+    const f = spec.fields.find((x) => x.key === c.field);
+    const name = f ? filterFieldLabel(f) : fieldLabel(c.field, c.field);
+    return `${name} ${c.operator ?? '='} ${conditionValueText(c)}`;
+  };
+
   const fieldOptionsOf = (fields: Array<{ name: string; label: string; kind: string }>): AppFieldSelectOption<string>[] =>
     fields.map((f) => ({ value: f.name, label: `${fieldLabel(f.name, f.label)} (${tk(f.kind)})` }));
 
@@ -99,10 +129,10 @@ const Widgets = forwardRef<WidgetsHandle, WidgetsProps>(function Widgets({ initi
       merged.series_field = null;
       merged.group_by_bucket = null;
       merged.stack_mode = null;
-      if (!entity.groupable_fields.some((f) => f.name === merged.filter_field)) {
-        merged.filter_field = null;
-        merged.filter_value = null;
-      }
+      // Conditions on a field the new data source cannot filter by mean nothing for it.
+      const spec = entity.filter ?? EMPTY_FILTER_SPEC;
+      merged.filter_conditions = (parseFilterConditions(merged.filter_conditions) ?? [])
+        .filter((c) => conditionKindOf(spec, c.field) !== undefined);
     }
     return normalizeRow(entity.groupable_fields, merged, bucketDefault);
   }));
@@ -223,18 +253,40 @@ const Widgets = forwardRef<WidgetsHandle, WidgetsProps>(function Widgets({ initi
                   onChange={(v) => update(id, { stack_mode: v || null })}
                 />
               )}
-              <AppFieldInput
-                label={tf('filterField')}
-                value={String(row.filter_field ?? '')}
-                onChange={(v) => update(id, { filter_field: v === '' ? null : v })}
-                fullWidth
-              />
-              <AppFieldInput
-                label={tf('filterValue')}
-                value={String(row.filter_value ?? '')}
-                onChange={(v) => update(id, { filter_value: v === '' ? null : v })}
-                fullWidth
-              />
+              {known && (() => {
+                const spec = known.filter ?? EMPTY_FILTER_SPEC;
+                // A stored value that is not a condition list stays untouched; the problem list below reports it.
+                const conditions = parseFilterConditions(row.filter_conditions);
+                if (!conditions) return null;
+                const { filters, others } = splitConditions(spec, conditions);
+                return (
+                  <div data-testid={`widget-filter-${index}`}>
+                    <AppText variant="caption">{tf('filterConditions')}</AppText>
+                    {spec.fields.length > 0 && (
+                      <ListQueryPanel
+                        // Remounted per data source: the panel keeps what is being typed in its own state.
+                        key={`${id}:${current}`}
+                        spec={panelSpec(spec)}
+                        value={{ search: '', sort: [], filters }}
+                        onChange={(next) => update(id, { filter_conditions: joinConditions(spec, next.filters, others) })}
+                      />
+                    )}
+                    {others.length > 0 && (
+                      <AppBox display="flex" flexDirection="column" alignItems="flex-start" gap={1} mb={1}>
+                        {others.map((c, i) => (
+                          <AppChip
+                            key={`${c.field}:${i}`}
+                            size="small"
+                            label={conditionLabel(spec, c)}
+                            data-testid={`widget-filter-other-${index}-${i}`}
+                            onDelete={() => update(id, { filter_conditions: joinConditions(spec, filters, others.filter((_, j) => j !== i)) })}
+                          />
+                        ))}
+                      </AppBox>
+                    )}
+                  </div>
+                );
+              })()}
               {otherProblems.map((p) => (
                 <AppAlert key={`${p.code}:${p.setting}`} severity="error" mb={1}>{problemMessage(p)}</AppAlert>
               ))}

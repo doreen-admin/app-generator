@@ -37,6 +37,7 @@ vi.mock('./DashboardChart', () => ({
 }));
 
 import { aggregateForWidget } from '@/lib/dashboard/aggregate';
+import { EMPTY_FILTER_SPEC } from '@/lib/dashboard/filter-conditions';
 import { findDashboardEntity } from '@/components/dashboard/catalog-source';
 const mockAggregate = vi.mocked(aggregateForWidget);
 
@@ -57,7 +58,7 @@ describe('DashboardWidget', () => {
 
   it('translates boolean and placeholder category labels before charting them', async () => {
     vi.mocked(findDashboardEntity).mockReturnValue({
-      name: 'task', label: 'Task', groupable_fields: [{ name: 'status', label: 'Status', kind: 'boolean' }],
+      name: 'task', label: 'Task', groupable_fields: [{ name: 'status', label: 'Status', kind: 'boolean' }], filter: EMPTY_FILTER_SPEC,
     });
     mockAggregate.mockResolvedValue({
       ok: true,
@@ -153,28 +154,20 @@ describe('DashboardWidget', () => {
     expect(screen.queryByTestId('dashboard-chart')).not.toBeInTheDocument();
   });
 
-  it('passes filter to aggregateForWidget when filter_field and filter_value provided', async () => {
+  it('passes the stored filter conditions to aggregateForWidget', async () => {
     mockAggregate.mockResolvedValue({ ok: true, output: { kind: 'single', data: [] } });
-    const filteredWidget = { ...widget, filter_field: 'priority', filter_value: 'high' };
-    render(<DashboardWidget widget={filteredWidget} />);
+    const conditions = [{ field: 'priority', value: 'high' }, { field: 'points', operator: '>', value: '3' }];
+    render(<DashboardWidget widget={{ ...widget, filter_conditions: conditions }} />);
     await waitFor(() => {
-      expect(mockAggregate).toHaveBeenCalledWith(
-        'task',
-        'status',
-        { field: 'priority', value: 'high' },
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-      );
+      expect(mockAggregate).toHaveBeenCalledWith('task', 'status', undefined, conditions, undefined, undefined);
     });
   });
 
-  it('passes null filter when filter_field is absent', async () => {
+  it('passes no conditions when the widget has none', async () => {
     mockAggregate.mockResolvedValue({ ok: true, output: { kind: 'single', data: [] } });
-    render(<DashboardWidget widget={widget} />);
+    render(<DashboardWidget widget={{ ...widget, filter_conditions: [] }} />);
     await waitFor(() => {
-      expect(mockAggregate).toHaveBeenCalledWith('task', 'status', null, undefined, undefined, undefined, undefined);
+      expect(mockAggregate).toHaveBeenCalledWith('task', 'status', undefined, undefined, undefined, undefined);
     });
   });
 
@@ -186,7 +179,7 @@ describe('DashboardWidget', () => {
       />,
     );
     await waitFor(() => expect(screen.getByText('task grouped by created_at (Timezone:asia_tokyo)')).toBeInTheDocument());
-    expect(mockAggregate).toHaveBeenCalledWith('task', 'created_at', null, undefined, undefined, 'day', 'asia_tokyo');
+    expect(mockAggregate).toHaveBeenCalledWith('task', 'created_at', undefined, undefined, 'day', 'asia_tokyo');
   });
 
   it('shows no zone for a UTC widget', async () => {

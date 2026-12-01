@@ -585,8 +585,10 @@ model dashboard_widget {
   series_field    String?
   group_by_bucket DashboardWidgetGroupByBucket?
   timezone        Timezone  @default(utc)
-  filter_field    String?
-  filter_value    String?
+  // The widget's filter: a list of { field, operator?, value } conditions, ANDed, checked and applied by
+  // the entity list's buildFilter (lib/dashboard/filter-conditions.ts, Issue #907). Replaced filter_field /
+  // filter_value; prisma/sql/dashboard_widget_filter_conditions_migration.sql moves existing rows.
+  filter_conditions Json @default("[]")
   order          Int       @default(0)
   created_at     DateTime  @default(now()) @db.Timestamptz(0)
   updated_at     DateTime  @updatedAt @db.Timestamptz(0)

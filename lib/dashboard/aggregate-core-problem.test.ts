@@ -9,6 +9,14 @@ const catalog = vi.hoisted(() => [
       { name: 'points', label: 'Points', kind: 'number' },
       { name: 'created_at', label: 'Created at', kind: 'datetime', datetime_format: 'date-time' },
     ],
+    filter: {
+      fields: [],
+      allowed: ['status', 'points', 'created_at'],
+      kinds: { status: 'enum', points: 'number', created_at: 'date' },
+      relations: {},
+      enum_members: { status: ['open', 'closed'] },
+      decimal_scales: {},
+    },
   },
 ]);
 
@@ -55,25 +63,37 @@ describe('aggregateForWidgetCore problems', () => {
   });
 
   it('an unknown series field', async () => {
-    expect(await problemOf('task', 'status', null, 'removed')).toMatchObject({ code: 'unknownField', setting: 'series_field' });
+    expect(await problemOf('task', 'status', 'removed')).toMatchObject({ code: 'unknownField', setting: 'series_field' });
   });
 
-  it('an unknown filter field, on the legacy filter and on a typed condition', async () => {
-    expect(await problemOf('task', 'status', { field: 'removed', value: 'x' })).toMatchObject({ code: 'unknownField', setting: 'filter_field' });
-    expect(await problemOf('task', 'status', null, undefined, [{ field: 'removed', operator: 'equals', values: ['x'] }]))
-      .toMatchObject({ code: 'unknownField', setting: 'filter_field', params: { field: 'removed' } });
+  it('an unknown filter field', async () => {
+    expect(await problemOf('task', 'status', undefined, [{ field: 'removed', operator: 'equals', value: 'x' }]))
+      .toMatchObject({ code: 'unknownField', setting: 'filter_conditions', params: { field: 'removed' } });
+  });
+
+  it('a filter that is not a list of conditions', async () => {
+    expect(await problemOf('task', 'status', undefined, { field: 'status', value: 'open' }))
+      .toMatchObject({ code: 'malformedFilter', setting: 'filter_conditions' });
+  });
+
+  it('an operator that does not apply to the field', async () => {
+    expect(await problemOf('task', 'status', undefined, [{ field: 'status', operator: '>', value: 'open' }]))
+      .toMatchObject({ code: 'invalidFilterOperator', params: { field: 'status', operator: '>' } });
   });
 
   it('a time bucket on a field that is not a date or time', async () => {
-    expect(await problemOf('task', 'status', null, undefined, undefined, 'month')).toMatchObject({ code: 'bucketNeedsDatetime', params: { field: 'status', kind: 'enum' } });
+    expect(await problemOf('task', 'status', undefined, undefined, 'month')).toMatchObject({ code: 'bucketNeedsDatetime', params: { field: 'status', kind: 'enum' } });
   });
 
   it('a time zone on a field that is not a date-time', async () => {
-    expect(await problemOf('task', 'status', null, undefined, undefined, undefined, 'asia_tokyo')).toMatchObject({ code: 'timezoneNeedsDatetime' });
+    expect(await problemOf('task', 'status', undefined, undefined, undefined, 'asia_tokyo')).toMatchObject({ code: 'timezoneNeedsDatetime' });
   });
 
   it('a filter value that does not fit the filtered field', async () => {
-    expect(await problemOf('task', 'status', { field: 'points', value: 'many' })).toMatchObject({ code: 'invalidFilterValue', params: { field: 'points', kind: 'number' } });
+    expect(await problemOf('task', 'status', undefined, [{ field: 'points', value: 'many' }]))
+      .toMatchObject({ code: 'invalidFilterValue', params: { field: 'points', kind: 'number' } });
+    expect(await problemOf('task', 'status', undefined, [{ field: 'created_at', operator: 'before', value: 'soon' }]))
+      .toMatchObject({ code: 'invalidFilterValue', params: { field: 'created_at', kind: 'datetime' } });
   });
 
   it('no matching data is not a problem', async () => {

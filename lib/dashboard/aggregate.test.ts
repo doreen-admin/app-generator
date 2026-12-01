@@ -41,7 +41,19 @@ vi.mock('./catalog', () => {
     { name: 'snapshot_id', label: 'Snapshot', kind: 'fk', fk_target: 'progress_snapshot', fk_label_field: 'test_plan.name' },
     { name: 'run_id', label: 'Run', kind: 'fk', fk_target: 'progress_snapshot', fk_label_field: 'plan_case.case_version.title' },
   ];
-  const entity = { name: 'ticket', label: 'Ticket', groupable_fields: fields };
+  // The list's buildFilter inputs, as dashboard_filter_spec generates them.
+  const filter = {
+    fields: [],
+    allowed: ['id', 'title', 'status', 'points', 'amount', 'is_urgent', 'opened_at', 'assignee_id', 'creator_id'],
+    kinds: {
+      id: 'string', title: 'string', status: 'enum', points: 'number', amount: 'decimal', is_urgent: 'boolean',
+      opened_at: 'date', assignee_id: 'string', creator_id: 'string',
+    },
+    relations: { assignee: 'name', creator: 'name', updater: 'name' },
+    enum_members: { status: ['open', 'closed'] },
+    decimal_scales: { amount: 2 },
+  };
+  const entity = { name: 'ticket', label: 'Ticket', groupable_fields: fields, filter };
   return {
     DASHBOARDABLE_ENTITIES: [entity],
     findDashboardEntity: (n: string) => (n === 'ticket' ? entity : undefined),
@@ -130,24 +142,31 @@ describe.each(entryPoints)('dashboard aggregate via $name', ({ actor, call, deni
   });
 
   it('combines the organization scope with widget conditions on a single group-by', async () => {
-    await call('ticket', 'status', null, undefined, [{ field: 'status', operator: 'equals', values: [1] }]);
+    await call('ticket', 'status', undefined, [{ field: 'status', value: 'open' }]);
     expect(m.ticketGroupBy.mock.calls[0][0].where).toEqual({
-      AND: [{ organization_id: { in: ['org-a'] } }, { status: { equals: 1 } }],
+      AND: [{ organization_id: { in: ['org-a'] } }, { status: 'open' }],
+    });
+  });
+
+  it('applies the filter conditions to a bucketed query', async () => {
+    await call('ticket', 'opened_at', undefined, [{ field: 'points', operator: '>', value: '3' }], 'month');
+    expect(m.ticketFindMany.mock.calls[0][0].where).toEqual({
+      AND: [{ organization_id: { in: ['org-a'] } }, { points: { gt: 3 } }],
     });
   });
 
   it('limits a two-field group-by to the viewer organizations', async () => {
-    await call('ticket', 'status', null, 'assignee_id');
+    await call('ticket', 'status', 'assignee_id');
     expect(m.ticketGroupBy.mock.calls[0][0].where).toEqual({ organization_id: { in: ['org-a'] } });
   });
 
   it('limits a bucketed single query to the viewer organizations', async () => {
-    await call('ticket', 'opened_at', null, undefined, undefined, 'month');
+    await call('ticket', 'opened_at', undefined, undefined, 'month');
     expect(m.ticketFindMany.mock.calls[0][0].where).toEqual({ organization_id: { in: ['org-a'] } });
   });
 
   it('limits a bucketed two-field query to the viewer organizations', async () => {
-    await call('ticket', 'opened_at', null, 'status', undefined, 'month');
+    await call('ticket', 'opened_at', 'status', undefined, 'month');
     expect(m.ticketFindMany.mock.calls[0][0].where).toEqual({ organization_id: { in: ['org-a'] } });
   });
 
@@ -181,7 +200,7 @@ describe.each(entryPoints)('dashboard aggregate via $name', ({ actor, call, deni
 
   it('applies the target scope to FK labels of a two-field group-by', async () => {
     m.ticketGroupBy.mockResolvedValue([{ status: 0, assignee_id: 'u1', _count: { id: 1 } }]);
-    await call('ticket', 'status', null, 'assignee_id');
+    await call('ticket', 'status', 'assignee_id');
     expect(m.userFindMany.mock.calls[0][0].where).toEqual({
       AND: [{ organization_id: { in: ['org-a'] } }, { id: { in: ['u1'] } }],
     });
@@ -207,11 +226,9 @@ describe('x-self-only and x-filter-values scope', () => {
 
   it('x-filter-values is ANDed with the widget conditions', async () => {
     const core = await withScope({ ...base, filter_values: { status: [0, 1] } });
-    await core('api-user', 'ticket', 'status', null, undefined, [
-      { field: 'status', operator: 'equals', values: [1] },
-    ]);
+    await core('api-user', 'ticket', 'status', undefined, [{ field: 'status', value: 'open' }]);
     expect(m.ticketGroupBy.mock.calls[0][0].where).toEqual({
-      AND: [{ status: { in: [0, 1] } }, { status: { equals: 1 } }],
+      AND: [{ status: { in: [0, 1] } }, { status: 'open' }],
     });
   });
 
@@ -221,6 +238,46 @@ describe('x-self-only and x-filter-values scope', () => {
     const { aggregateForWidgetCore: core } = await import('./aggregate-core');
     await core('api-user', 'ticket', 'status');
     expect(m.ticketGroupBy.mock.calls[0][0].where).toEqual({ id: '__no_access__' });
+  });
+});
+
+// Each kind of condition goes through the entity list's buildFilter, so the Prisma clause is the list's own.
+describe('filter conditions', () => {
+  const whereOf = async (conditions: unknown[]) => {
+    await aggregateForWidgetCore('api-user', 'ticket', 'status', undefined, conditions);
+    return m.ticketGroupBy.mock.calls[0][0].where.AND.slice(1);
+  };
+
+  it.each([
+    ['text (contains, case-insensitive)', { field: 'title', value: 'Bug' }, { title: { contains: 'Bug', mode: 'insensitive' } }],
+    ['text equals', { field: 'title', operator: 'equals', value: 'Bug' }, { title: { equals: 'Bug', mode: 'insensitive' } }],
+    ['enum', { field: 'status', value: 'closed' }, { status: 'closed' }],
+    ['enum isAnyOf', { field: 'status', operator: 'isAnyOf', value: ['open', 'closed'] }, { status: { in: ['open', 'closed'] } }],
+    ['foreign key by label', { field: 'assignee', value: 'ali' }, { assignee: { name: { contains: 'ali', mode: 'insensitive' } } }],
+    ['number', { field: 'points', value: '5' }, { points: 5 }],
+    ['number comparison', { field: 'points', operator: '>=', value: 5 }, { points: { gte: 5 } }],
+    ['decimal', { field: 'amount', operator: '<', value: '9.99' }, { amount: { lt: '9.99' } }],
+    ['date', { field: 'opened_at', operator: 'onOrAfter', value: '2026-01-01' }, { opened_at: { gte: new Date('2026-01-01') } }],
+    ['boolean', { field: 'is_urgent', value: 'true' }, { is_urgent: true }],
+    ['boolean false', { field: 'is_urgent', value: false }, { is_urgent: false }],
+    ['migrated single-value filter', { field: 'points', operator: 'equals', value: '7' }, { points: 7 }],
+  ])('%s', async (_name, condition, clause) => {
+    m.getAssociatedOrganizations.mockResolvedValue([{ id: 'org-a' }]);
+    expect(await whereOf([condition])).toEqual([clause]);
+  });
+
+  it('ANDs several conditions, two on one field for a range', async () => {
+    m.getAssociatedOrganizations.mockResolvedValue([{ id: 'org-a' }]);
+    const where = await whereOf([
+      { field: 'opened_at', operator: 'onOrAfter', value: '2026-01-01' },
+      { field: 'opened_at', operator: 'before', value: '2026-02-01' },
+      { field: 'is_urgent', value: 'true' },
+    ]);
+    expect(where).toEqual([
+      { opened_at: { gte: new Date('2026-01-01') } },
+      { opened_at: { lt: new Date('2026-02-01') } },
+      { is_urgent: true },
+    ]);
   });
 });
 
@@ -237,7 +294,7 @@ describe('foreign key labels through a relation', () => {
   it('selects the label through two relations for a series field', async () => {
     m.ticketGroupBy.mockResolvedValue([{ status: 'open', run_id: 'r1', _count: { id: 2 } }]);
     m.snapshotFindMany.mockResolvedValue([{ id: 'r1', plan_case: { case_version: { title: 'Login works' } } }]);
-    const out = await aggregateForWidgetCore('api-user', 'ticket', 'status', null, 'run_id');
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'status', 'run_id');
     expect(m.snapshotFindMany.mock.calls[0][0].select).toEqual({
       id: true, plan_case: { select: { case_version: { select: { title: true } } } },
     });
@@ -247,7 +304,7 @@ describe('foreign key labels through a relation', () => {
   it('labels a bucketed series through a relation', async () => {
     m.ticketFindMany.mockResolvedValue([{ opened_at: new Date('2026-03-04T00:00:00Z'), snapshot_id: 's1' }]);
     m.snapshotFindMany.mockResolvedValue([{ id: 's1', test_plan: { name: 'Plan A' } }]);
-    const out = await aggregateForWidgetCore('api-user', 'ticket', 'opened_at', null, 'snapshot_id', undefined, 'month');
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'opened_at', 'snapshot_id', undefined, 'month');
     expect(out).toMatchObject({ kind: 'multi', series: [{ label: 'Plan A', data: [1] }] });
   });
 

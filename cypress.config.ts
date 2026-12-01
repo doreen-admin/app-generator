@@ -56,6 +56,10 @@ export default defineConfig({
           const { seedDashboardWithWidget } = require('./cypress/support/dashboard-widget-seed');
           return await seedDashboardWithWidget(params);
         },
+        async 'db:runDashboardFilterMigration'(rows: Array<{ id: string; filter_field: string | null; filter_value: string | null }>) {
+          const { runDashboardFilterMigration } = require('./cypress/support/dashboard-filter-migration');
+          return await runDashboardFilterMigration(rows);
+        },
         async 'db:grantAllPermissions'() {
           const { grantAllEntityPermissions } = require('./cypress/support/db-helpers');
           await grantAllEntityPermissions();

@@ -6,6 +6,7 @@ an extended dict with the generator-specific computed strings that templates
 need.  This keeps complex Python logic out of Jinja2.
 """
 
+import json
 import re
 
 from helpers.naming import (
@@ -390,7 +391,12 @@ def _readonly_display_field(
 # chart getters / page_chart
 # ---------------------------------------------------------------------------
 
-def build_dashboard_catalog(schema: dict) -> list[dict]:
+_EMPTY_DASHBOARD_FILTER = {
+    'fields': [], 'allowed': [], 'kinds': {}, 'relations': {}, 'enum_members': {}, 'decimal_scales': {},
+}
+
+
+def build_dashboard_catalog(schema: dict, filter_specs: dict | None = None) -> list[dict]:
     """Catalog of dashboardable entities + their groupable fields.
 
     An entity is dashboardable when its base definition declares
@@ -403,6 +409,9 @@ def build_dashboard_catalog(schema: dict) -> list[dict]:
       - an integer or number without enum (numeric filter range);
       - a string with format 'date' or 'date-time' (datetime range filter);
       - the audit timestamps `created_at` / `updated_at` (date-time). `id` stays excluded.
+
+    `filter_specs` maps an entity name to its `dashboard_filter_spec()` (built from the per-entity
+    context in generate.py); it becomes the entry's `filter`.
 
     Entities with no groupable field are dropped — there is nothing
     meaningful to chart, and exposing them would surface an empty picker.
@@ -479,8 +488,73 @@ def build_dashboard_catalog(schema: dict) -> list[dict]:
             'name': entity_name,
             'label': to_title_case(entity_name),
             'groupable_fields': groupable,
+            # What a widget may filter by (dashboard_filter_spec); an entity the per-entity loop did not
+            # generate has no list allow-list, so nothing is filterable.
+            'filter': (filter_specs or {}).get(entity_name) or _EMPTY_DASHBOARD_FILTER,
         })
     return catalog
+
+
+def dashboard_filter_spec(ctx: dict) -> dict:
+    """What a dashboard widget may filter its data source by (Issue #907).
+
+    The same allow-list, column kinds, relation display columns, enum members and decimal scales
+    the entity's REST list hands to `buildFilter` (`sort_filter_*` of build_context), so a widget
+    condition is checked and converted by the list's own code. Two additions over the list:
+
+    - `fields` (what the widget editor's filter panel offers) includes the date columns, which the
+      list panel only sorts by; a widget filters them by a From / To day range. A `format: time`
+      column (a time of day) is left out: a day range means nothing for it.
+    - `relations` adds every many-to-one / one-to-one foreign key with a single-column labelField
+      (whether or not `x-display.table` shows it) and the `creator` / `updater` relations (labelled
+      by `user.name`, prisma-schema-conventions.md), so any reference the catalog offers can be
+      filtered by its label. A dotted or composite labelField is not filterable, as in the list.
+    """
+    kinds: dict = ctx.get('sort_filter_field_kinds') or {}
+    enum_members: dict = ctx.get('sort_filter_enum_members') or {}
+    props: dict = ctx.get('filtered_props') or {}
+    rels = list(ctx.get('parent_rels_raw', [])) + list(ctx.get('selector_oto_rels', []))
+    fk_columns = {r['prop_name'] for r in rels}
+    skipped = fk_columns | _LIST_QUERY_ID_COLUMNS | set(ctx.get('sort_filter_panel_excluded') or [])
+    allowed = list(ctx.get('sort_filter_fields') or [])
+
+    fields: list[dict] = []
+    for column in allowed:
+        if column in skipped:
+            continue
+        kind = _LIST_QUERY_KINDS.get(kinds.get(column, 'string'), 'text')
+        prop = props.get(column) or {}
+        entry: dict = {'key': column, 'label': to_title_case(column), 'kind': kind}
+        if kind == 'date':
+            fmt = prop.get('format') or ('date-time' if column in ('created_at', 'updated_at') else None)
+            if fmt not in ('date', 'date-time'):
+                continue
+            entry['date_format'] = fmt
+        if kind == 'enum':
+            entry['options'] = [str(v) for v in enum_members.get(column, [])]
+            namespace = _native_enum_ns(prop) or prop.get('x-enum-namespace')
+            if namespace:
+                entry['enum_namespace'] = namespace
+        fields.append(entry)
+
+    relations: dict[str, str] = {name: label for name, label in (ctx.get('sort_filter_relation_fields') or [])}
+    for r in rels:
+        label = r.get('label_field')
+        if r['prop_name'].endswith('_id') and isinstance(label, str) and '.' not in label:
+            relations.setdefault(r['prop_name'][:-3], label)
+    relations.setdefault('creator', 'name')
+    relations.setdefault('updater', 'name')
+    for name in relations:
+        fields.append({'key': name, 'label': to_title_case(name), 'kind': 'text', 'relation': True})
+
+    return {
+        'fields': fields,
+        'allowed': allowed,
+        'kinds': {c: kinds.get(c, 'string') for c in allowed},
+        'relations': relations,
+        'enum_members': {c: [str(v) for v in vals] for c, vals in enum_members.items()},
+        'decimal_scales': dict(ctx.get('sort_filter_decimal_scales') or {}),
+    }
 
 
 def build_attachable_owners(schema: dict) -> list[dict]:
@@ -4441,6 +4515,17 @@ def column_def_context(ctx: dict, schema: dict) -> dict:
             is_int  = (prop_type_raw == 'integer' or (isinstance(prop_type_raw, list) and 'integer' in prop_type_raw))
             enum_vals = prop.get('enum')
 
+            if prop.get('_prisma_json_type'):
+                # Prisma Json column (Issue #907): shown as JSON text and never
+                # edited in a cell -- a cell editor would write a string into it.
+                # An editable Json field needs an x-custom-component.
+                columns.append(
+                    f"    {{ field: '{key}', headerName: t('{header_camel}'), width: {width}, editable: false,\n"
+                    f"      // eslint-disable-next-line @typescript-eslint/no-explicit-any\n"
+                    f"      valueFormatter: (value: any) => (value == null ? '' : JSON.stringify(value)) }},"
+                )
+                continue
+
             if is_bool:
                 columns.append(f"    {{ field: '{key}', headerName: t('{header_camel}'), width: 100, editable: {col_editable}, type: 'boolean' }},")
             elif is_int and isinstance(enum_vals, list):
@@ -6463,6 +6548,14 @@ def form_upsert_context(ctx: dict, schema: dict) -> dict:
             actual = _get_actual_type(defn)
             fmt    = defn.get('format')
             nullable = _is_nullable(defn)
+            if defn.get('_prisma_json_type'):
+                # Prisma Json column: the schema default as a JSON literal
+                # (`@default("[]")` -> `[]`). Prisma refuses a plain `null` for a
+                # Json column, so a column without a default starts as `null`
+                # only when it is nullable (Issue #907).
+                if 'default' in defn:
+                    return json.dumps(defn['default'])
+                return 'null' if nullable else '{}'
             if actual == 'boolean':
                 return str(defn.get('default', False)).lower()
             if actual == 'string' and fmt in ('date', 'date-time', 'time'):

@@ -283,3 +283,59 @@ def test_decimal_raw_entity_required_when_non_nullable_no_default(decimal_models
     raw = derive_raw_entity(decimal_models["widget"], {"price": {}, "weight": {}})
     assert "price" in raw["required"]
     assert "weight" not in raw["required"]
+
+
+# ---------------------------------------------------------------------------
+# Issue #907: Prisma `Json` is derived (dashboard_widget.filter_conditions), as
+# "object" with the `_prisma_json_type` marker; its `@default("...")` JSON text
+# becomes the parsed value.
+# ---------------------------------------------------------------------------
+
+JSON_PRISMA_FIXTURE = dedent(
+    """
+    model widget {
+      id         String @id @default(cuid())
+      conditions Json   @default("[]")
+      settings   Json?
+      meta       Json   @default("{\\"a\\": 1}")
+    }
+    """
+)
+
+
+@pytest.fixture()
+def json_models(tmp_path):
+    path = tmp_path / "schema.prisma"
+    path.write_text(JSON_PRISMA_FIXTURE, encoding="utf-8")
+    return parse_prisma_schema(path)
+
+
+def test_json_column_is_derived_with_its_marker(json_models):
+    prop = derive_property(json_models["widget"], "conditions", {})
+    assert prop["type"] == "object"
+    assert prop["_prisma_json_type"] is True
+
+
+def test_json_default_text_becomes_the_parsed_value(json_models):
+    assert derive_property(json_models["widget"], "conditions", {})["default"] == []
+    assert derive_property(json_models["widget"], "meta", {})["default"] == {"a": 1}
+
+
+def test_nullable_json_without_default(json_models):
+    prop = derive_property(json_models["widget"], "settings", {})
+    assert prop["type"] == ["object", "null"]
+    assert "default" not in prop
+
+
+def test_json_default_that_is_not_json_is_a_divergence(tmp_path):
+    path = tmp_path / "schema.prisma"
+    path.write_text(dedent(
+        """
+        model widget {
+          id   String @id @default(cuid())
+          data Json   @default("not json")
+        }
+        """
+    ), encoding="utf-8")
+    with pytest.raises(SchemaDivergenceError, match="Json @default is not valid JSON"):
+        derive_property(parse_prisma_schema(path)["widget"], "data", {})

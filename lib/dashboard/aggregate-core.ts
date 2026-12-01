@@ -3,9 +3,10 @@
 // (organization isolation, x-self-only, x-filter-values) to every query. Used by both the
 // 'use server' aggregateForWidget wrapper (session auth) and the REST API route (API-key auth).
 import prisma from '@/lib/prisma';
-import { DASHBOARDABLE_ENTITIES, findDashboardField, DashboardField } from './catalog';
+import { DASHBOARDABLE_ENTITIES, findDashboardEntity, findDashboardField, DashboardField } from './catalog';
 import { requireDashboardReadScope, tryDashboardReadScope, combineWhere } from './access-where';
 import { findWidgetProblems, WidgetProblemError, type WidgetInput } from './widget-problem';
+import { conditionClauses, parseFilterConditions, EMPTY_FILTER_SPEC, type FilterCondition } from './filter-conditions';
 import { DEFAULT_TIMEZONE, type Timezone } from '@/lib/_timezone';
 import {
   truncateToBucket,
@@ -19,18 +20,7 @@ export { truncateToBucket };
 
 // Type definitions live here to avoid circular imports with aggregate.ts.
 export type AggregateBucket = { label: string; count: number };
-export type AggregateFilter = { field: string; value: string } | null;
-export type { BucketGranularity };
-
-export type FilterCondition = {
-  field: string;
-  operator:
-    | 'equals' | 'in' | 'contains' | 'not'    // string / enum
-    | 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'between'  // number
-    | 'before' | 'after' | 'onOrBefore' | 'onOrAfter'          // datetime
-    | 'is';                                                      // boolean
-  values: (string | number | boolean)[];
-};
+export type { BucketGranularity, FilterCondition };
 
 // `timezone` is set only when time buckets were computed in a zone other than UTC, so the caller
 // can label the chart with the zone's translated name.
@@ -46,50 +36,6 @@ function getModelClient(name: string): AnyPrismaModel {
   const client = (prisma as any)[name] as AnyPrismaModel | undefined;
   if (!client) throw new Error(`Prisma model '${name}' not found`);
   return client;
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function buildConditionWhere(condition: FilterCondition): Record<string, any> {
-  const { field, operator, values } = condition;
-  const v0 = values[0];
-  switch (operator) {
-    case 'equals':
-    case 'eq':
-      return { [field]: { equals: v0 } };
-    case 'neq':
-      return { [field]: { not: v0 } };
-    case 'not':
-      return { [field]: { not: v0 } };
-    case 'gt':
-    case 'after':
-      return { [field]: { gt: v0 } };
-    case 'gte':
-    case 'onOrAfter':
-      return { [field]: { gte: v0 } };
-    case 'lt':
-    case 'before':
-      return { [field]: { lt: v0 } };
-    case 'lte':
-    case 'onOrBefore':
-      return { [field]: { lte: v0 } };
-    case 'between':
-      return { [field]: { gte: values[0], lte: values[1] } };
-    case 'in':
-      return { [field]: { in: values } };
-    case 'contains':
-      return { [field]: { contains: v0, mode: 'insensitive' } };
-    case 'is':
-      return { [field]: { equals: v0 } };
-    default:
-      return { [field]: { equals: v0 } };
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function buildConditionsWhere(conditions: FilterCondition[]): Record<string, any> | undefined {
-  if (!conditions.length) return undefined;
-  if (conditions.length === 1) return buildConditionWhere(conditions[0]);
-  return { AND: conditions.map(buildConditionWhere) };
 }
 
 async function buildLabelMap(
@@ -166,11 +112,9 @@ async function aggregateBucketSingle(
   entityName: string,
   field: DashboardField,
   bucket: BucketGranularity,
-  conditions: FilterCondition[],
+  where: Record<string, unknown> | undefined,
   zone: Timezone,
-  access: Record<string, unknown>[],
 ): Promise<{ kind: 'single'; data: AggregateBucket[]; timezone?: Timezone }> {
-  const where = combineWhere(access, buildConditionsWhere(conditions));
   const rows = await getModelClient(entityName).findMany({
     select: { [field.name]: true },
     where,
@@ -200,12 +144,10 @@ async function aggregateBucketMultiSeries(
   catField: DashboardField,
   serField: DashboardField,
   bucket: BucketGranularity,
-  conditions: FilterCondition[],
+  where: Record<string, unknown> | undefined,
   zone: Timezone,
-  access: Record<string, unknown>[],
   userId: string,
 ): Promise<{ kind: 'multi'; categories: string[]; series: { label: string; data: number[] }[]; timezone?: Timezone }> {
-  const where = combineWhere(access, buildConditionsWhere(conditions));
   const rows = await getModelClient(entityName).findMany({
     select: { [catField.name]: true, [serField.name]: true },
     where,
@@ -286,63 +228,48 @@ async function aggregateMultiSeries(
 }
 
 // Core aggregation — called by both the session-auth Server Action and the API-key-auth REST
-// route with the acting user's id. Validates entity/fields via catalog, then requires the user's
-// read permission and scopes every query to the rows the user may read.
+// route with the acting user's id. Validates entity, fields and filter conditions via the catalog, then requires the
+// user's read permission and scopes every query to the rows the user may read.
 export async function aggregateForWidgetCore(
   userId: string,
   entityName: string,
   groupByField: string,
-  filter: AggregateFilter = null,
   seriesField?: string,
-  conditions?: FilterCondition[],
+  filterConditions?: unknown,
   groupByBucket?: BucketGranularity,
   timezone?: string | null,
 ): Promise<AggregateOutput> {
   // Reject a request the data source cannot answer with a typed problem (not a bare message), so the caller can
   // say which setting is wrong and how to fix it. The chart-level rules (line needs a bucket, stack needs a series)
   // are checked on the stored widget, not here: this request carries no chart type.
-  const legacy = filter && filter.field && filter.value ? filter : null;
   const request: WidgetInput = {
     entity_name: entityName,
     group_by_field: groupByField,
     series_field: seriesField,
     group_by_bucket: groupByBucket,
     timezone,
-    filter_field: legacy?.field,
-    filter_value: legacy?.value,
+    filter_conditions: filterConditions,
   };
   const [problem] = findWidgetProblems(DASHBOARDABLE_ENTITIES, request);
   if (problem) throw new WidgetProblemError(problem);
   const field = findDashboardField(entityName, groupByField)!;
 
-  // Validate all condition fields against the catalog (multi-layer defense).
-  const activeConditions: FilterCondition[] =
-    (conditions && conditions.length > 0)
-      ? conditions
-      : legacy
-        ? [{ field: legacy.field, operator: 'equals', values: [legacy.value] }]
-        : [];
-
-  for (const c of activeConditions) {
-    if (!findDashboardField(entityName, c.field)) {
-      throw new WidgetProblemError({
-        code: 'unknownField', setting: 'filter_field', params: { entity: entityName, field: c.field },
-      });
-    }
-  }
+  // The conditions passed the checks above; the entity list's buildFilter turns them into Prisma clauses.
+  const spec = findDashboardEntity(entityName)?.filter ?? EMPTY_FILTER_SPEC;
+  const clauses = conditionClauses(spec, parseFilterConditions(filterConditions) ?? []);
 
   const zone = resolveBucketZone(timezone, field, groupByField);
   const access = await requireDashboardReadScope(entityName, userId);
+  // The row scope first, then one clause per condition, all ANDed.
+  const where = combineWhere([...access, ...clauses], undefined);
 
   if (groupByBucket) {
     if (seriesField) {
       const serField = findDashboardField(entityName, seriesField)!;
-      return aggregateBucketMultiSeries(entityName, field, serField, groupByBucket, activeConditions, zone, access, userId);
+      return aggregateBucketMultiSeries(entityName, field, serField, groupByBucket, where, zone, userId);
     }
-    return aggregateBucketSingle(entityName, field, groupByBucket, activeConditions, zone, access);
+    return aggregateBucketSingle(entityName, field, groupByBucket, where, zone);
   }
-
-  const where = combineWhere(access, activeConditions.length > 0 ? buildConditionsWhere(activeConditions) : undefined);
 
   if (seriesField) {
     const serField = findDashboardField(entityName, seriesField)!;

@@ -25,8 +25,8 @@ documentation and every existing widget reports that there is no data source.
 ### Which fields can be grouped or filtered
 
 The generator writes a catalog of the fields of each opted-in entity to `lib/dashboard/catalog.ts`
-(`build_dashboard_catalog` in `code_generator/generators.py`). The same list serves **Group by**, **Series field** and
-**Filter field**. A field is in the catalog when it is one of:
+(`build_dashboard_catalog` in `code_generator/generators.py`). The same list serves **Group by** and **Series field**
+(what a widget may **filter** by is wider; see "Filters" below). A field is in the catalog when it is one of:
 
 | Kind (shown in the editor) | Schema fields |
 |---|---|
@@ -41,8 +41,8 @@ The catalog always adds four fields to every opted-in entity, because the genera
 (date/time). `id` is never offered. An opted-in entity therefore always has at least these four fields, and is never
 left out of the catalog for lack of a groupable field.
 
-Free text strings (without `enum` or a date format) and other column types are not in the catalog and cannot be used as a
-widget setting.
+Free text strings (without `enum` or a date format), decimals and other column types are not in the catalog and cannot be
+used as Group by or Series; they can be filtered.
 
 ### What the widget editor offers
 
@@ -60,10 +60,11 @@ Per widget it shows:
 - **Time zone**: the zone in which date-time bucket boundaries fall. Default UTC.
 - **Series field**: offered for every chart type except Pie; any catalog field other than Group by.
 - **Stack mode**: offered for Bar and Column once a Series field is chosen (Grouped, Stacked, Normalized).
-- **Filter field** and **Filter value**: free-text inputs (see "Filters" below).
+- **Filter**: the entity list's own filter panel for the data source (see "Filters" below).
 
 The editor corrects a row when a change makes a setting inapplicable (`components/dashboard/widget-rules.ts`): changing
-the data source clears Group by, Series, Time bucket and Stack mode; a line chart gets a default time bucket; a Pie
+the data source clears Group by, Series, Time bucket and Stack mode, and drops the filter conditions the new data source
+cannot filter by; a line chart gets a default time bucket; a Pie
 chart drops its series and stack mode; a Series equal to Group by is cleared; a Bar or Column with a series and no
 time bucket defaults to Grouped. A stored field the data source no longer offers stays visible and flagged until the user
 changes it. Widgets can be reordered and removed.
@@ -80,12 +81,14 @@ the editor.
 | `noDataSources` | no entity has `x-display.dashboard: true` | none |
 | `dataSourceUnavailable` | the entity is not (or no longer) opted in | Data source |
 | `noPermission` | the viewer may not `read` the entity | Data source |
-| `unknownField` | Group by, Series or Filter field is not in the data source's catalog (for example it was removed) | that field |
+| `unknownField` | Group by or Series is not in the data source's catalog, or a filter condition names a field the data source cannot filter by (for example it was removed) | that field (Filter) |
 | `bucketNeedsDatetime` | Time bucket on a field that is not date/time | Time bucket |
 | `lineNeedsBucket` | line chart without a Time bucket | Time bucket |
 | `stackNeedsSeries` | Stack mode without a Series field | Stack mode |
 | `timezoneNeedsDatetime` | a non-UTC Time zone on a field that is not a date-time (a date-only field is not a date-time) | Time zone |
-| `invalidFilterValue` | the Filter value does not fit the filtered field | Filter value |
+| `invalidFilterValue` | a filter condition's value does not fit its field | Filter |
+| `invalidFilterOperator` | a filter condition's operator does not apply to its field | Filter |
+| `malformedFilter` | `filter_conditions` is not a list of at most 20 conditions | Filter |
 | `seriesSameAsGroup` | Series is the same field as Group by | Series field |
 
 Two other widget states are not problems with a setting: a filter that matches no rows shows "No data matches this
@@ -112,6 +115,7 @@ and the REST endpoint:
   the viewer cannot read is shown as `(unknown)`. When the `labelField` runs through a relation (`test_plan.name`), the
   entities on the way are not checked again: the label reads as it does in the entity's lists and forms (Issue #1450). A
   relation on the way that is not set gives `(unnamed)`.
+- a filter condition only narrows those rows: it cannot reach a record the viewer could not list.
 
 An entity without a recorded scope entry in `lib/dashboard/access-scope.ts` is never readable through the dashboard.
 
@@ -123,7 +127,7 @@ An entity without a recorded scope entry in `lib/dashboard/access-scope.ts` is n
 2. Choose **Add widget**.
 3. Enter a **Name** and pick the **Data source**: the kind of record you want to count.
 4. Pick a **Chart type** and **Group by**: the field whose values become the bars, slices or points.
-5. Optionally pick a **Series field**, **Time bucket**, **Time zone** and **Filter**.
+5. Optionally pick a **Series field**, **Time bucket**, **Time zone**, and open **Filter** to narrow the records.
 6. Save. Any setting that cannot work is reported on the widget and rejects the save.
 
 Each widget counts records; the chart shows how many records have each value.
@@ -139,7 +143,7 @@ Each widget counts records; the chart shows how many records have each value.
 | Time zone | the zone in which a Day, Week, Month, Quarter or Year starts | Group by is a date-time field (a date-only field always keeps its stored calendar date) |
 | Series field | splits each category into one series per value | Column, Bar and Line; not Pie |
 | Stack mode | Grouped, Stacked or Normalized (shares of the total) | Column and Bar with a Series field |
-| Filter field and value | counts only records whose field equals the value | optional |
+| Filter | counts only the records that match every condition | optional |
 
 Records with no value in the grouped field appear under `(unspecified)`.
 
@@ -165,24 +169,65 @@ you choose a series on a Column or Bar that has neither.
 - **Orders per month, split by status**: data source Order, chart type Column, Group by Created At, Time bucket Month,
   Series field Status, Stack mode Stacked.
 - **Items per category**: data source Item, chart type Pie, Group by Category.
-- **Open tickets by priority**: data source Ticket, chart type Bar, Group by Priority, Filter field Status, Filter value
-  `open`.
+- **Open tickets by priority**: data source Ticket, chart type Bar, Group by Priority, Filter Status = Open.
 
 (The entity and field names are placeholders; use the ones your app offers.)
 
 ### Filters
 
-A widget has one filter: a Filter field and a Filter value. Only records where the field equals the value are counted.
-The value is entered as text and must fit the field:
+A widget's filter is a list of conditions, all of which a record must match (Issue #907). The editor shows the same
+filter panel as the entity's list (`components/_standard/ListQueryPanel.tsx`), scoped to the data source, without the
+search box and the sort:
 
-- number: a plain number such as `12` or `-3.5`;
-- yes/no: `true` or `false`;
-- date/time: a date or date-time that JavaScript can read, such as `2026-01-31`;
-- choice: one of the choice's values (for a legacy integer choice, its position);
-- reference: the id of the referenced record.
+- every column the entity list can filter is offered, free text included: text (contains, ignoring case), number,
+  decimal, choice and yes/no, plus each reference by its record's label (contains);
+- a date or date-time column gets a **From** / **To** day pair (the list panel offers no date filter). Both days count in
+  full. Days are UTC calendar days, whatever the widget's time zone;
+- a condition the panel cannot show (another operator set through the REST API, a migrated filter on a reference id, a
+  second condition on one field) is listed beside the panel and can be removed.
 
-A value that does not fit is reported as "not a valid Filter value". Several conditions, comparisons and "in"/"contains"
-matching are available through the REST `conditions` list (below), not through the widget editor.
+A value that does not fit its field is reported on the widget ("not a valid Filter value") and the dashboard is not
+saved.
+
+**What is offered.** `dashboard_filter_spec()` (`code_generator/generators.py`) writes, per data source, the entity
+list's own filter inputs into the catalog entry's `filter`: the allow-list and column kinds `getters.ts` hands to
+`buildFilter` (`FILTERABLE_FIELDS`, `FIELD_KINDS`, `RELATION_FILTER_FIELDS`, `ENUM_MEMBERS`, `DECIMAL_SCALES`), and the
+panel's fields. The relations are the list's relation display columns plus every `many-to-one` / `one-to-one` foreign key
+with a single-column `labelField` and the `creator` / `updater` relations (by `user.name`). A reference whose `labelField`
+is dotted or composite cannot be filtered by label, as in the list. Record ids, foreign-key columns, internal bridge
+columns and `format: time` columns are not offered in the panel (the REST API still accepts a condition on an id or
+foreign-key column, as the list does).
+
+**How it is stored and applied.** `dashboard_widget.filter_conditions` is a Prisma `Json` column (`@default("[]")`)
+holding
+
+```json
+[
+  { "field": "status", "value": "open" },
+  { "field": "project", "value": "apollo" },
+  { "field": "due_on", "operator": "onOrAfter", "value": "2026-01-01" },
+  { "field": "due_on", "operator": "before", "value": "2026-02-01" }
+]
+```
+
+Each condition is one entry of the entity list's filter (`FilterEntry` of `lib/_pagination.ts`) with its field name.
+`lib/dashboard/filter-conditions.ts` checks it and turns it into a Prisma clause with the list's own `buildFilter`, so a
+widget converts values exactly as the list does. Without `operator` the kind's default applies (what the panel sends).
+The operators per kind:
+
+| Kind | Operators |
+|---|---|
+| text | `contains` (default), `equals` (whole value, ignoring case), `startsWith`, `endsWith`, `isAnyOf` (a list of values) |
+| choice | `is` (default), `equals`, `not`, `isAnyOf` |
+| yes/no | `is` (default), `equals`; the value is `true` or `false` |
+| number, decimal | `=` (default), `equals`, `!=`, `>`, `>=`, `<`, `<=`; the value is a plain number such as `12` or `-3.5` |
+| date/time | `is` (default), `equals`, `not`, `after`, `onOrAfter`, `before`, `onOrBefore`; the value is a date JavaScript can read |
+| reference (by label) | `contains` (default) |
+
+Values may be JSON strings, numbers or booleans; they are read as text, the way list query parameters arrive. A widget
+holds at most 20 conditions. Where the list drops a value it cannot use (an unparseable date, a choice the enum does
+not have), the widget reports it instead (`invalidFilterValue`). The rules are the same at view time, on save and in the
+editor (`findWidgetProblems`).
 
 ### Labels through a relation
 
@@ -191,6 +236,19 @@ A reference whose `labelField` runs through relations (`labelField: test_plan.na
 nested select (`{ test_plan: { select: { name: true } } }`) and reads it along the path (`buildLabelSelect` /
 `readLabelPath` in `lib/dashboard/aggregate-core.ts`). Before Issue #1450 such a field failed with
 `PrismaClientValidationError: Unknown field 'test_plan.name' for select statement`.
+
+### Upgrading widgets with the former single filter
+
+Before Issue #907 a widget had one filter, `filter_field` = `filter_value` (an exact match). Both columns are replaced by
+`filter_conditions`. The generator ships no migrations: write the migration from
+`prisma/sql/dashboard_widget_filter_conditions_migration.sql` (`prisma migrate dev --create-only`, then replace the
+generated body, because Prisma's own diff drops the two columns before anything can copy them), and deploy it with
+`prisma migrate deploy`. Each widget with a filter gets one condition `{ field, operator: "equals", value }`, which
+matches as before (ignoring case for a text field); the others get an empty list. A migrated filter on a reference keeps
+the referenced id: the editor lists it beside the panel, where it can be removed and replaced by a filter on the label.
+A migrated filter on a field the data source can no longer filter by (for example `updater_id`, which the list does not
+filter) is reported as `unknownField` until it is removed. `cypress/e2e/api/dashboard_widget_filter_migration.cy.ts`
+runs the template against PostgreSQL.
 
 ### Export
 
@@ -220,12 +278,10 @@ applied as described above.
 | `series_field` | no | a second catalog field; yields a multi-series result |
 | `group_by_bucket` | no | `day`, `week`, `month`, `quarter` or `year`; omit or `null` for no bucketing. Any other value, including integers, returns 400 naming the allowed values |
 | `timezone` | no | a `Timezone` enum literal such as `asia_tokyo`; default `utc`. An unknown value returns 400, as does a non-UTC zone on a field that is not a date-time |
-| `filter` | no | `{ "field": "...", "value": "..." }`, an exact match |
-| `conditions` | no | a list of `{ "field", "operator", "values": [...] }`, combined with AND; takes precedence over `filter` |
+| `filter_conditions` | no | a list of conditions, as stored on a widget (see "Filters"), combined with AND |
 
-`conditions[].operator` is one of: `equals`, `in`, `contains`, `not` (choice or text); `eq`, `neq`, `gt`, `gte`, `lt`,
-`lte`, `between` (number); `before`, `after`, `onOrBefore`, `onOrAfter` (date/time); `is` (yes/no). `between` uses the first
-two values, `in` all of them, the rest the first. The field of every condition must be in the catalog.
+The former `filter` (`{ "field", "value" }`) and `conditions` (`[{ "field", "operator", "values" }]`) fields were replaced
+by `filter_conditions`; a request that still sends either is refused with 400 naming `filter_conditions`.
 
 **Response (200).** One of
 
@@ -243,3 +299,21 @@ where `code` is one of the codes in "Problem messages" and `error` is an English
 
 **Limits.** The route has no row cap and no paging. A bucketed request reads the grouping field (and series field) of
 every record the caller may read and groups them in the application; an unbucketed request groups in the database.
+
+## Tests
+
+- `lib/dashboard/widget-problem.test.ts`, `lib/dashboard/widgets-validation.test.ts`,
+  `lib/dashboard/aggregate-core-problem.test.ts`: the filter rules (each kind, operators, malformed lists) at view time and
+  on save.
+- `lib/dashboard/aggregate.test.ts`: the Prisma clause of each condition kind, AND, and labels through one and two
+  relations (group-by, series, bucketed series, a relation that is not set).
+- `components/dashboard/filter-panel.test.ts`, `components/dashboard/widgets.test.tsx`,
+  `components/_standard/ListQueryPanel.test.tsx`: the panel in the editor, the From / To day range, conditions the panel
+  cannot show.
+- `code_generator/tests/test_dashboard_catalog.py`, `test_dashboard_e2e_fixture_compose.py`, `test_json_column.py`,
+  `test_schema_deriver.py`: the generated filter spec, the dotted `labelField`, the Json column.
+- `npm run test:dashboard-e2e-gate` (update-generator gate step 14h): builds an app from the default schema plus
+  `code_generator/tests/fixtures/dashboard_e2e_gate/` (`dg_ticket`, with a column of every filter kind and
+  `milestone_id` labelled `project.name`) and runs its API and UI specs: every condition kind through
+  `POST /api/dashboard/aggregate`, refusals, permission and organization scope, saving conditions, the editor's panel in the
+  browser, and labels through a relation.

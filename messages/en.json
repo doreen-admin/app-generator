@@ -32,7 +32,9 @@
     "search": "Search",
     "select": "Select",
     "selectedCount": "{count} selected",
-    "sort": "Sort"
+    "sort": "Sort",
+    "dateFrom": "From",
+    "dateTo": "To"
   },
   "Errors": {
     "capacityExhausted": "No capacity is available. Please try a different selection.",
@@ -99,8 +101,7 @@
     "description": "Description",
     "email": "Email",
     "entityName": "Entity Name",
-    "filterField": "Filter Field",
-    "filterValue": "Filter Value",
+    "filterConditions": "Filter",
     "followedBy": "Followed By",
     "groupByBucket": "Group By Bucket",
     "groupByField": "Group By Field",
@@ -475,7 +476,8 @@
       "enum": "choice",
       "fk": "reference",
       "number": "number",
-      "datetime": "date/time"
+      "datetime": "date/time",
+      "text": "text"
     }
   },
   "DashboardWidgetProblem": {
@@ -487,7 +489,9 @@
     "lineNeedsBucket": "{where}A line chart plots a time series. Choose a Time bucket.",
     "stackNeedsSeries": "{where}Stack mode needs a Series field. Choose a Series field or clear Stack mode.",
     "timezoneNeedsDatetime": "{where}Time zone applies only to date-time fields, and “{field}” is not one. Set Time zone to UTC or group by a date-time field.",
-    "invalidFilterValue": "{where}“{value}” is not a valid Filter value for “{field}” ({kind}). Enter a matching value or clear the filter.",
+    "invalidFilterValue": "{where}“{value}” is not a valid Filter value for “{field}” ({kind}). Enter a matching value or remove the condition.",
+    "invalidFilterOperator": "{where}The Filter operator “{operator}” does not apply to “{field}” ({kind}). Remove the condition and add it again from the filter panel.",
+    "malformedFilter": "{where}The Filter is not a list of conditions. Clear it and set it again from the filter panel.",
     "seriesSameAsGroup": "{where}Series field “{field}” is the same as Group by. Choose a different Series field.",
     "noMatchingData": "No data matches this chart.",
     "loadFailed": "The chart could not be loaded. Reload the page; if it keeps failing, contact an administrator."

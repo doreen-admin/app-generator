@@ -35,7 +35,7 @@ export function useProblemMessage() {
   const tk = useTranslations('DashboardWidgetEditor.fieldKind');
 
   return useCallback((problem: WidgetProblem, where = ''): string => {
-    const { entity, field, kind, value, mode } = problem.params;
+    const { entity, field, kind, value, mode, operator } = problem.params;
     const entityLabel = (name: string) => {
       const key = camelCase(name);
       return te.has?.(key) ? te(key) : findDashboardEntity(name)?.label ?? name;
@@ -43,7 +43,11 @@ export function useProblemMessage() {
     const fieldLabel = (name: string) => {
       const key = camelCase(name);
       if (tf.has?.(key)) return tf(key);
-      return (entity ? findDashboardEntity(entity)?.groupable_fields.find((f) => f.name === name)?.label : undefined) ?? name;
+      const known = entity ? findDashboardEntity(entity) : undefined;
+      // A filter condition may name a field the catalog does not group by (a text column, a relation display column).
+      return known?.groupable_fields.find((f) => f.name === name)?.label
+        ?? known?.filter?.fields.find((f) => f.key === name)?.label
+        ?? name;
     };
     return t(problem.code, {
       where,
@@ -52,6 +56,7 @@ export function useProblemMessage() {
       kind: kind ? tk(kind) : '',
       value: value ?? '',
       mode: mode ?? '',
+      operator: operator ?? '',
     });
   }, [t, te, tf, tk]);
 }

@@ -32,7 +32,9 @@
     "search": "検索",
     "select": "選択",
     "selectedCount": "{count}件選択中",
-    "sort": "並べ替え"
+    "sort": "並べ替え",
+    "dateFrom": "開始日",
+    "dateTo": "終了日"
   },
   "Errors": {
     "capacityExhausted": "利用可能な容量がありません。別の選択肢をお試しください。",
@@ -99,8 +101,7 @@
     "description": "説明",
     "email": "メールアドレス",
     "entityName": "エンティティ名",
-    "filterField": "フィルタ項目",
-    "filterValue": "フィルタ値",
+    "filterConditions": "絞り込み",
     "followedBy": "後続",
     "groupByBucket": "集計単位",
     "groupByField": "集計項目",
@@ -475,7 +476,8 @@
       "enum": "選択肢",
       "fk": "参照",
       "number": "数値",
-      "datetime": "日付/日時"
+      "datetime": "日付/日時",
+      "text": "テキスト"
     }
   },
   "DashboardWidgetProblem": {
@@ -487,7 +489,9 @@
     "lineNeedsBucket": "{where}折れ線グラフは時系列を描きます。期間の区切りを選んでください。",
     "stackNeedsSeries": "{where}積み上げ方法を使うには系列フィールドが必要です。系列フィールドを選ぶか、積み上げ方法を解除してください。",
     "timezoneNeedsDatetime": "{where}タイムゾーンは日時のフィールドにのみ適用され、「{field}」は日時ではありません。タイムゾーンを UTC にするか、日時のフィールドで集計してください。",
-    "invalidFilterValue": "{where}「{value}」は「{field}」（{kind}）の絞り込み値として正しくありません。合う値を入力するか、絞り込みを解除してください。",
+    "invalidFilterValue": "{where}「{value}」は「{field}」（{kind}）の絞り込み値として正しくありません。合う値を入力するか、条件を削除してください。",
+    "invalidFilterOperator": "{where}絞り込みの演算子「{operator}」は「{field}」（{kind}）には使えません。条件を削除し、絞り込みパネルから設定し直してください。",
+    "malformedFilter": "{where}絞り込みが条件の一覧になっていません。絞り込みを解除し、絞り込みパネルから設定し直してください。",
     "seriesSameAsGroup": "{where}系列フィールド「{field}」が集計軸と同じです。別の系列フィールドを選んでください。",
     "noMatchingData": "このグラフに該当するデータはありません。",
     "loadFailed": "グラフを読み込めませんでした。ページを再読み込みし、改善しない場合は管理者に連絡してください。"

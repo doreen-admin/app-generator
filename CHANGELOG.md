@@ -5,6 +5,13 @@ and this project adheres to Semantic Versioning (https://semver.org/).
 
 ## [Unreleased]
 ### Breaking
+- **Dashboard widgets filter with a list of conditions** (Issue #907). `dashboard_widget.filter_field` and
+  `filter_value` are replaced by `filter_conditions` (`Json @default("[]")`), and `POST /api/dashboard/aggregate` takes
+  `filter_conditions` instead of `filter` and `conditions`, which now return 400. **Action:** write the migration from
+  `prisma/sql/dashboard_widget_filter_conditions_migration.sql` (`prisma migrate dev --create-only`, then replace the
+  body): each widget's former filter becomes one `equals` condition and matches as before. A REST caller sends
+  `filter_conditions: [{ "field", "operator"?, "value" }]`. See `docs/knowledge/dashboard-guide.md` ("Filters",
+  "Upgrading widgets with the former single filter").
 - **API keys move to their own table** (Issue #1124). `user.api_key_hash`, `api_key_issued_at` and
   `api_key_expires_at` are replaced by `api_key` rows, and `audit_log` gains `api_key_id`. **Action:** write the
   migration from `prisma/sql/api_key_multi_migration.sql` (`prisma migrate dev --create-only`, then replace the body):
@@ -16,6 +23,20 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   administrators use another role grants `audit_log` read to that role on the Permission screen.
 
 ### Added
+- **A dashboard widget filters like the entity list** (Issue #907). The widget editor shows the list's own filter panel
+  for the data source: any column the list filters (free text included), a reference by its label, and a From / To day
+  range for a date. Conditions are checked and converted by the list's `buildFilter`, so a value that does not fit is
+  reported (`invalidFilterValue`, `invalidFilterOperator`, `malformedFilter`) instead of failing in the database. The
+  generator writes each data source's filter inputs into `lib/dashboard/catalog.ts` (`dashboard_filter_spec`). A new
+  fixture gate, `npm run test:dashboard-e2e-gate` (update-generator step 14h, CI job `dashboard-e2e-gate-fixture`), runs
+  every condition kind through the aggregate route, the save routes and the editor. Tests:
+  `lib/dashboard/aggregate.test.ts`, `lib/dashboard/widget-problem.test.ts`, `components/dashboard/filter-panel.test.ts`,
+  `code_generator/tests/test_dashboard_catalog.py`, `code_generator/tests/fixtures/dashboard_e2e_gate/`.
+- **Prisma `Json` columns can be declared in `json_schema.yaml`** (Issue #907). The schema deriver maps them to a nominal
+  `type: object` with the parsed `@default`; the generator passes the value through (TS `any`, read-only JSON text in an
+  embedded grid, the default as a new child row's value, no `type` in OpenAPI). Editing one needs an
+  `x-custom-component`. Tests: `code_generator/tests/test_json_column.py`, `code_generator/tests/test_schema_deriver.py`.
+  See `docs/knowledge/schema-yaml-configuration.md` §4.1.
 - **Completion gates run cheap checks first and re-run only what a fix touches** (Issue #1451). Each gate has a
   `### Run order` (lint, Semgrep, vitest, audits and the tsc fixture gates before pytest, the build and Cypress).
   Steps run through `python3 scripts/gate_plan.py run`, which records the work tree each passed on; after a fix,
