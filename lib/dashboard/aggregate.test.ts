@@ -7,12 +7,14 @@ const m = vi.hoisted(() => ({
   getModelPermissions: vi.fn(),
   getAssociatedOrganizations: vi.fn(),
   trySelfOnlyAdminBypass: vi.fn(),
+  snapshotFindMany: vi.fn(),
 }));
 
 vi.mock('@/lib/prisma', () => ({
   default: {
     ticket: { groupBy: m.ticketGroupBy, findMany: m.ticketFindMany },
     user: { findMany: m.userFindMany },
+    progress_snapshot: { findMany: m.snapshotFindMany },
   },
 }));
 vi.mock('@/lib/authz', () => ({
@@ -35,6 +37,9 @@ vi.mock('./catalog', () => {
     { name: 'assignee_id', label: 'Assignee', kind: 'fk', fk_target: 'user', fk_label_field: 'name' },
     { name: 'status', label: 'Status', kind: 'enum', enum_values: ['open', 'closed'] },
     { name: 'opened_at', label: 'Opened at', kind: 'datetime', datetime_format: 'date-time' },
+    // A labelField through a relation (Issue #1450), one and two levels deep.
+    { name: 'snapshot_id', label: 'Snapshot', kind: 'fk', fk_target: 'progress_snapshot', fk_label_field: 'test_plan.name' },
+    { name: 'run_id', label: 'Run', kind: 'fk', fk_target: 'progress_snapshot', fk_label_field: 'plan_case.case_version.title' },
   ];
   const entity = { name: 'ticket', label: 'Ticket', groupable_fields: fields };
   return {
@@ -53,6 +58,7 @@ vi.mock('./access-scope', () => {
       ticket: { ...none, should_filter_by_org: true, has_assignee_id: true },
       selfonly_ticket: { ...none, is_self_only: true },
       user: { ...none, should_filter_by_org: true },
+      progress_snapshot: none,
     },
   };
 });
@@ -106,6 +112,7 @@ beforeEach(() => {
   m.ticketGroupBy.mockResolvedValue([]);
   m.ticketFindMany.mockResolvedValue([]);
   m.userFindMany.mockResolvedValue([]);
+  m.snapshotFindMany.mockResolvedValue([]);
 });
 
 describe.each(entryPoints)('dashboard aggregate via $name', ({ actor, call, denied }) => {
@@ -214,5 +221,47 @@ describe('x-self-only and x-filter-values scope', () => {
     const { aggregateForWidgetCore: core } = await import('./aggregate-core');
     await core('api-user', 'ticket', 'status');
     expect(m.ticketGroupBy.mock.calls[0][0].where).toEqual({ id: '__no_access__' });
+  });
+});
+
+// Issue #1450: a labelField through a relation is selected as a nested select and read along the path.
+describe('foreign key labels through a relation', () => {
+  it('selects the label through one relation for a group-by field', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ snapshot_id: 's1', _count: { id: 3 } }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', test_plan: { name: 'Plan A' } }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'snapshot_id');
+    expect(m.snapshotFindMany.mock.calls[0][0].select).toEqual({ id: true, test_plan: { select: { name: true } } });
+    expect(out).toEqual({ kind: 'single', data: [{ label: 'Plan A', count: 3 }] });
+  });
+
+  it('selects the label through two relations for a series field', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ status: 'open', run_id: 'r1', _count: { id: 2 } }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 'r1', plan_case: { case_version: { title: 'Login works' } } }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'status', null, 'run_id');
+    expect(m.snapshotFindMany.mock.calls[0][0].select).toEqual({
+      id: true, plan_case: { select: { case_version: { select: { title: true } } } },
+    });
+    expect(out).toEqual({ kind: 'multi', categories: ['open'], series: [{ label: 'Login works', data: [2] }] });
+  });
+
+  it('labels a bucketed series through a relation', async () => {
+    m.ticketFindMany.mockResolvedValue([{ opened_at: new Date('2026-03-04T00:00:00Z'), snapshot_id: 's1' }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', test_plan: { name: 'Plan A' } }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'opened_at', null, 'snapshot_id', undefined, 'month');
+    expect(out).toMatchObject({ kind: 'multi', series: [{ label: 'Plan A', data: [1] }] });
+  });
+
+  it('shows (unnamed) when a relation on the path is not set', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ snapshot_id: 's1', _count: { id: 1 } }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', test_plan: null }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'snapshot_id');
+    expect(out).toEqual({ kind: 'single', data: [{ label: '(unnamed)', count: 1 }] });
+  });
+
+  it('keeps a single-column labelField as a flat select', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ assignee_id: 'u1', _count: { id: 1 } }]);
+    m.userFindMany.mockResolvedValue([{ id: 'u1', name: 'Alice' }]);
+    await aggregateForWidgetCore('api-user', 'ticket', 'assignee_id');
+    expect(m.userFindMany.mock.calls[0][0].select).toEqual({ id: true, name: true });
   });
 });

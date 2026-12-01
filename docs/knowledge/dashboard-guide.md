@@ -30,7 +30,7 @@ The generator writes a catalog of the fields of each opted-in entity to `lib/das
 
 | Kind (shown in the editor) | Schema fields |
 |---|---|
-| reference | a `many-to-one` foreign key (values are labelled with the target's `labelField`; a non-string `labelField` falls back to `name`) |
+| reference | a `many-to-one` foreign key (values are labelled with the target's `labelField`; a non-string `labelField` falls back to `name`; a dotted `labelField` such as `test_plan.name` is read through the relation) |
 | choice | an integer or string field with an `enum` (native enums and legacy integer enums) |
 | yes/no | a `boolean` |
 | number | an `integer` or `number` without `enum` |
@@ -109,7 +109,9 @@ and the REST endpoint:
 - every query is limited by the entity's row-level read scope: organization isolation, `x-self-only` (with its audited
   `admin_bypass`), `x-filter-values`, and Creator/Assignee-only read;
 - the labels of a reference field come from the **target** entity, through the target's read permission and scope; a label
-  the viewer cannot read is shown as `(unknown)`.
+  the viewer cannot read is shown as `(unknown)`. When the `labelField` runs through a relation (`test_plan.name`), the
+  entities on the way are not checked again: the label reads as it does in the entity's lists and forms (Issue #1450). A
+  relation on the way that is not set gives `(unnamed)`.
 
 An entity without a recorded scope entry in `lib/dashboard/access-scope.ts` is never readable through the dashboard.
 
@@ -181,6 +183,14 @@ The value is entered as text and must fit the field:
 
 A value that does not fit is reported as "not a valid Filter value". Several conditions, comparisons and "in"/"contains"
 matching are available through the REST `conditions` list (below), not through the widget editor.
+
+### Labels through a relation
+
+A reference whose `labelField` runs through relations (`labelField: test_plan.name`, or
+`test_plan_case.test_case_version.title`) can be the Group by or Series field. The aggregate selects the label as a
+nested select (`{ test_plan: { select: { name: true } } }`) and reads it along the path (`buildLabelSelect` /
+`readLabelPath` in `lib/dashboard/aggregate-core.ts`). Before Issue #1450 such a field failed with
+`PrismaClientValidationError: Unknown field 'test_plan.name' for select statement`.
 
 ### Export
 

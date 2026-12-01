@@ -38,6 +38,11 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   `docs/knowledge/api-key-scope.md`.
 
 ### Fixed
+- **A dashboard reference labelled through a relation can be grouped or split by** (Issue #1450). A foreign key whose
+  `labelField` is dotted (`test_plan.name`) failed with `PrismaClientValidationError: Unknown field 'test_plan.name' for
+  select statement` as Group by or Series. The label is now selected as a nested select and read along the path; a
+  relation on the way that is not set shows `(unnamed)`. As in lists and forms, only the target entity's read permission
+  and scope apply. Tests: `lib/dashboard/aggregate.test.ts`, `code_generator/tests/fixtures/dashboard_e2e_gate/`.
 - **The `audit-mobile` CI job no longer breaks when the schema already enables mobile.** The job switched
   `x-generator.mobile.enabled` on by inserting a second `mobile:` key, so a schema that committed `mobile: enabled: true`
   failed `generate-code` with ruamel's `DuplicateKeyError` before `npm audit` ran. `scripts/enable_mobile_generation.py`

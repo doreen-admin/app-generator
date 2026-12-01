@@ -115,8 +115,27 @@ async function buildLabelMap(
   return lookupFkLabels(field, ids, userId);
 }
 
+// A labelField may be a dotted path through relations (`test_plan.name`, Issue #1450). Prisma takes no dotted key in
+// `select`, so the path becomes a nested select: 'name' -> { name: true },
+// 'test_plan.name' -> { test_plan: { select: { name: true } } }.
+export function buildLabelSelect(path: string): Record<string, unknown> {
+  const parts = path.split('.');
+  let select: Record<string, unknown> = { [parts[parts.length - 1]]: true };
+  for (let i = parts.length - 2; i >= 0; i--) select = { [parts[i]]: { select } };
+  return select;
+}
+
+// Follows the path through the row; a relation that is not set (null) at any step gives undefined.
+export function readLabelPath(row: Record<string, unknown>, path: string): unknown {
+  return path.split('.').reduce<unknown>(
+    (cur, key) => (cur != null && typeof cur === 'object' ? (cur as Record<string, unknown>)[key] : undefined),
+    row,
+  );
+}
+
 // FK labels come from the target entity, so the target's read permission and row scope apply too.
-// A target the viewer cannot read yields no labels (the caller shows '(unknown)').
+// A target the viewer cannot read yields no labels (the caller shows '(unknown)'). The entities a dotted labelField
+// passes through are not checked again: the label reads as it does in the entity's lists and forms.
 async function lookupFkLabels(
   field: Extract<DashboardField, { kind: 'fk' }>,
   ids: string[],
@@ -128,10 +147,11 @@ async function lookupFkLabels(
   if (!targetAccess) return map;
   const targets = await getModelClient(field.fk_target).findMany({
     where: combineWhere(targetAccess, { id: { in: ids } }),
-    select: { id: true, [field.fk_label_field]: true },
+    select: { ...buildLabelSelect(field.fk_label_field), id: true },
   });
   for (const t of targets as Array<Record<string, unknown>>) {
-    map.set(String(t.id), String(t[field.fk_label_field] ?? '(unnamed)'));
+    const label = readLabelPath(t, field.fk_label_field);
+    map.set(String(t.id), label == null ? '(unnamed)' : String(label));
   }
   return map;
 }

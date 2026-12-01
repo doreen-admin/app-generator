@@ -440,3 +440,29 @@ def test_widget_test_values_name_a_catalog_entity_and_fit_the_validation_rules()
     assert 'Test Entity Name' not in entry['full_create_obj']
     assert any("'stack_mode'" in c for c in entry['native_enum_full_calls'])
     assert any("'timezone'" in c for c in entry['native_enum_full_calls'])
+
+
+# ---------------------------------------------------------------------------
+# Issue #1450: a dotted labelField reaches the catalog unchanged; the aggregate turns it into a nested select
+# (lib/dashboard/aggregate.test.ts).
+# ---------------------------------------------------------------------------
+
+def test_dotted_label_field_reaches_the_catalog_unchanged():
+    schema = _schema({
+        '__progress_entry': _entity({
+            'progress_snapshot_id': {
+                'type': 'string',
+                'x-relationship': {'type': 'many-to-one', 'target': 'progress_snapshot', 'labelField': 'test_plan.name'},
+            },
+            'test_case_run_id': {
+                'type': 'string',
+                'x-relationship': {
+                    'type': 'many-to-one', 'target': 'test_case_run',
+                    'labelField': 'test_plan_case.test_case_version.title',
+                },
+            },
+        }),
+    })
+    fields = {f['name']: f for f in build_dashboard_catalog(schema)[0]['groupable_fields']}
+    assert fields['progress_snapshot_id']['fk_label_field'] == 'test_plan.name'
+    assert fields['test_case_run_id']['fk_label_field'] == 'test_plan_case.test_case_version.title'
