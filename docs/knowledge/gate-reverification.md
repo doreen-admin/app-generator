@@ -2,12 +2,13 @@
 
 Issue #1451. One update-generator gate took about 1 h 50 min, and a session typically ran it 2-3 times. A cheap
 step (Semgrep, under a minute) sat 50 minutes into the gate, and after a one-line fix every step ran again,
-including steps the fix could not affect. Two rules cut that, without dropping a step from the first run.
+including steps the fix could not affect. Three rules cut that, without dropping a step from the first run.
 
 | Rule | Where |
 |---|---|
 | Cheap checks run first, and all of them run even after one fails | `### Run order` block of each `.claude/commands/<type>.md` Completion gate |
 | After a fix, only the steps that read a changed file run again; the rest carry over their pass | `scripts/gate_plan.py` (the ledger), Stop hook `gate-verify` |
+| A failure stops only the steps that depend on it | `.claude/agents/gate-runner.md` §4, the plan's `needs` / `stops later phases` columns |
 
 The design record, with the measurements and the options not taken, is `planning/gate-runtime-reduction-design.md`
 in app-generator-project-docs.
@@ -106,6 +107,22 @@ Limits:
   a full run by hand.
 - A step carried over against the build assumes the build on disk is the one the ledger recorded. Building
   another tree by hand in between (outside `gate_plan.py run`) breaks that assumption.
+
+## After a failure
+
+gate-runner (§4) applies these rules with the plan's columns:
+
+- **Phase 0** runs to the end. Its steps are cheap, and reporting all of their failures at once lets a single
+  fix address them.
+- **`needs: build`**: a step that reads the build output is reported as blocked when `test:e2e:build` failed.
+- **`stops later phases`** (pytest, `test:e2e:build`, `check:generated`, the tsc fixture gates): their fix most
+  likely changes the generator, which every later step reads. So the current phase finishes, and no later phase
+  runs.
+- **Anything else** (a Cypress spec, Semgrep, a fixture E2E gate): the remaining steps keep running. Whatever
+  the fix touches is re-run from the ledger, and the rest carries over.
+
+This is only an efficiency rule. Whether a step's result can be reused is decided by the ledger, never by these
+rules, so a wrong guess here costs time and never correctness.
 
 ## The Stop hook
 

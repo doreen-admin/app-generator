@@ -1,6 +1,6 @@
 ---
 name: gate-runner
-description: Runs the completion gate of a generate-schema / update-generator / add-component / update-code / update-docs task in its documented order and reports pass/fail per step: it runs only the steps the gate ledger (scripts/gate_plan.py) says must run on the current tree, runs every cheap Phase 0 step even after one fails, stops at the first later failure, and gives a short log excerpt and a triage hint per failure. Use after the edits are done, instead of running long gate commands (test:e2e:build, Cypress) in the main conversation. Tell it the task type, and the Cypress specs the task names (for example specs that failed in CI) if any. It never edits files and never fixes failures.
+description: Runs the completion gate of a generate-schema / update-generator / add-component / update-code / update-docs task in its documented order and reports pass/fail per step: it runs only the steps the gate ledger (scripts/gate_plan.py) says must run on the current tree, keeps going past failures that do not block later steps, and gives a short log excerpt and a triage hint per failure. Use after the edits are done, instead of running long gate commands (test:e2e:build, Cypress) in the main conversation. Tell it the task type, and the Cypress specs the task names (for example specs that failed in CI) if any. It never edits files and never fixes failures.
 tools: Bash, Read, Grep, Glob
 model: sonnet
 ---
@@ -28,7 +28,8 @@ It prints one row per step, in run order, with `action`:
 - `n/a`: a conditional step whose condition does not hold (no named specs; the mobile gate's
   `scripts/mobile_pw_gate_applies.sh` said `no`). Report it with the reason.
 
-Do not add, drop or reorder steps. Pass `--specs` with exactly the spec paths the
+The plan also shows `needs` (`build`: the step runs against the output of `test:e2e:build`) and
+`stops later phases`. Do not add, drop or reorder steps. Pass `--specs` with exactly the spec paths the
 caller gives you; when the caller names none, the named-specs step is "not applicable — no named
 specs". Never pick specs yourself and never replace them with the whole suite.
 
@@ -61,10 +62,20 @@ specs". Never pick specs yourself and never replace them with the whole suite.
 
 ## 4. On a failure
 
-Run every Phase 0 step even after one fails, and report all of their failures.
-From Phase 1 on, and after a Phase 0 step failed, stop at the first failing step and
-do not run the later ones. A skipped test counts as a failure (CLAUDE.md "Skip = fail")
-unless the caller says the user approved the skip.
+Keep going where the failure does not decide the outcome of later steps (Issue #1451); a later fix then
+re-runs only what it touches, because the ledger carries over the rest.
+
+- **Phase 0**: run every Phase 0 step even after one fails.
+- **Later phases**: report a step as `blocked` and do not run it when a step it `needs` failed or was
+  blocked in this run (`needs: build` = `npm run test:e2e:build`).
+- **Stops later phases**: after a failure of a step the plan marks `stops later phases: yes` (pytest,
+  the build, `check:generated`, the tsc fixture gates; a fix of theirs most likely changes the generator,
+  which every later step reads), finish the current phase and run no step of a later phase. Report those
+  steps as `not run`.
+- **Environmental failure**: stop at once.
+
+A skipped test counts as a failure (CLAUDE.md "Skip = fail") unless the caller says the user approved
+the skip.
 
 Classify the failure:
 
@@ -88,6 +99,7 @@ Task type: <type>   Gate source: .claude/commands/<type>.md
 | 1 | npm run lint | pass |
 | 2 | npm run test:pytest | FAIL (exit 1) |
 | 3 | npm run test:vitest | carried over (passed 2026-12-01T03:08:31+00:00; nothing it reads changed) |
+| 16 | npm run check:generated | blocked (needs build, which failed) |
 ...
 Failures: <each failing command>
 <up to 40 relevant log lines: the error, the file:line, the failing test name. Not progress output.>

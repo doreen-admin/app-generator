@@ -58,8 +58,9 @@ context, so it costs tokens to rebuild what it needs.
 - **`gate-runner`** (Sonnet): takes a task type, asks `python3 scripts/gate_plan.py plan <type>` which
   steps of the `## Completion gate` section of `.claude/commands/<type>.md` must run on the current tree
   (in the gate's `### Run order`), and runs each with `python3 scripts/gate_plan.py run <type> <step>`, which
-  records passes in the gate ledger. It runs every Phase 0 step even after one fails, stops at the
-  first later failure and returns a table of passed / carried over / failed steps, about 40 relevant log lines per failure and the CLAUDE.md "Debug priority" row. It never
+  records passes in the gate ledger. It keeps going past failures that do not block later steps
+  (`gate-reverification.md` "After a failure") and returns a table of passed / carried over / failed /
+  blocked steps, about 40 relevant log lines per failure and the CLAUDE.md "Debug priority" row. It never
   edits or fixes anything. Use it so that `test:e2e:build` and Cypress output stay out of the main
   conversation. The main session still owns the fix and reports the gate result (the Stop hooks check that).
 - **`schema-consistency-reviewer`** (inherits the session model): read-only

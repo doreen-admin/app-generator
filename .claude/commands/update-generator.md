@@ -91,8 +91,10 @@ exactly one of them.
   decides this from the changed paths, not the agent, and an unknown path makes every step run again. This is
   the one exemption from the unconditional-step rule below, and it is machine-checked. See
   `docs/knowledge/gate-reverification.md`.
-- **Phase 0 runs to the end**: run every Phase 0 step even if one fails, and report all of its failures
-  together. From Phase 1 on, stop at the first failure.
+- **After a failure**: run every Phase 0 step even if one fails. In a later phase, skip a step whose `needs`
+  failed or was skipped (report it as blocked), and keep running the others. After a failure of a step that
+  the plan marks "stops later phases", run no step of a later phase. Stop at once on an environmental failure.
+  `.claude/agents/gate-runner.md` §4 has the rule.
 
 **Specs named by the task (for example UI specs that failed in CI)**: steps 17 and 18 already run every
 Cypress spec, so they need no gate step of their own here. While fixing, re-run just those specs after

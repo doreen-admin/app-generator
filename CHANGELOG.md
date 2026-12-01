@@ -20,8 +20,9 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   `### Run order` (lint, Semgrep, vitest, audits and the tsc fixture gates before pytest, the build and Cypress).
   Steps run through `python3 scripts/gate_plan.py run`, which records the work tree each passed on; after a fix,
   `gate_plan.py plan` re-runs only the steps that read a changed file (a fix in hand-written code re-runs the
-  update-code gate and Semgrep), and an unknown path re-runs everything. The Stop hook `gate-verify` checks the
-  ledger. See `docs/knowledge/gate-reverification.md`.
+  update-code gate and Semgrep), and an unknown path re-runs everything. `gate-runner` keeps going past failures that
+  do not block later steps, and the Stop hook `gate-verify` checks the ledger. See
+  `docs/knowledge/gate-reverification.md`.
 - **Several API keys per user, each limited to roles or not** (Issue #1124). The account settings page lists the
   user's keys by name and hint and issues, limits, re-dates and revokes them (`siteConfig.auth.apiKeyMaxPerUser`,
   default 10). A key either uses every permission of its user, following later role changes, or only the roles chosen
