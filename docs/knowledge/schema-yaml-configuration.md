@@ -1657,9 +1657,11 @@ child's `x-bridge.parents`.
 
 ### Generated data model (FK-on-parent, one-to-many through the bridge)
 
-The `<child>able` Prisma model and the `<bridge>_id` FK columns on parents and child are
-**auto-injected** at `generate-code` (`inject_bridge_into_schema`) — do **not** hand-write
-them in `prisma/schema.prisma`; you write only the base models:
+Write the `<child>able` Prisma model and the `<bridge>_id` FK columns on the parents and the
+child in `prisma/schema.prisma` yourself, in the shape below. `generate-code` runs
+`build_user_schema.py` first, and it refuses a definition with no Prisma model ("Entity
+'<child>able' is not a Prisma model"); `generate.py`'s `inject_bridge_into_schema` runs only after
+that and leaves columns and a model that are already there as they are (Issue #1120):
 
 ```prisma
 model noteable {
@@ -1673,6 +1675,22 @@ model noteable {
 // the child:    noteable_id String           (FK to the bridge; cascade on delete)
 ```
 
+```prisma
+// each parent (relation name <Parent><Bridge>, PascalCase):
+model room {
+  // ...
+  noteable_id String    @unique
+  noteable    noteable? @relation("RoomNoteable", fields: [noteable_id], references: [id])
+}
+// the child:
+model note {
+  // ...
+  noteable_id String
+  noteable    noteable @relation(fields: [noteable_id], references: [id], onDelete: Cascade)
+  @@index([noteable_id])
+}
+```
+
 So **parent → 1 bridge (`@unique`) → many children**. A parent can own many children;
 each child resolves to exactly one parent via the bridge's single non-null parent
 back-relation. The through-table uses **per-parent relation columns**, not a `type`/`id`
@@ -1680,6 +1698,12 @@ discriminator. (Two non-null parents on one bridge row is data corruption — se
 bridge-interface design doc.)
 
 ### What is generated
+
+> **Known defects (Issue #1453):** the generated create path of a bridge child does not compile
+> (the REST, bulk and Server Action callers do not pass the chosen parent), the service does not
+> check the chosen parent's organization, the bridge grid's permission flags are stale, and a
+> splittable parent's split route omits its bridge row. No gate-run schema declares `x-bridge`
+> until that is fixed (`optin-feature-gate-coverage.md`).
 
 - **Parent:** a synthetic `<bridge>_id` FK is injected as a one-to-one bridge, so the
   parent's `service.ts` auto-creates the empty bridge row in its create `$transaction` and

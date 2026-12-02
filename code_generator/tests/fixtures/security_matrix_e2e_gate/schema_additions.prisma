@@ -16,6 +16,13 @@ enum SxSplitStatus {
   rejected
 }
 
+enum SxOrderStatus {
+  draft
+  confirmed
+  shipped
+  cancelled
+}
+
 model sx_account {
   id              String       @id @default(cuid())
   name            String
@@ -230,6 +237,33 @@ model sx_entry {
   @@index([organization_id])
   @@index([sx_account_id])
   @@index([sx_backup_account_id])
+  @@index([creator_id])
+  @@index([updater_id])
+}
+
+// Issue #1120: opt-in features no other gate-run schema declares (state machine, readonly fields and a
+// server-filled field on sx_order).
+model sx_order {
+  id              String        @id @default(cuid())
+  title           String
+  status          SxOrderStatus @default(draft)
+  note            String?
+  organization_id String
+  organization    organization  @relation(fields: [organization_id], references: [id])
+  reference_code  String?
+  requester_id    String
+  requester       user          @relation("SxOrderRequester", fields: [requester_id], references: [id])
+  created_at      DateTime      @default(now()) @db.Timestamptz(0)
+  updated_at      DateTime      @updatedAt @db.Timestamptz(0)
+  creator_id      String
+  creator         user          @relation("SxOrderCreator", fields: [creator_id], references: [id])
+  updater_id      String
+  updater         user          @relation("SxOrderUpdater", fields: [updater_id], references: [id])
+
+  @@index([title])
+  @@index([status])
+  @@index([organization_id])
+  @@index([requester_id])
   @@index([creator_id])
   @@index([updater_id])
 }

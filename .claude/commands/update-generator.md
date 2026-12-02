@@ -38,7 +38,7 @@ change when a cell of the matrix has neither a test nor a reasoned allowlist ent
 Steps (run them in the **Run order** below):
 
 1. `npm run lint`             — **must run before any of the generate-code steps below** (see note)
-2. `npm run test:pytest`       — Python unit tests for code generator; includes `check:tracked-generated-imports` (no tracked source imports a git-ignored generated file) and the e2e gate scripts' single-run lock (`docs/knowledge/gate-tooling-guards.md`)
+2. `npm run test:pytest`       — Python unit tests for code generator; includes `check:tracked-generated-imports` (no tracked source imports a git-ignored generated file), the e2e gate scripts' single-run lock (`docs/knowledge/gate-tooling-guards.md`) and the opt-in feature coverage check (every schema key the generator reads is declared in a schema this gate builds, `docs/knowledge/optin-feature-gate-coverage.md`)
 3. `npm run test:vitest`      — vitest unit/component tests — on a fresh checkout run
    `npm run db:generate` first (the Prisma client must exist; CI's Unit Tests job does the same)
 4. `npm run test:mention-gate` — fixture-schema generate-code → tsc check (see below)
@@ -58,7 +58,7 @@ Steps (run them in the **Run order** below):
 14c. `npm run test:comment-rest-e2e-gate` — builds and RUNS a fixture app (default schema + a commentable entity scoped by organization) and runs its Cypress specs: the REST routes for adding, editing and deleting a comment, the @-mention user search, and the attachments route for an `attachable` bridge owner (see below)
 14d. `npm run test:scheduled-task-e2e-gate` — builds and RUNS a fixture app (default schema + three scheduled tasks) and runs its Cypress API specs: the scheduled-task admin REST routes `/api/scheduled-task-runs` (see below)
 14e. `npm run test:version-of-e2e-gate` — builds and RUNS a fixture app (default schema + an `x-version-of` identity and version entity) and runs its Cypress API specs: version number at approval, one open draft per identity, `current_version_id`, deletion of settled non-approved drafts, the new version screen, the identity tombstone (see below)
-14f. `npm run test:security-matrix-e2e-gate` — builds and RUNS a fixture app (default schema + organization-scoped entities that refer to each other by foreign key, with an assignee, invalidation, approval, attachments, comments, splitting and an `x-filter-values` view), runs `check:security-matrix` on the merged schema, then the generated API specs of those entities (see below)
+14f. `npm run test:security-matrix-e2e-gate` — builds and RUNS a fixture app (default schema + organization-scoped entities that refer to each other by foreign key, with an assignee, invalidation, approval, attachments, comments, splitting, an `x-filter-values` view, a state machine, readonly fields and a server-filled field), runs `check:security-matrix` on the merged schema, then the generated API specs of those entities (see below)
 14g. `npm run test:leak-canary-gate` — builds and RUNS a fixture app (default schema + a fixture entity with a write-only field), seeds a unique marker into every secret field and secret environment variable (`code_generator/leak_canary.yaml`), crawls every GET route behind a recording proxy and fails when a marker appears in a response, export, header, download name, redirect, the server output, the client bundle or a source map (see `docs/knowledge/leak-canary-test.md`)
 14h. `npm run test:dashboard-e2e-gate` — builds and RUNS a fixture app (default schema + a dashboard data source with a column of every filter kind and a foreign key labelled through a relation) and runs its Cypress specs: widget filter conditions through the aggregate route, the dashboard save routes and the widget editor's filter panel, and dotted-labelField foreign-key labels (see below)
 15. `npm run test:e2e:build`   — docker:up:test + generate-code + db:push + db:generate + db:seed-tenant + build
@@ -511,9 +511,12 @@ disposable `.generated-security-matrix-e2e-gate/`, merges
 it with its own docker compose project, ports and `AUTH_SECRET`. The default schema
 has no entity that mixes organization scope, a foreign key to another
 organization-scoped entity, an assignee and the opt-in features, so the generated
-security tests never ran against such an entity in the mandatory gate. The gate
+security tests never ran against such an entity in the mandatory gate. It is also
+the default home of an opt-in schema key no other gate-run schema declares
+(`docs/knowledge/optin-feature-gate-coverage.md`). The gate
 checks that the security manifest still lists the operations that prove each
-feature is generated, runs `check:security-matrix` on the merged schema (the
+feature is generated and that the generated output still carries each opt-in
+feature's mark, runs `check:security-matrix` on the merged schema (the
 default allowlist plus the fixture's own `allowlist.yaml`), then runs the generated
 API specs `cypress/e2e/api/sx_*.cy.ts`. A cell the fixture surfaces without a test
 goes in the fixture's `allowlist.yaml` with a reason, or gets a test. See

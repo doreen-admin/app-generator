@@ -23,6 +23,17 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   administrators use another role grants `audit_log` read to that role on the Permission screen.
 
 ### Added
+- **Every opt-in schema key is exercised by the mandatory gate, or listed with a reason** (Issue #1120). The security
+  fixture (`test:security-matrix-e2e-gate`, update-generator step 14f) gains `sx_order` and changes `sx_task`:
+  - `sx_order` has a state machine (`x-state-machines`), its own enum label namespace (`x-enum-namespace`), a field
+    readonly on every view (`x-readonly`), a field readonly on this view (`x-readonly-fields`) and a field the server
+    fills with the actor (`x-server-value`).
+  - `sx_task` now narrows its assignee picker by the chosen account (`x-autocomplete-context`).
+
+  The gate checks the generated output for each feature. The new
+  `code_generator/tests/test_optin_feature_fixture_coverage.py` (in `npm run test:pytest`) fails when a schema key the
+  generator reads is declared in no schema a gate step builds, unless it is listed with a reason in
+  `code_generator/optin_feature_coverage_allowlist.yaml`. See `docs/knowledge/optin-feature-gate-coverage.md`.
 - **A dashboard widget filters like the entity list** (Issue #907). The widget editor shows the list's own filter panel
   for the data source: any column the list filters (free text included), a reference by its label, and a From / To day
   range for a date. Conditions are checked and converted by the list's `buildFilter`, so a value that does not fit is
@@ -59,6 +70,11 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   `docs/knowledge/api-key-scope.md`.
 
 ### Fixed
+- **An `x-bridge` child validates in a Stage-4 schema** (Issue #1120). `validate.py` compared `x-bridge.child` with the
+  raw definition key (`__note`), so every bridge child was refused with "must match the declaring entity name". It now
+  compares with the entity name. `schema-yaml-configuration.md` §7.6 now says to write the `<child>able` model and the
+  bridge columns in `schema.prisma`, because `build_user_schema.py` refuses a definition with no Prisma model. The
+  generated bridge child still has defects, tracked in Issue #1453.
 - **A dashboard reference labelled through a relation can be grouped or split by** (Issue #1450). A foreign key whose
   `labelField` is dotted (`test_plan.name`) failed with `PrismaClientValidationError: Unknown field 'test_plan.name' for
   select statement` as Group by or Series. The label is now selected as a nested select and read along the path; a

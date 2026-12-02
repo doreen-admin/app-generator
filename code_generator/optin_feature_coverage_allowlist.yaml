@@ -1,0 +1,31 @@
+# Schema keys the generator reads that no schema the mandatory gate builds declares, each with the reason.
+# Read by code_generator/tests/test_optin_feature_fixture_coverage.py (Issue #1120), which fails on a key
+# missing from both the gate-run schemas and this list, and on an entry here that is covered or no longer
+# read. An entry is a known gap, not an exemption to keep: the way to remove one is an entity using the key
+# in a gate-run fixture (code_generator/tests/fixtures/security_matrix_e2e_gate/ is the default home).
+uncovered:
+  # --- Not keys a schema author writes ---
+  - key: x-decimal-precision
+    reason: Written by schema_deriver.py from a Decimal column's @db.Decimal(p, s), never declared in a schema. The Decimal columns of the gate-run fixtures (decimal_gate, filter_sort_gate) produce it.
+  - key: x-decimal-scale
+    reason: Written by schema_deriver.py from a Decimal column's @db.Decimal(p, s), never declared in a schema. The Decimal columns of the gate-run fixtures (decimal_gate, filter_sort_gate) produce it.
+  - key: x-parent-fk
+    reason: Written by build_user_schema.py on a child's array property (the parent's foreign-key columns), never declared in a schema. Every gate-run fixture with an embedded child produces it.
+  - key: x-leak-canary-actor
+    reason: An HTTP header name in leak_canary.py (the actor the leak-canary crawl signs in as), not a schema key.
+
+  # --- Opt-in features with no gate-run entity yet ---
+  - key: x-bridge
+    reason: Generated code for an x-bridge child does not compile and the child's create path does not check the chosen parent's organization; adding an x-bridge entity to the security fixture fails tsc. Tracked in Issue #1453; add sx_memo back to the security fixture when that is fixed.
+  - key: x-reservation
+    reason: Declared only in the mobile_entity_e2e_gate fixture, which runs in the path-triggered mobile Playwright step, not in every gate run. A web gate-run entity needs the reservation ledger setup; tracked in Issue #1120.
+  - key: x-scheduled-task
+    reason: The entity-level form (a filtered row scan with a per-row handler) is declared only in the pytest-only scheduled_task_bulk_gate fixture; the gate-run scheduled_task_e2e_gate declares the top-level x-scheduled-tasks form. Tracked in Issue #1120.
+  - key: x-approval-lines
+    reason: Approval-line children are configured by consumer-domain entities (default-vs-consumer-entity-boundary.md); no gate-run fixture has one. Tracked in Issue #1120.
+  - key: x-ledger-entities
+    reason: Top-level ledger domain configuration of consumer-domain entities (default-vs-consumer-entity-boundary.md); only unit tests declare it. Tracked in Issue #1120.
+  - key: x-ledger-source
+    reason: Ledger posting source of consumer-domain entities (default-vs-consumer-entity-boundary.md); only unit tests declare it. Tracked in Issue #1120.
+  - key: x-cloud
+    reason: Top-level GCP Cloud Run deployment configuration (gcp-automation-design.md); it changes deployment artifacts, not the app the gate builds and runs, and is commented out in the default schema. Its output is checked by pytest.
