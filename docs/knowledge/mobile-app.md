@@ -6,7 +6,8 @@ navigation is built from the **same source as the desktop sidebar** — `x-nav` 
 further mobile-specific key. `mobile/` is generated output: it is git-ignored, except for the hand-written
 Playwright files in `mobile/e2e/`, `mobile/playwright.config.ts` and `mobile/scripts/`.
 
-To build an installable Android `.apk`, see [mobile-executable.md](mobile-executable.md).
+To build the app for development or release (Expo Go, a debug APK, a development build, a release APK, EAS and the
+stores), see [mobile-executable.md](mobile-executable.md), which starts with the route for each goal.
 
 ## Turning generation on
 

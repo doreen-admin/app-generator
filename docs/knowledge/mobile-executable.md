@@ -10,6 +10,46 @@ Each step carries a label:
 - **read**: taken from the linked official documentation or from the generator source, not run.
 - **not run**: described, never executed.
 
+## Routes by goal
+
+The sections below are ordered by topic, not by task. Pick the goal, then read only the sections its row
+names, in that order. Every route starts with [Before any route](#before-any-route-generate-mobile).
+
+| Goal | Read, in order | Expo account | Status |
+|---|---|---|---|
+| Develop: run the app on a phone without building it (Expo Go) | [Expo Go against a development server](#expo-go-against-a-development-server), [Pointing the app at an API](#pointing-the-app-at-an-api) | No | Not run as a whole |
+| Develop: debug APK on the Android emulator, JavaScript from Metro | [Host setup](#host-setup-ubuntu-on-wsl2), [Android `.apk`](#android-apk) (debug rows), [Debug APK against a local server](#debug-apk-against-a-local-server), [Using the emulator](#using-the-emulator) | No | Verified |
+| Develop: development build (`expo-dev-client`) | [Release settings](#release-settings-x-generatormobile) (`development_client`), [Development build](#development-build-not-run) | Only for the EAS route | Not run |
+| Test: release APK sideloaded on a device or emulator | [Host setup](#host-setup-ubuntu-on-wsl2), [Release settings](#release-settings-x-generatormobile) (at least `android_package`), [Android `.apk`](#android-apk), [Release APK against a deployed API](#release-apk-against-a-deployed-api), [Installing on an Android phone](#installing-on-an-android-phone-not-run) | No | Verified up to the build; the start against a deployed API is not run |
+| Test: internal build for testers from EAS (`preview` profile) | [Release settings](#release-settings-x-generatormobile), [EAS Build uploads](#eas-build-uploads-gitignored-mobile), [EAS Build instead of a local build](#eas-build-instead-of-a-local-build-not-run) | Yes | Not run |
+| Release: Play Store and App Store (`production` profile) | [Release settings](#release-settings-x-generatormobile), [Checklist before a store release](#checklist-before-a-store-release), [App Store and TestFlight with EAS](#app-store-and-testflight-with-eas-not-run) | Yes | Not run |
+
+A local Gradle build (the first four rows) has no store-ready signing key and no build numbering: its APK is
+signed with the debug keystore and keeps version code 1 (see [Android `.apk`](#android-apk)). Store builds go
+through EAS.
+
+## Before any route: generate `mobile/`
+
+`mobile/` exists only after the schema turns it on and `generate-code` runs. The steps, in this order:
+
+1. Set `x-generator.mobile.enabled: true` in the schema ([mobile-app.md](mobile-app.md#turning-generation-on)).
+2. Add the release settings the route needs ([Release settings](#release-settings-x-generatormobile)). They
+   go in **before** `expo prebuild`: the application id, icon, splash and plugins are copied into the native
+   project when it is generated.
+3. Run `npm run generate-code` from the repository root.
+4. `cd mobile && npm install`. `mobile/` is its own npm project.
+
+In a consumer repository the generator lives in the `app-generator/` submodule, so the commands run from
+`app-generator/` and the app is `app-generator/mobile/`. Every command on this page that says "from `mobile/`"
+means that directory.
+
+`mobile/app.json`, `mobile/app.config.js` and `mobile/eas.json` are generated output, and the next
+`generate-code` overwrites a hand edit. Change the schema instead.
+
+**After changing a release setting**, run `generate-code` again and regenerate the native project with
+`npx expo prebuild --platform android --clean`. Without `--clean`, an `android/` directory from an earlier run
+keeps the old application id, icon and plugins (read: <https://docs.expo.dev/workflow/prebuild/>; not run).
+
 ## Host setup (Ubuntu on WSL2)
 
 The tools are installed by hand. They are not npm packages, so there is no `package.json` line to bump: the JDK
@@ -105,7 +145,7 @@ from Google's hosts, and Gradle.
 | Step | Command (from `mobile/`) | Status |
 |---|---|---|
 | Install dependencies | `npm install` | verified |
-| Generate the native project | `npx expo prebuild --platform android` | verified |
+| Generate the native project | `npx expo prebuild --platform android` (add `--clean` after a release setting changed, see [Before any route](#before-any-route-generate-mobile)) | verified without `--clean` |
 | Build a release APK | `cd android && ./gradlew assembleRelease` | verified: `BUILD SUCCESSFUL in 15m 5s`, 547 tasks, cold Gradle home |
 | Build a debug APK | `cd android && ./gradlew assembleDebug -PreactNativeArchitectures=x86_64` | verified: 12m 13s, 80 MB |
 | Start the emulator | `emulator -avd pixel36 &`, then `adb devices` lists `emulator-5554` | verified |
@@ -118,7 +158,13 @@ Facts about the result:
   `com.anonymous.generatedapp`, version code 1, version name 1.0.0 (verified).
 - `expo prebuild` writes `android/app/build.gradle` so the release build is signed with the debug keystore
   (`signingConfig signingConfigs.debug`, verified by reading the generated file). Such an APK installs
-  by sideloading but cannot be uploaded to the Play Store. A store release needs its own keystore.
+  by sideloading but cannot be uploaded to the Play Store. A store release needs its own keystore: build it
+  with the EAS `production` profile, which creates and keeps the keystore (`eas credentials`; see
+  [Checklist before a store release](#checklist-before-a-store-release)), or configure an upload keystore in
+  the native project by hand (not covered here).
+- A local Gradle build does not read `mobile/eas.json`. The `env` of a build profile, including
+  `api_base_url`, applies to EAS Build only; a local build takes `EXPO_PUBLIC_API_BASE_URL` from `mobile/.env`
+  or the shell (see [Release APK against a deployed API](#release-apk-against-a-deployed-api)).
 - A debug APK loads its JavaScript from a running Metro server (`npx expo start` plus
   `adb reverse tcp:8081 tcp:8081`). A release APK carries the bundled JavaScript and starts on its own:
   it needs neither Metro nor `adb reverse`.
@@ -168,6 +214,30 @@ generated `mobile/eas.json` has the profile (see [Release settings](#release-set
 upload needs a repository-root `.easignore`, see [EAS Build uploads](#eas-build-uploads-gitignored-mobile). `distribution: "internal"` makes the build an APK instead of an
 AAB (read: <https://docs.expo.dev/build/internal-distribution/>). `eas build --local` runs the same build on
 the host.
+
+### Development build (not run)
+
+A development build is the app with `expo-dev-client`: it carries the app's own native modules, like a release
+build, and loads its JavaScript from Metro, like the debug APK. Use it where Expo Go falls short (a native module
+Expo Go lacks, Face ID, the app's own icon and application id). The steps are read from
+<https://docs.expo.dev/develop/development-builds/create-a-build/>; none is run here.
+
+1. Set `development_client: true` in `x-generator.mobile`, optionally with `api_base_url.development`, then
+   `generate-code` and `npm install` in `mobile/`. This adds `expo-dev-client` to `mobile/package.json` and the
+   `development` profile to `mobile/eas.json`.
+2. Build it, by either route:
+   - Locally (no Expo account): `npx expo prebuild --platform android --clean`, then
+     `cd android && ./gradlew assembleDebug -PreactNativeArchitectures=x86_64` and `adb install` as for the
+     debug APK. `npx expo run:android` does the prebuild, build and install in one step.
+   - On EAS: `eas build --platform android --profile development` (needs the
+     [`.easignore`](#eas-build-uploads-gitignored-mobile) and an Expo account). The `development` profile's
+     `env` sets the API URL only for this build.
+3. Start Metro with `npx expo start` from `mobile/` and open the app. With `expo-dev-client` installed,
+   `expo start` serves the development build instead of Expo Go, which is why `development_client` is off by
+   default.
+
+The API URL follows [Debug APK against a local server](#debug-apk-against-a-local-server): set it where Metro
+starts.
 
 ## iOS (future steps, not run)
 
@@ -418,7 +488,9 @@ Run `generate-code` before `eas build`, and check the archive with
 ### Checklist before a store release
 
 1. Set `slug`, `version`, `android_package`, `ios_bundle_identifier`, `icon` and `splash`, then `generate-code`.
-2. `eas init` in `mobile/` (or create the project on expo.dev) and copy the project id and owner into `eas`.
+2. Install EAS CLI and sign in (`npm i -g eas-cli`, `eas login`; read: <https://docs.expo.dev/build/setup/>), then
+   `eas init` in `mobile/` (or create the project on expo.dev) and copy the project id and owner into `eas`;
+   run `generate-code` again.
 3. Set `NEXT_PUBLIC_APP_TITLE` and the production API URL (`api_base_url.production` or an EAS environment variable).
 4. Add the repository-root `.easignore` above.
 5. `eas build --platform all --profile production`, then `eas submit` (see
