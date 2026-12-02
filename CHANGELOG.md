@@ -18,6 +18,14 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   each existing key becomes an unrestricted key named `Default` with the same hash and expiry, so every key keeps
   working with the same permissions. Code of your own that reads the old columns uses `api_key`. See
   `docs/knowledge/api-key-scope.md` ("Consumer migration").
+- **A list sorts and filters only by indexed columns** (Issue #901). `GET /api/{entity}`, the list Server Action and
+  every panel built from them (Web, mobile, dashboard widget filters, OpenAPI) accept a column only when
+  `schema.prisma` gives it an index of its own (`@id`, `@unique`, or the leftmost column of an `@@unique` or B-tree
+  `@@index`), or when it is enum- or boolean-typed. A request that filters or sorts by an unindexed enum / boolean
+  column runs under a 5-second statement timeout and answers 400 when it is cancelled. **Action:** `generate-code`
+  prints the columns each entity no longer searches (`List search: ...`; in this repository `created_at` and
+  `updated_at` on most built-in entities); add `@@index([column])` for any that must stay searchable. See
+  `docs/knowledge/list-filter-sort-column-type-dispatch.md`.
 - **The label column a relation is shown and filtered by needs an index** (Issue #900). When a list shows a
   many-to-one or one-to-one relation column, or a form draws a many-to-many picker, the target's single-column
   labelField must be indexed; `generate-code` fails otherwise. **Action:** run `python3 scripts/add_required_indexes.py`

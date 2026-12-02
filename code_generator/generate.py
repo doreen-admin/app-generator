@@ -1707,6 +1707,9 @@ def generate(schema_path: str, output_dir: str) -> None:
 
     # Per-entity record lookups for the mention candidate search (lib/mention/record_org.ts).
     mention_record_resolvers: list[str] = []
+    # Issue #901: per entity, the scalar columns its list no longer sorts or
+    # filters by because they have no index; reported after the loop.
+    unsearchable_columns: list[tuple[str, list[str]]] = []
 
     doc_dir = out / 'docs' / 'generated'
     entity_doc_summaries: list[dict] = []
@@ -1794,6 +1797,8 @@ def generate(schema_path: str, output_dir: str) -> None:
 
         # Base context for all other generators
         ctx = build_context(entity, schema, has_reactions=bool(named_constants))
+        if ctx.get('sort_filter_unindexed_fields'):
+            unsearchable_columns.append((parent, list(ctx['sort_filter_unindexed_fields'])))
         if ctx.get('mention_record_resolver'):
             mention_record_resolvers.append(ctx['mention_record_resolver'])
         # List panel search box: the entity's search trigram columns (a search target)
@@ -4092,6 +4097,16 @@ def generate(schema_path: str, output_dir: str) -> None:
     # touched by update_i18n_and_config above are intentionally not listed.
     manifest_path = _manifest.write(out, schema_path)
     print(f'\nWrote manifest: {manifest_path} ({len(_manifest)} files)')
+
+    if unsearchable_columns:
+        # Issue #901: a list sorts and filters only by a column with an index of
+        # its own (or an enum / boolean column). Printed every run so a schema
+        # change that drops a column from search shows up in the gate log.
+        print('\nList search: columns without an index are not sortable or filterable '
+              '(add @@index([col]) to schema.prisma to make one searchable; '
+              'docs/knowledge/list-filter-sort-column-type-dispatch.md):')
+        for _entity_name, _cols in unsearchable_columns:
+            print(f"  {_entity_name}: {', '.join(_cols)}")
 
     if _handwritten_notices:
         bar = '=' * 72

@@ -65,6 +65,7 @@ _RELATION_FIELDS_RE = re.compile(r'fields\s*:\s*\[([^\]]*)\]')
 # `@relation("name", ...)` or `@relation(name: "name", ...)`
 _RELATION_NAME_RE = re.compile(r'^\s*(?:name\s*:\s*)?"([^"]*)"')
 _BLOCK_UNIQUE_RE = re.compile(r'@@unique\(\s*\[([^\]]*)\]')
+_BLOCK_INDEX_RE = re.compile(r'@@index\(\s*\[([^\]]*)\]')
 # `@db.Decimal(precision, scale)` -- not matched by _ATTR_RE (its `@(\w+)`
 # group can't cross the `.`). Only `scale` is consumed downstream (max
 # decimal places for input format validation); precision is parsed too for
@@ -100,6 +101,20 @@ class PrismaModel:
     name: str
     fields: dict = _dc_field(default_factory=dict)
     unique_constraints: list = _dc_field(default_factory=list)
+    # The leftmost column of every `@@index([...])` (Issue #901): what the
+    # list query may filter and sort by. See indexed_columns().
+    index_leading_columns: list = _dc_field(default_factory=list)
+
+    def indexed_columns(self) -> set:
+        """Columns Postgres can search through an index on their own: the
+        `@id` column, every field-level `@unique`, and the leftmost column of
+        every `@@unique([...])` and `@@index([...])`. A column that is only a
+        trailing entry of a composite index does not count (the same rule
+        validate.py's _leftmost_indexed_columns() applies)."""
+        cols = {f.name for f in self.fields.values() if (f.is_id or f.is_unique) and not f.is_relation_object}
+        cols.update(group[0] for group in self.unique_constraints if group)
+        cols.update(self.index_leading_columns)
+        return cols
 
     def fk_target(self, fk_field_name: str):
         """Return the target model name for scalar FK column `fk_field_name`, or None."""
@@ -238,6 +253,19 @@ def parse_prisma_schema(path: Path) -> dict:
                     model.unique_constraints.append(
                         [p.strip() for p in mu.group(1).split(",") if p.strip()]
                     )
+                continue
+            if stripped.startswith("@@index"):
+                mi = _BLOCK_INDEX_RE.search(stripped)
+                # Only a B-tree index (Prisma's default) serves equality,
+                # range and ORDER BY; a Gin / Gist / Hash / Brin index does not.
+                mt = re.search(r'\btype:\s*(\w+)', stripped[mi.end():] if mi else '')
+                if mi and (mt is None or mt.group(1) == "BTree"):
+                    first = mi.group(1).split(",", 1)[0].strip()
+                    # `@@index([title(ops: raw("gin_trgm_ops"))], type: Gin)` -- the
+                    # column name before any argument list.
+                    first = first.split("(", 1)[0].strip()
+                    if first:
+                        model.index_leading_columns.append(first)
                 continue
             if stripped.startswith("@@") or not stripped:
                 continue
