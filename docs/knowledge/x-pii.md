@@ -77,7 +77,7 @@ The function does not write to `audit_log`. The audit log is append-only and hol
 nothing in it to redact; `actor_user_id` stays as a pseudonymous key.
 
 Columns of the `user` row without `x-pii` are left as they are. In the default schema this includes
-`api_key_expires_at`, `email_notifications_enabled`, `tenant_id`, `mfa_token_version`, the creator and updater ids and
+`email_notifications_enabled`, `tenant_id`, `mfa_token_version`, the creator and updater ids and
 the role assignments.
 
 ## What triggers it
@@ -109,7 +109,7 @@ Checked on a generated and started application with the default schema:
 | Detail view and `GET /api/user/{id}` | The same fields as before, with `name` showing `[deleted]`. `x-pii` does not choose the fields. |
 | Export (`GET /api/user/export`) | The same columns as before (`name`, `image_id` in the default schema); the name shows `[deleted]`. |
 | Sign-in with email and password, web or mobile | Rejected: `password` is `null`. |
-| Sign-in with the old API key | Rejected: `api_key_hash` is `null`. |
+| Requests with the user's API keys | Rejected (401): every `api_key` row of the user is deleted, and a key of an erased user is refused anyway ([api-key-scope.md](api-key-scope.md)). |
 | Avatar, mobile device names, notifications | The avatar `attachment` row and file are gone, `device_name` is `null`, the notifications are deleted. |
 | `audit_log` | No row is written by the erasure and no existing row is changed. Sign-in events carry the provider only. |
 | Mentions in comments (`x-mention`) | A mention is stored as `@[user_id:<id>]` and decoded to the user's current `name` when shown, so it shows `[deleted]` after erasure. Only the id-to-name decoding is covered by unit tests; the end-to-end display is not exercised in the default schema, which has no commentable entity. |

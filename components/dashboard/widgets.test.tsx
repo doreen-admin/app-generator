@@ -6,13 +6,15 @@ import Widgets, { type WidgetsHandle } from './widgets';
 vi.mock('next-intl', () => ({
   useTranslations: (ns: string) =>
     Object.assign((key: string) => `${ns}:${key}`, { has: (key: string) => key === 'task' }),
+  // The enum option labels the filter panel shows come from the enum's namespace.
+  useMessages: () => ({ TaskStatus: { open: 'Open (translated)' } }),
 }));
 
 const catalog = vi.hoisted(() => ({
   entities: [
     { name: 'task', label: 'Task', groupable_fields: [] },
     { name: 'secret_note', label: 'Secret Note', groupable_fields: [] },
-  ] as Array<{ name: string; label: string; groupable_fields: unknown[] }>,
+  ] as Array<{ name: string; label: string; groupable_fields: unknown[]; filter?: unknown }>,
 }));
 
 vi.mock('./catalog-source', () => ({
@@ -37,8 +39,7 @@ const baseRow = {
   group_by_bucket: null,
   timezone: 'utc',
   series_field: null,
-  filter_field: null,
-  filter_value: null,
+  filter_conditions: [],
   order: 0,
 };
 
@@ -118,8 +119,12 @@ describe('dashboard widget editor', () => {
       { name: 'created_at', label: 'Created At', kind: 'datetime', datetime_format: 'date-time' },
       { name: 'owner_id', label: 'Owner', kind: 'fk', fk_target: 'user', fk_label_field: 'name' },
     ];
+    const statusFilter = {
+      fields: [{ key: 'status', label: 'Status', kind: 'enum', options: ['open'] }],
+      allowed: ['status'], kinds: { status: 'enum' }, relations: {}, enum_members: { status: ['open'] }, decimal_scales: {},
+    };
     beforeEach(() => {
-      catalog.entities = [{ name: 'task', label: 'Task', groupable_fields: fields }];
+      catalog.entities = [{ name: 'task', label: 'Task', groupable_fields: fields, filter: statusFilter }];
     });
     const columns = [
       { field: 'chart_type', valueOptions: [{ value: 'column', label: 'Column' }, { value: 'line', label: 'Line' }, { value: 'pie', label: 'Pie' }] },
@@ -175,18 +180,115 @@ describe('dashboard widget editor', () => {
     });
 
     it('explains a filter on a field the data source does not offer', async () => {
-      await open({ filter_field: 'gone', filter_value: 'x' });
+      await open({ filter_conditions: [{ field: 'gone', value: 'x' }] });
       expect(screen.getByText('DashboardWidgetProblem:unknownField')).toBeInTheDocument();
     });
 
     it('explains a filter value that does not fit the filtered field', async () => {
-      await open({ filter_field: 'status', filter_value: 'archived' });
+      await open({ filter_conditions: [{ field: 'status', value: 'archived' }] });
       expect(screen.getByText('DashboardWidgetProblem:invalidFilterValue')).toBeInTheDocument();
     });
 
     it('shows no problem for a consistent widget', async () => {
-      await open({ filter_field: 'status', filter_value: 'open' });
+      await open({ filter_conditions: [{ field: 'status', value: 'open' }] });
       expect(screen.queryByText(/^DashboardWidgetProblem:/)).not.toBeInTheDocument();
+    });
+  });
+
+  // The filter is the entity list's own panel, scoped to the data source (Issue #907).
+  describe('filter panel', () => {
+    const filter = {
+      fields: [
+        { key: 'title', label: 'Title', kind: 'text' },
+        { key: 'status', label: 'Status', kind: 'enum', options: ['open', 'closed'], enum_namespace: 'TaskStatus' },
+        { key: 'points', label: 'Points', kind: 'number' },
+        { key: 'due_on', label: 'Due On', kind: 'date', date_format: 'date' },
+        { key: 'done', label: 'Done', kind: 'boolean' },
+        { key: 'owner', label: 'Owner', kind: 'text', relation: true },
+      ],
+      allowed: ['title', 'status', 'points', 'due_on', 'done', 'owner_id'],
+      kinds: { title: 'string', status: 'enum', points: 'number', due_on: 'date', done: 'boolean', owner_id: 'string' },
+      relations: { owner: 'name' },
+      enum_members: { status: ['open', 'closed'] },
+      decimal_scales: {},
+    };
+    beforeEach(() => {
+      catalog.entities = [
+        { name: 'task', label: 'Task', groupable_fields: [{ name: 'status', label: 'Status', kind: 'enum', enum_values: ['open', 'closed'] }], filter },
+        { name: 'bug', label: 'Bug', groupable_fields: [], filter: { ...filter, fields: [], allowed: ['title'], kinds: { title: 'string' }, relations: {} } },
+      ];
+      mockReadable.mockResolvedValue(['task', 'bug']);
+    });
+    const open = async (conditions: unknown[]) => {
+      const ref = createRef<WidgetsHandle>();
+      render(<Widgets ref={ref} initialFields={[{ ...baseRow, filter_conditions: conditions }]} createNewRow={createNewRow} />);
+      await waitFor(() => expect(mockReadable).toHaveBeenCalled());
+      const row = screen.getByTestId('widget-filter-0');
+      fireEvent.click(within(row).getByTestId('list-filter-toggle'));
+      return { ref, row };
+    };
+    const conditionsOf = (ref: React.RefObject<WidgetsHandle | null>) => ref.current?.getFields()[0].filter_conditions;
+
+    it('offers every field the list can filter, without a search box or sort', async () => {
+      const { row } = await open([]);
+      for (const key of ['title', 'points', 'owner']) expect(within(row).getByTestId(`list-filter-${key}`)).toBeInTheDocument();
+      expect(within(row).getByTestId('list-filter-due_on-from')).toBeInTheDocument();
+      expect(within(row).getByTestId('list-filter-done-true')).toBeInTheDocument();
+      expect(within(row).getByText('Open (translated)')).toBeInTheDocument();
+      expect(within(row).queryByTestId('list-search')).not.toBeInTheDocument();
+      expect(within(row).queryByTestId('list-sort-toggle')).not.toBeInTheDocument();
+    });
+
+    it('stores what is entered as conditions: text, choice, yes/no, relation label and a day range', async () => {
+      const { ref, row } = await open([]);
+      fireEvent.click(within(row).getByTestId('list-filter-status-closed'));
+      fireEvent.click(within(row).getByTestId('list-filter-done-false'));
+      fireEvent.change(within(row).getByTestId('list-filter-due_on-from'), { target: { value: '2026-01-01' } });
+      fireEvent.change(within(row).getByTestId('list-filter-due_on-to'), { target: { value: '2026-01-31' } });
+      fireEvent.change(within(row).getByTestId('list-filter-owner'), { target: { value: 'ali' } });
+      fireEvent.change(within(row).getByTestId('list-filter-points'), { target: { value: '5' } });
+      await waitFor(() => expect(conditionsOf(ref)).toEqual([
+        { field: 'status', value: 'closed' },
+        { field: 'points', value: '5' },
+        { field: 'due_on', operator: 'onOrAfter', value: '2026-01-01' },
+        { field: 'due_on', operator: 'before', value: '2026-02-01' },
+        { field: 'done', value: 'false' },
+        { field: 'owner', value: 'ali' },
+      ]));
+    });
+
+    it('shows stored conditions in the panel and keeps the ones it cannot show as removable chips', async () => {
+      const { ref, row } = await open([
+        { field: 'title', value: 'login' },
+        { field: 'due_on', operator: 'onOrAfter', value: '2026-03-01' },
+        { field: 'points', operator: '>', value: '3' },
+        { field: 'owner_id', operator: 'equals', value: 'c1' },
+      ]);
+      expect(within(row).getByTestId('list-filter-title')).toHaveValue('login');
+      expect(within(row).getByTestId('list-filter-due_on-from')).toHaveValue('2026-03-01');
+      expect(within(row).getByTestId('widget-filter-other-0-0')).toHaveTextContent('Points > 3');
+      expect(within(row).getByTestId('widget-filter-other-0-1')).toHaveTextContent('owner_id equals c1');
+      // Untouched, the stored list is kept as it is.
+      expect(conditionsOf(ref)).toEqual([
+        { field: 'title', value: 'login' },
+        { field: 'due_on', operator: 'onOrAfter', value: '2026-03-01' },
+        { field: 'points', operator: '>', value: '3' },
+        { field: 'owner_id', operator: 'equals', value: 'c1' },
+      ]);
+      const chip = within(row).getByTestId('widget-filter-other-0-0');
+      fireEvent.click(chip.querySelector('.MuiChip-deleteIcon')!);
+      expect(conditionsOf(ref)).toEqual([
+        { field: 'title', value: 'login' },
+        { field: 'due_on', operator: 'onOrAfter', value: '2026-03-01' },
+        { field: 'owner_id', operator: 'equals', value: 'c1' },
+      ]);
+    });
+
+    it('drops the conditions the new data source cannot filter by when the data source changes', async () => {
+      const { ref } = await open([{ field: 'title', value: 'x' }, { field: 'points', value: '2' }]);
+      fireEvent.mouseDown(screen.getByLabelText(/Fields:entityName/));
+      fireEvent.click(within(await screen.findByRole('listbox')).getByText('Bug'));
+      expect(conditionsOf(ref)).toEqual([{ field: 'title', value: 'x' }]);
     });
   });
 });

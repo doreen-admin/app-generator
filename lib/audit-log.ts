@@ -33,6 +33,12 @@
  *     request can be found together. It is null for events written outside a
  *     request (scripts, scheduled jobs).
  *
+ *   - **API key id.** `api_key_id` is the API key the request authenticated
+ *     with (Issue #1124, lib/_request_scope.ts `getApiKeyScope()`), so the
+ *     events a key caused can be found when deciding to revoke it. Null for a
+ *     session, a mobile access token and events outside a request. A plain
+ *     id: the row keeps it after the key is revoked.
+ *
  *   - **No FK on `actor_user_id`.** The audit row must outlive the user it
  *     references. `actor_user_id` is also nullable — some auth-side events
  *     (rejected sign-in with an unknown email) have no resolved actor.
@@ -40,6 +46,7 @@
 import { logger } from '@/lib/logger';
 import prisma from '@/lib/prisma';
 import { getRequestId } from '@/lib/request-id';
+import { getApiKeyScope } from '@/lib/_request_scope';
 
 /**
  * Transaction client passed by callers from inside `prisma.$transaction`.
@@ -88,6 +95,7 @@ export async function recordAuditEvent(event: AuditEvent): Promise<void> {
       data: {
         action: event.action,
         request_id,
+        api_key_id: getApiKeyScope()?.apiKeyId ?? null,
         actor_user_id: event.actor_user_id ?? null,
         target_table: event.target_table ?? null,
         target_id: event.target_id ?? null,

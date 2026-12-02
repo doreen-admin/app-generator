@@ -26,6 +26,8 @@ export type AuditRow = {
   metadata: unknown;
   /** Issue #1306. Absent in archive files written before the column existed. */
   request_id?: string | null;
+  /** Issue #1124. Absent in archive files written before the column existed. */
+  api_key_id?: string | null;
   created_at: Date;
 };
 
@@ -61,6 +63,10 @@ function canonicalize(value: unknown): unknown {
  * before the column existed serializes exactly as it did then and every digest
  * already stored keeps verifying. Setting it on such a row later changes the
  * serialization and is reported like any other edit.
+ *
+ * `api_key_id` (Issue #1124) follows the same rule. When it is set, `request_id`
+ * is written before it even when null, so the two can never be mistaken for
+ * each other: 8 fields mean request_id only, 9 mean request_id and api_key_id.
  */
 export function serializeAuditRow(row: AuditRow): string {
   const fields: unknown[] = [
@@ -72,7 +78,9 @@ export function serializeAuditRow(row: AuditRow): string {
     row.metadata === null || row.metadata === undefined ? null : canonicalize(row.metadata),
     row.created_at.toISOString(),
   ];
-  if (row.request_id !== null && row.request_id !== undefined) fields.push(row.request_id);
+  const hasApiKeyId = row.api_key_id !== null && row.api_key_id !== undefined;
+  if (hasApiKeyId) fields.push(row.request_id ?? null, row.api_key_id);
+  else if (row.request_id !== null && row.request_id !== undefined) fields.push(row.request_id);
   return JSON.stringify(fields);
 }
 
@@ -101,7 +109,7 @@ export function databaseRowSource(client: Pick<PrismaClient, '$queryRaw'>): Audi
     let cursorId = '';
     for (;;) {
       const batch = await client.$queryRaw<AuditRow[]>`
-        SELECT id, actor_user_id, action, target_table, target_id, metadata, request_id, created_at
+        SELECT id, actor_user_id, action, target_table, target_id, metadata, request_id, api_key_id, created_at
         FROM audit_log
         WHERE created_at >= ${start}::timestamptz AND created_at < ${end}::timestamptz
           AND (created_at, id COLLATE "C") > (${cursorAt}::timestamptz, ${cursorId}::text)

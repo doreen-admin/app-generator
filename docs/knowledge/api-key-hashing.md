@@ -2,19 +2,22 @@
 
 ## What this is
 
-An account's API key is stored only as its SHA-256 hash. The database, the in-process authentication cache, REST
+Every API key is stored only as its SHA-256 hash. The database, the in-process authentication cache, REST
 responses, exports, imports, the audit log and the logs never hold the key itself. The key is shown once, when its owner
 issues it, and cannot be shown again. (Issue #1157.)
 
-| Column on `user` | Meaning |
-|---|---|
-| `api_key_hash` | Lowercase-hex SHA-256 of the key's UTF-8 bytes; `null` while no key is set. Indexed. |
-| `api_key_issued_at` | When the current key was issued; `null` while no key is set, and for a key issued before the hash existed. |
-| `api_key_expires_at` | Optional expiry, unchanged: see [api-key-expiry.md](api-key-expiry.md). |
+Since Issue #1124 a user can hold several keys, each a row of `api_key` ([api-key-scope.md](api-key-scope.md)):
 
-Both new columns exist only in `prisma/schema.prisma`, like `mfa_secret`. They are not properties of `user` or `setting`
-in `code_generator/json_schema.yaml`, so no generated form, REST body, CSV import or export, search or OpenAPI schema can
-read or set them. `user.api_key` no longer exists.
+| Column on `api_key` | Meaning |
+|---|---|
+| `key_hash` | Lowercase-hex SHA-256 of the key's UTF-8 bytes. Unique (indexed). |
+| `key_hint` | `mk_` and the first 6 hex characters of the key, to tell keys apart on the settings page. Not a credential and never used for lookup. |
+| `issued_at` | When the key was issued. |
+| `expires_at` | Optional expiry: see [api-key-expiry.md](api-key-expiry.md). |
+
+`api_key` exists only in `prisma/schema.prisma`, like `mfa_secret`. It is not an entity of
+`code_generator/json_schema.yaml`, so no generated form, REST body, CSV import or export, search or OpenAPI schema can
+read or set it. Neither `user.api_key` nor the single-key `user.api_key_hash` exists any more.
 
 ## Why a plain SHA-256
 
@@ -29,35 +32,39 @@ The lookup compares hashes inside the database index, not the key. The key itsel
 ## Where the hash is computed
 
 `hashApiKey()` in `lib/api-key.ts` is the only application-side implementation. `authenticateApiKey()` hashes the
-presented `X-API-Key` / `Authorization: Bearer` value, then uses the hash as the lookup value, as the authentication
-cache key and as the rate-limit bucket name for failed attempts. The cache therefore holds no usable credential.
+presented `X-API-Key` / `Authorization: Bearer` value, then uses the hash as the lookup value
+(`api_key.findUnique({ where: { key_hash } })`), as the authentication cache key and as the rate-limit bucket name for
+failed attempts. The cache therefore holds no usable credential.
 
 ## Issuing a key
 
 The account settings page has an API key section (`components/setting/ApiKeyPanel.tsx`, mounted on `setting` through
-`x-custom-components`). It shows whether a key is set, when it was issued and when it expires. Pressing the button calls
+`x-custom-components`). It lists the user's keys by name and hint and issues new ones. Pressing the issue button calls
 `issueApiKey()` (`lib/setting/api-key-actions.ts`), a Server Action that acts on the session user only. It
 
 1. generates the key,
-2. stores its hash, the issue time and the expiry chosen by the owner (the site default when none is given),
-3. drops the previous hash from the authentication cache of the current server process,
-4. writes the audit event `auth:apikey.issue` (without the key),
-5. returns the key in its response, which the panel shows once.
+2. stores an `api_key` row with its hash, its hint, the name, the expiry chosen by the owner (the site default when none
+   is given) and what the key may do ([api-key-scope.md](api-key-scope.md)),
+3. writes the audit event `auth:apikey.issue` (without the key),
+4. returns the key in its response, which the panel shows once.
 
-Leaving the page discards the key. Issuing a new key stops the previous one from working at once in the current process;
+Leaving the page discards the key. Issuing a key does not affect the user's other keys. Revoking a key
+(`revokeApiKey()`) deletes its row and drops its hash from the authentication cache of the current server process;
 another process stops accepting it when its cache entry ages out (at most 5 minutes in production, see
-[multi-tenancy-and-permissions.md](multi-tenancy-and-permissions.md)). The expiry of the new key is chosen when issuing ([api-key-expiry.md](api-key-expiry.md)).
+[multi-tenancy-and-permissions.md](multi-tenancy-and-permissions.md)).
 
-An edit form cannot store a key: the property is not part of any form, so there is no way to bring a chosen value in.
+An edit form cannot store a key: `api_key` is not part of any form, so there is no way to bring a chosen value in.
 
 ## Seeds and tests
 
-- `scripts/seed-baseline.ts` stores the hash of the admin key. Under `NODE_ENV=production` it prints the key once, and only
-  when this run created the account ([seed-baseline-credential-hardening.md](seed-baseline-credential-hardening.md)).
-- `anonymizeUser()` sets `api_key_hash` and `api_key_issued_at` to `null` (always; no `x-pii` annotation is needed).
-- Cypress support code and the generated test helpers store `api_key_hash: hashApiKey(key)`. The generated `createKeyedUser()`
-  in `cypress/support/db-helpers.ts` returns the user with the plain key as `api_key` so a spec can send it as a header.
-- The leak canary gate ([leak-canary-test.md](leak-canary-test.md)) seeds a marker into `user.api_key_hash`.
+- `scripts/seed-baseline.ts` stores the admin key as an `api_key` row (hash and hint). Under `NODE_ENV=production` it
+  prints the key once, and only when this run created the account
+  ([seed-baseline-credential-hardening.md](seed-baseline-credential-hardening.md)).
+- `anonymizeUser()` deletes every `api_key` row of the user (always; no `x-pii` annotation is needed).
+- Cypress support code and the generated test helpers create keys with `api_keys: apiKeyCreate(key)`
+  (`cypress/support/db-helpers.ts`). The generated `createKeyedUser()` returns the user with the plain key as `api_key`
+  so a spec can send it as a header; its third argument limits the key to roles.
+- The leak canary gate ([leak-canary-test.md](leak-canary-test.md)) seeds a marker into `api_key.key_hash`.
 
 | What is proved | Test |
 |---|---|
@@ -68,10 +75,13 @@ An edit form cannot store a key: the property is not part of any form, so there 
 | A request body or CSV import cannot set the key, the hash or the issue time | `cypress/e2e/api/api_key_storage.cy.ts` |
 | Issuing stores only the hash, returns the key once, keeps the expiry | `lib/setting/api-key-actions.test.ts` |
 | The page shows the key once, the new key works, the old key is rejected, a later visit shows no key | `components/setting/ApiKeyPanel.test.tsx`, `cypress/e2e/auth/settings_api_key_issue.cy.ts` |
-| The hash column is scrubbed on erasure | `code_generator/tests/test_anonymize_user_related_records.py` |
+| Erasure deletes every key | `lib/compliance/anonymize_user.test.ts` |
 | The hash column is a leak canary | `code_generator/tests/test_leak_canary.py` |
 
 ## Consumer migration
+
+This section moved keys from plaintext to `user.api_key_hash`. A consumer that is still on the plaintext column applies
+it first, then the move to `api_key` rows described in [api-key-scope.md](api-key-scope.md) ("Consumer migration").
 
 The generator ships no migrations. A consumer adds `prisma/sql/api_key_hash_migration.sql` to a Prisma migration of its own
 at deployment time. The statements add the two columns, set `api_key_hash` from each stored key with PostgreSQL's built-in

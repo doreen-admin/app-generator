@@ -12,6 +12,8 @@ export type AuditLog = {
   metadata?: Record<string, unknown> | null;
   /** Issue #1306: server-generated id of the request that wrote the row; null outside a request. */
   request_id?: string | null;
+  /** The API key the request that wrote the row authenticated with (Issue #1124). */
+  api_key_id?: string | null;
   created_at: Date | string;
 };
 

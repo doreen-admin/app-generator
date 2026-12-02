@@ -113,6 +113,13 @@ def _clean_field_schema(defn: dict) -> dict:
     rather than emitting an empty, meaningless `{}` schema object.
     """
     cleaned = {k: v for k, v in defn.items() if k in _STANDARD_SCHEMA_KEYS}
+    if defn.get('_prisma_json_type'):
+        # A Prisma Json column holds any JSON value; its nominal `type: object`
+        # (schema_deriver) would misdescribe an array such as
+        # dashboard_widget.filter_conditions (Issue #907).
+        cleaned.pop('type', None)
+        cleaned.setdefault('description', 'Any JSON value.')
+        return cleaned
     return cleaned or {'type': 'string'}
 
 

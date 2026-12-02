@@ -135,4 +135,26 @@ describe('ListQueryPanel', () => {
     expect(screen.queryByTestId('list-sort-toggle')).toBeNull();
     expect(screen.queryByTestId('list-filter-toggle')).toBeNull();
   });
+
+  it('offers no date filter unless the spec lists the date field as filterable', async () => {
+    renderWithIntl(<Harness onChange={vi.fn()} />);
+    await userEvent.click(screen.getByTestId('list-filter-toggle'));
+    expect(screen.queryByTestId('list-filter-created_at-from')).not.toBeInTheDocument();
+  });
+
+  it('filters a date field by a From / To day range, applied at once (dashboard widget editor)', async () => {
+    const onChange = vi.fn();
+    renderWithIntl(<Harness onChange={onChange} panelSpec={{ ...spec, filterKeys: ['created_at'] }} />);
+    await userEvent.click(screen.getByTestId('list-filter-toggle'));
+    const from = screen.getByTestId('list-filter-created_at-from');
+    expect(from).toHaveAttribute('type', 'date');
+    await userEvent.type(from, '2026-01-01');
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ filters: { created_at: '2026-01-01..' } }));
+    await userEvent.type(screen.getByTestId('list-filter-created_at-to'), '2026-01-31');
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ filters: { created_at: '2026-01-01..2026-01-31' } }));
+    expect(screen.getByTestId('list-filter-toggle')).toHaveTextContent('(1)');
+    await userEvent.clear(screen.getByTestId('list-filter-created_at-from'));
+    await userEvent.clear(screen.getByTestId('list-filter-created_at-to'));
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ filters: {} })));
+  });
 });

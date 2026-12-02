@@ -1,0 +1,15 @@
+{
+  "user": [
+    "created_dg_projects dg_project[] @relation(\"DgProjectCreator\")",
+    "updated_dg_projects dg_project[] @relation(\"DgProjectUpdater\")",
+    "created_dg_milestones dg_milestone[] @relation(\"DgMilestoneCreator\")",
+    "updated_dg_milestones dg_milestone[] @relation(\"DgMilestoneUpdater\")",
+    "created_dg_tickets dg_ticket[] @relation(\"DgTicketCreator\")",
+    "updated_dg_tickets dg_ticket[] @relation(\"DgTicketUpdater\")"
+  ],
+  "organization": [
+    "dg_projects dg_project[]",
+    "dg_milestones dg_milestone[]",
+    "dg_tickets dg_ticket[]"
+  ]
+}

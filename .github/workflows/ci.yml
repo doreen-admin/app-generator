@@ -473,6 +473,42 @@ jobs:
       - run: pip install -r requirements.txt
       - run: npm run test:list-child-e2e-gate
 
+  dashboard-e2e-gate-fixture:
+    name: Dashboard E2E Gate Fixture Check
+    # Builds and runs a whole app generated from the default schema plus the
+    # dedicated fixture schema in code_generator/tests/fixtures/dashboard_e2e_gate/
+    # (a dashboard data source with a column of every filter kind and a foreign
+    # key labelled through a relation) and runs its Cypress specs: widget filter
+    # conditions through the aggregate route, the dashboard save routes and the
+    # widget editor, and dotted-labelField labels. Same shape and cost class as
+    # child-datagrid-e2e-gate-fixture above, so it is gated on detect-changes the
+    # same way; the local gate (npm run test:dashboard-e2e-gate, step 14h of
+    # .claude/commands/update-generator.md) runs it without that exemption.
+    needs: detect-changes
+    if: needs.detect-changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    env:
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.18.0'
+          cache: 'npm'
+      - name: Cache Cypress binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/Cypress
+          key: cypress-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: npm run test:dashboard-e2e-gate
+
   comment-rest-e2e-gate-fixture:
     name: Comment REST E2E Gate Fixture Check
     # Builds and runs a whole app generated from the default schema plus the

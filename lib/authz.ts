@@ -13,7 +13,7 @@ import { cacheOnGlobal } from '@/lib/global-singleton';
 import { SELF_ONLY_ADMIN_BYPASS_ENTITIES } from '@/lib/self_only_admin_bypass_entities';
 import { AppError } from '@/lib/_errors';
 import { logAuthzDenied } from '@/lib/security-event';
-import { enterRequestScope, getActorOverride, memoizeInRequestScope } from '@/lib/_request_scope';
+import { enterRequestScope, getActorOverride, getApiKeyScope, memoizeInRequestScope, type ApiKeyScope } from '@/lib/_request_scope';
 
 const getCookieSession = cache(async function getCookieSession() {
   enterRequestScope();
@@ -99,7 +99,20 @@ export type RecordContext = {
 
 const EMPTY_FLAGS: OperationFlags = { create: false, read: false, update: false, delete: false, import: false };
 const READ_ONLY_FLAGS: OperationFlags = { create: false, read: true, update: false, delete: false, import: false };
-const SPECIAL_ROLE_NAMES = ['Creator', 'Assignee'] as const;
+export const SPECIAL_ROLE_NAMES = ['Creator', 'Assignee'] as const;
+
+const ADMINISTRATOR_ROLE_NAME = 'Administrator';
+
+/** The same permissions with every operation but `read` removed. */
+function readOnly(p: RichPermissions): RichPermissions {
+  const only = (f: OperationFlags): OperationFlags => ({ ...EMPTY_FLAGS, read: f.read });
+  return {
+    ...only(p),
+    general: only(p.general),
+    creator: p.creator ? only(p.creator) : null,
+    assignee: p.assignee ? only(p.assignee) : null,
+  };
+}
 
 function mergeFlags(a: OperationFlags, b: OperationFlags): OperationFlags {
   return {
@@ -212,6 +225,25 @@ const permissionCache = cacheOnGlobal(
   () => new TtlLruCache<string, PermissionEntry>(PERMISSION_MAX_ENTRIES, PERMISSION_TTL_MS),
 );
 
+/**
+ * The restricted API key scope that applies when resolving `userId`'s
+ * permissions in this request (Issue #1124), or null when the user acts with
+ * every permission they have: a session cookie, a mobile access token, an
+ * unrestricted key, or a question about another user than the key's owner (a
+ * notification or approval check asking what someone else may do must not be
+ * narrowed by the caller's key).
+ */
+function restrictedApiKeyScopeFor(userId: string): ApiKeyScope | null {
+  const scope = getApiKeyScope();
+  return scope && scope.restricted && scope.userId === userId ? scope : null;
+}
+
+/** Cache-key suffix for a user's permission state: `full`, or the restricted key's id. */
+function permissionScopeKey(userId: string): string {
+  const scope = restrictedApiKeyScopeFor(userId);
+  return scope ? `k:${scope.apiKeyId}` : 'full';
+}
+
 type PermissionRow = {
   name: string;
   create: boolean;
@@ -253,14 +285,33 @@ const permissionRowsCache = cacheOnGlobal(
  * TTL LRU (`permissionRowsCache`, deduplicates across requests until expiry).
  */
 export const getPermissionRowsForUser = cache((resolvedUserId: string): Promise<PermissionRow[]> => {
-  return memoizeInRequestScope(`permRows|${resolvedUserId}`, async () => {
+  const scope = restrictedApiKeyScopeFor(resolvedUserId);
+  const cacheKey = `${resolvedUserId}|${permissionScopeKey(resolvedUserId)}`;
+  return memoizeInRequestScope(`permRows|${cacheKey}`, async () => {
     if (permissionCacheEnabled) {
-      const cached = permissionRowsCache.get(resolvedUserId);
+      const cached = permissionRowsCache.get(cacheKey);
       if (cached) return cached;
     }
 
-    const rows = await prisma.permission.findMany({
-      where: {
+    // A restricted API key (Issue #1124) acts only with the roles associated
+    // with it that the user still holds -- Creator / Assignee only when
+    // associated -- and without the global (role-less) rows. A key with no
+    // such role gets no row, which resolves to "no permission" below, never to
+    // every permission of its user. See docs/knowledge/api-key-scope.md.
+    const where = scope
+      ? {
+          OR: [
+            {
+              role: {
+                users: { some: { id: resolvedUserId } },
+                name: { notIn: [...SPECIAL_ROLE_NAMES] },
+                api_keys: { some: { id: scope.apiKeyId } },
+              },
+            },
+            { role: { name: { in: [...SPECIAL_ROLE_NAMES] }, api_keys: { some: { id: scope.apiKeyId } } } },
+          ],
+        }
+      : {
         OR: [
           { role_id: null }, // Global permissions (no role)
           // Regular roles the user belongs to, excluding special roles
@@ -273,7 +324,10 @@ export const getPermissionRowsForUser = cache((resolvedUserId: string): Promise<
           // Always fetch all special role definitions for deferred item-level resolution
           { role: { name: { in: [...SPECIAL_ROLE_NAMES] } } },
         ],
-      },
+      };
+
+    const rows = await prisma.permission.findMany({
+      where,
       select: {
         name: true,
         create: true,
@@ -285,7 +339,7 @@ export const getPermissionRowsForUser = cache((resolvedUserId: string): Promise<
       },
     });
 
-    if (permissionCacheEnabled) permissionRowsCache.set(resolvedUserId, rows);
+    if (permissionCacheEnabled) permissionRowsCache.set(cacheKey, rows);
     return rows;
   });
 });
@@ -307,8 +361,8 @@ export async function invalidatePermissionCache(): Promise<void> {
  * (search_helpers.ts.jinja2) so the merge rule (general OR creator OR
  * assignee for read/update/delete; general-only for create/import) is
  * defined in exactly one place. Does not itself query the DB or apply the
- * `audit_log` / SELF_ONLY_ADMIN_BYPASS_ENTITIES fallbacks below — those are
- * single-model, DB-querying special cases that cross-entity search never
+ * `audit_log` read-only mask / SELF_ONLY_ADMIN_BYPASS_ENTITIES fallback below —
+ * those are single-model special cases that cross-entity search never
  * needs (search already applies its own x-self-only handling directly in
  * the template, with no admin-bypass path).
  */
@@ -390,26 +444,12 @@ export const getModelPermissions = cache(async (
     return { permissions: empty, userId: null };
   }
 
-  return memoizeInRequestScope(`modelPerms|${resolvedUserId}|${model}`, async () => {
-    const cacheKey = `${resolvedUserId}|${model}`;
+  const scopeKey = permissionScopeKey(resolvedUserId);
+  return memoizeInRequestScope(`modelPerms|${resolvedUserId}|${scopeKey}|${model}`, async () => {
+    const cacheKey = `${resolvedUserId}|${scopeKey}|${model}`;
     if (permissionCacheEnabled) {
       const cached = permissionCache.get(cacheKey);
       if (cached) return cached;
-    }
-
-    // audit_log is a system-admin capability. Users holding the 'Administrator' role
-    // get full CRUD access without an explicit permission record, so audit_log does
-    // not appear in the user-facing permission list (permission.cy.ts count stays at 6).
-    if (model === 'audit_log') {
-      const adminRoleCount = await prisma.role.count({
-        where: { name: 'Administrator', users: { some: { id: resolvedUserId } } },
-      });
-      if (adminRoleCount > 0) {
-        const adminPerms: RichPermissions = { ...READ_ONLY_FLAGS, general: READ_ONLY_FLAGS, creator: null, assignee: null };
-        const result = { permissions: adminPerms, userId: resolvedUserId };
-        if (permissionCacheEnabled) permissionCache.set(cacheKey, result);
-        return result;
-      }
     }
 
     const allRows = await getPermissionRowsForUser(resolvedUserId);
@@ -424,15 +464,13 @@ export const getModelPermissions = cache(async (
       // independently re-checks role membership and writes the audit row inside
       // each entity's own getters — would never even be reached: this coarse
       // operation-level check would deny first. Only a READ shortcut is granted
-      // (mirroring audit_log above) — there is no admin bypass on write for these
-      // entities. Checked only in the no-rows branch so it can never shadow a real
+      // — there is no admin bypass on write for these entities. The role check
+      // goes through actorHoldsRole(), so an API key not associated with the
+      // Administrator role does not get the shortcut (Issue #1124). Checked only in the no-rows branch so it can never shadow a real
       // grant (e.g. `dashboard`, an ordinary entity that IS in ALL_ENTITIES and can
       // have full CRUD granted through the ordinary path above).
       if (SELF_ONLY_ADMIN_BYPASS_ENTITIES.has(model)) {
-        const adminRoleCount = await prisma.role.count({
-          where: { name: 'Administrator', users: { some: { id: resolvedUserId } } },
-        });
-        if (adminRoleCount > 0) {
+        if (await actorHoldsRole(resolvedUserId, ADMINISTRATOR_ROLE_NAME)) {
           const adminPerms: RichPermissions = { ...READ_ONLY_FLAGS, general: READ_ONLY_FLAGS, creator: null, assignee: null };
           const result = { permissions: adminPerms, userId: resolvedUserId };
           if (permissionCacheEnabled) permissionCache.set(cacheKey, result);
@@ -446,7 +484,13 @@ export const getModelPermissions = cache(async (
       return result;
     }
 
-    const permissions = await deriveRichPermissionsFromRows(rows);
+    const derived = await deriveRichPermissionsFromRows(rows);
+    // audit_log is read-only for everyone: the database client refuses any
+    // write to it (lib/prisma.ts), so a create/update/delete/import flag on an
+    // audit_log permission row grants nothing and is dropped here. Read access
+    // comes from an ordinary permission row (the baseline seed grants it to
+    // Administrator), so an API key limited to other roles cannot read it.
+    const permissions = model === 'audit_log' ? readOnly(derived) : derived;
     const result = { permissions, userId: resolvedUserId };
     if (permissionCacheEnabled) permissionCache.set(cacheKey, result);
     return result;
@@ -531,18 +575,49 @@ export async function assertPermission(permissions: OperationFlags, operation: O
   }
 }
 
-/** Returns the IDs of all roles the current user (or given userId) belongs to.
+/**
+ * Returns the IDs of the roles the current user (or given userId) acts with:
+ * every role they belong to, or -- for a request authenticated by a restricted
+ * API key of that user (Issue #1124) -- only those associated with the key.
  * Request-scope memoized (see `getModelPermissions`'s doc comment) so a
  * request that asks more than once (e.g. once per pending approval sibling
- * in a capabilities check) issues at most one `user.findUnique` for it. */
+ * in a capabilities check) issues at most one query for it.
+ */
 export const getUserRoleIds = cache((userId?: string | null): Promise<string[]> => {
   return memoizeInRequestScope(`userRoleIds|${userId ?? '(session)'}`, async () => {
     const resolvedUserId = userId ?? await getSessionUserId();
     if (!resolvedUserId) return [];
-    const user = await prisma.user.findUnique({
-      where: { id: resolvedUserId },
-      select: { roles: { select: { id: true } } },
+    const scope = restrictedApiKeyScopeFor(resolvedUserId);
+    const roles = await prisma.role.findMany({
+      where: {
+        users: { some: { id: resolvedUserId } },
+        ...(scope ? { api_keys: { some: { id: scope.apiKeyId } } } : {}),
+      },
+      select: { id: true },
     });
-    return user?.roles.map(r => r.id) ?? [];
+    return roles.map((r) => r.id);
   });
 });
+
+/**
+ * Whether `userId` acts as a member of the role named `roleName` in this
+ * request: they belong to it and, for a request authenticated by a restricted
+ * API key of theirs (Issue #1124), the key is associated with it. Use this --
+ * never a direct `role.count({ where: { users: { some: … } } })` -- for a check
+ * on role membership that no permission row expresses (the Administrator
+ * bypass of x-self-only entities, the ScheduledTaskRunner role), so an API key
+ * limited to other roles cannot pass it.
+ */
+export async function actorHoldsRole(userId: string, roleName: string): Promise<boolean> {
+  return memoizeInRequestScope(`holdsRole|${userId}|${roleName}`, async () => {
+    const scope = restrictedApiKeyScopeFor(userId);
+    const count = await prisma.role.count({
+      where: {
+        name: roleName,
+        users: { some: { id: userId } },
+        ...(scope ? { api_keys: { some: { id: scope.apiKeyId } } } : {}),
+      },
+    });
+    return count > 0;
+  });
+}

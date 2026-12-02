@@ -1,6 +1,9 @@
 // AUTO-GENERATED - DO NOT EDIT
 // Catalog of dashboardable entities and their groupable fields.
 // Source: x-display.dashboard flag in code_generator/json_schema.yaml.
+// `filter` is what a widget may filter the entity by: the entity list's own buildFilter inputs
+// (lib/dashboard/filter-conditions.ts, Issue #907).
+import type { DashboardFilterSpec } from './filter-conditions';
 
 export type DashboardField =
   | { name: string; label: string; kind: 'boolean' }
@@ -13,6 +16,7 @@ export type DashboardEntity = {
   name: string;
   label: string;
   groupable_fields: DashboardField[];
+  filter: DashboardFilterSpec;
 };
 
 export const DASHBOARDABLE_ENTITIES: DashboardEntity[] = [
@@ -35,6 +39,7 @@ export const DASHBOARDABLE_ENTITIES: DashboardEntity[] = [
 {% endif %}
 {% endfor %}
     ],
+    filter: {{ e.filter | tojson }},
   },
 {% endfor %}
 ];

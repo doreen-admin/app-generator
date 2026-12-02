@@ -10,17 +10,17 @@
 //
 // Hand-authored (schema-independent), like system-actor.ts.
 import type { NextRequest } from 'next/server';
-import prisma from '@/lib/prisma';
-import { getSessionUserId } from '@/lib/authz';
+import { actorHoldsRole, getSessionUserId } from '@/lib/authz';
 import { ApiError, authenticate } from '@/lib/api-auth';
 import { SCHEDULED_TASK_ROLE_NAME } from './system-actor';
 
-/** Whether `userId` holds the ScheduledTaskRunner role. */
+/**
+ * Whether `userId` holds the ScheduledTaskRunner role. For a request
+ * authenticated by a restricted API key, the key must be associated with the
+ * role too (Issue #1124, see `actorHoldsRole`).
+ */
 export async function holdsScheduledTaskRole(userId: string): Promise<boolean> {
-  const roleCount = await prisma.role.count({
-    where: { name: SCHEDULED_TASK_ROLE_NAME, users: { some: { id: userId } } },
-  });
-  return roleCount > 0;
+  return actorHoldsRole(userId, SCHEDULED_TASK_ROLE_NAME);
 }
 
 /** The signed-in user's id when they hold the ScheduledTaskRunner role, else null. */

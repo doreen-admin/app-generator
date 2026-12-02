@@ -23,7 +23,24 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  * makes a single Map safe to share across an entire request without
  * leaking into any other request.
  */
-const requestScopeStorage = new AsyncLocalStorage<Map<string, Promise<unknown>>>();
+/**
+ * The API key a request authenticated with (Issue #1124), set once by
+ * `authenticateApiKey()` (lib/api-auth.ts). `restricted: false` is a key that
+ * acts with every permission its user has; `restricted: true` acts only with
+ * the roles associated with the key that the user still holds, and with none
+ * when there is no such role (lib/authz.ts). Absent for a session cookie, a
+ * mobile access token and code outside a request: those act with every
+ * permission of their user.
+ */
+export type ApiKeyScope = {
+  userId: string;
+  apiKeyId: string;
+  restricted: boolean;
+};
+
+type RequestScopeStore = { memo: Map<string, Promise<unknown>>; apiKeyScope: ApiKeyScope | null };
+
+const requestScopeStorage = new AsyncLocalStorage<RequestScopeStore>();
 
 /** Idempotent: a second call within the same causal chain is a no-op, so
  * calling this from more than one entry point (e.g. a Route Handler that
@@ -31,8 +48,17 @@ const requestScopeStorage = new AsyncLocalStorage<Map<string, Promise<unknown>>>
  * resets an already-active store mid-request. */
 export function enterRequestScope(): void {
   if (!requestScopeStorage.getStore()) {
-    requestScopeStorage.enterWith(new Map());
+    requestScopeStorage.enterWith({ memo: new Map(), apiKeyScope: null });
   }
+}
+
+/**
+ * Runs `fn` in a request scope of its own, isolated from any scope the caller
+ * is in. For tests and for code that handles one unit of work outside a
+ * Next.js request; a request handler calls `enterRequestScope()` instead.
+ */
+export function runInRequestScope<T>(fn: () => T): T {
+  return requestScopeStorage.run({ memo: new Map(), apiKeyScope: null }, fn);
 }
 
 /**
@@ -53,11 +79,28 @@ export function enterRequestScope(): void {
 export function memoizeInRequestScope<T>(key: string, compute: () => Promise<T>): Promise<T> {
   const store = requestScopeStorage.getStore();
   if (!store) return compute();
-  const existing = store.get(key);
+  const existing = store.memo.get(key);
   if (existing) return existing as Promise<T>;
   const promise = compute();
-  store.set(key, promise);
+  store.memo.set(key, promise);
   return promise;
+}
+
+/**
+ * Records the API key scope of the current request. Called by
+ * `authenticateApiKey()` right after `enterRequestScope()`, so the store exists.
+ * Throws when there is none: a scope that could not be stored would leave the
+ * request acting with every permission of the key's user.
+ */
+export function setApiKeyScope(scope: ApiKeyScope): void {
+  const store = requestScopeStorage.getStore();
+  if (!store) throw new Error('setApiKeyScope() called outside a request scope.');
+  store.apiKeyScope = scope;
+}
+
+/** The API key scope of the current request, or null when it was not authenticated by an API key. */
+export function getApiKeyScope(): ApiKeyScope | null {
+  return requestScopeStorage.getStore()?.apiKeyScope ?? null;
 }
 
 /**

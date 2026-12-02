@@ -6,7 +6,7 @@ import { PrismaClient } from '@/app/generated/prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg'
 import { hashPassword } from '../lib/auth/bcrypt-cost';
 import { createId } from "@paralleldrive/cuid2";
-import { hashApiKey } from '../lib/api-key';
+import { apiKeyHint, hashApiKey } from '../lib/api-key';
 import { secretsEqual } from '../lib/_secret_compare';
 import { resolveAdminCredentials, requiresExplicitCredentials } from './seed-baseline-credentials';
 import { pinSslModeVerifyFull } from '../lib/db-url';
@@ -76,21 +76,25 @@ async function main() {
       id: adminId,
       creator_id: adminId,
       updater_id: adminId,
-      api_key_hash: hashApiKey(credentials.apiKey),
-      api_key_issued_at: new Date(),
+      // A key with every permission of the admin (Issue #1124: api_key rows).
+      api_keys: {
+        create: { name: 'Admin', key_hash: hashApiKey(credentials.apiKey), key_hint: apiKeyHint(credentials.apiKey) },
+      },
       email: credentials.email,
       name: 'Test Admin',
       password: hashedPassword,
     },
+    select: { id: true, api_keys: { select: { key_hash: true } } },
   });
 
   // The upsert's `update: {}` means an existing admin row is never touched —
   // on a second run the freshly-generated api_key above was never written.
   // The database holds only the key's hash, so the key is printed only when
-  // the post-upsert row carries the hash of the key generated in this run.
+  // the post-upsert account holds a key with the hash of the key generated in this run.
   // Stdout only, once, never written to a log file/collector — see requirement 1.
   if (requiresExplicitCredentials(process.env.NODE_ENV)) {
-    if (secretsEqual(admin.api_key_hash, hashApiKey(credentials.apiKey))) {
+    const newHash = hashApiKey(credentials.apiKey);
+    if (admin.api_keys.some((k) => secretsEqual(k.key_hash, newHash))) {
       console.log(`Admin api_key (store this now — it is not shown again): ${credentials.apiKey}`);
     } else {
       console.log('Admin account already exists; its api_key is unchanged and cannot be shown again.');

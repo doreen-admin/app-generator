@@ -35,7 +35,7 @@ change when a cell of the matrix has neither a test nor a reasoned allowlist ent
 
 ## Completion gate
 
-Run in this order:
+Steps (run them in the **Run order** below):
 
 1. `npm run lint`             — **must run before any of the generate-code steps below** (see note)
 2. `npm run test:pytest`       — Python unit tests for code generator; includes `check:tracked-generated-imports` (no tracked source imports a git-ignored generated file) and the e2e gate scripts' single-run lock (`docs/knowledge/gate-tooling-guards.md`)
@@ -60,6 +60,7 @@ Run in this order:
 14e. `npm run test:version-of-e2e-gate` — builds and RUNS a fixture app (default schema + an `x-version-of` identity and version entity) and runs its Cypress API specs: version number at approval, one open draft per identity, `current_version_id`, deletion of settled non-approved drafts, the new version screen, the identity tombstone (see below)
 14f. `npm run test:security-matrix-e2e-gate` — builds and RUNS a fixture app (default schema + organization-scoped entities that refer to each other by foreign key, with an assignee, invalidation, approval, attachments, comments, splitting and an `x-filter-values` view), runs `check:security-matrix` on the merged schema, then the generated API specs of those entities (see below)
 14g. `npm run test:leak-canary-gate` — builds and RUNS a fixture app (default schema + a fixture entity with a write-only field), seeds a unique marker into every secret field and secret environment variable (`code_generator/leak_canary.yaml`), crawls every GET route behind a recording proxy and fails when a marker appears in a response, export, header, download name, redirect, the server output, the client bundle or a source map (see `docs/knowledge/leak-canary-test.md`)
+14h. `npm run test:dashboard-e2e-gate` — builds and RUNS a fixture app (default schema + a dashboard data source with a column of every filter kind and a foreign key labelled through a relation) and runs its Cypress specs: widget filter conditions through the aggregate route, the dashboard save routes and the widget editor's filter panel, and dotted-labelField foreign-key labels (see below)
 15. `npm run test:e2e:build`   — docker:up:test + generate-code + db:push + db:generate + db:seed-tenant + build
 16. `npm run check:generated`  — generated code matches templates/schema
 16a. `npm run check:security-matrix` — every cell of the security matrix (`code_generator/security_matrix.yaml`) has a test marker or an allowlist entry with a reason (see `docs/knowledge/security-test-matrix.md`); runs on the generated tree right after step 16
@@ -72,6 +73,29 @@ Run in this order:
 21. `npm run check:readme-sync` — fails closed if this branch's diff touches
     README.md without also touching README_ja.md (or vice versa)
 22. `npm run test:e2e:mobile:pw` — **path-triggered**: builds and RUNS the Expo web app in three modes (fixture, default, scheduled) and runs its Playwright specs; about 20 minutes (see below)
+
+### Run order
+
+Run the steps in this order, not in the order of their numbers (Issue #1451). Cheap checks come first, so their
+failures show within minutes. `scripts/gate_plan.py` reads the `- Phase` lines; every step above appears in
+exactly one of them.
+
+- Phase 0 (cheap; run every one even after a failure): 1, 16b, 16c, 3, 19, 20, 21, 4, 4a, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
+- Phase 1: 2, 15, 16, 16a
+- Phase 2: 17, 14a, 14b, 14c, 14d, 14e, 14f, 14g, 14h, 18, 22
+
+- **Run every step through the ledger**: `python3 scripts/gate_plan.py run update-generator <step>` runs the step's command
+  and records the work tree it passed on. Before lint it runs `npm run cleanup` when generated output is present.
+  For the named-specs step, pass the specs: `python3 scripts/gate_plan.py run update-generator <step> <spec> ...`.
+- **Re-verification after a fix**: `python3 scripts/gate_plan.py plan update-generator` lists the steps that must run
+  again. A step carries over its earlier pass only when no file it reads changed since that pass. The script
+  decides this from the changed paths, not the agent, and an unknown path makes every step run again. This is
+  the one exemption from the unconditional-step rule below, and it is machine-checked. See
+  `docs/knowledge/gate-reverification.md`.
+- **After a failure**: run every Phase 0 step even if one fails. In a later phase, skip a step whose `needs`
+  failed or was skipped (report it as blocked), and keep running the others. After a failure of a step that
+  the plan marks "stops later phases", run no step of a later phase. Stop at once on an environmental failure.
+  `.claude/agents/gate-runner.md` §4 has the rule.
 
 **Specs named by the task (for example UI specs that failed in CI)**: steps 17 and 18 already run every
 Cypress spec, so they need no gate step of their own here. While fixing, re-run just those specs after
@@ -496,6 +520,24 @@ goes in the fixture's `allowlist.yaml` with a reason, or gets a test. See
 `docs/knowledge/security-test-matrix.md`. CI runs it as
 `security-matrix-e2e-gate-fixture`, skipped for a docs-only diff exactly like
 `e2e-tests`; locally it always runs.
+
+**Step 14h (`test:dashboard-e2e-gate`)**: same machinery as steps 14a-14f.
+`scripts/check_dashboard_e2e_gate_fixture.sh` copies the working tree into a
+disposable `.generated-dashboard-e2e-gate/`, merges
+`code_generator/tests/fixtures/dashboard_e2e_gate/` into the copy, builds it and
+runs that fixture's Cypress specs, with its own docker compose project, ports and
+`AUTH_SECRET`. The default schema opts no entity into the dashboard
+(`x-display.dashboard`), so step 15 never generates `app/api/dashboard/aggregate`
+or a catalog entry to filter. The fixture's `dg_ticket` has one column of every kind
+a widget filter handles and a foreign key whose `labelField` runs through a relation
+(`milestone_id` -> `project.name`). The specs cover the stored filter conditions
+(Issue #907) through `POST /api/dashboard/aggregate` and the dashboard save routes
+(each kind, several conditions, the refusal of a value, operator, field or shape that
+does not fit, the read permission and organization scope a filter never reaches past),
+the widget editor's filter panel in the browser, and the labels of that foreign key as
+group-by and series (Issue #1450). See `docs/knowledge/dashboard-guide.md`. CI runs it
+as `dashboard-e2e-gate-fixture`, skipped for a docs-only diff exactly like `e2e-tests`;
+locally it always runs.
 
 Step 21 only proves both README files were touched, not that their content
 actually agrees — if this task's diff includes a README.md change, bring

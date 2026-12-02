@@ -552,6 +552,7 @@ supplies everything Prisma can't express.
 | `Decimal` (+ `@db.Decimal(p, s)`) | `string` | `string` | **Not** `number` — a deliberate product decision: a JS-float mapping risks silent rounding error (`0.1 + 0.2` style) on every read/write/CSV round-trip. Rendered as a numeric-styled text input (`inputMode="decimal"`), never the `number`-typed `NumberField`. `s` (scale) is auto-reflected as `x-decimal-scale`, bounding the input format check's max decimal places. |
 | `Boolean` | `boolean` | `boolean` | |
 | Prisma `enum` type | `string` | Literal-union string type | nativeEnum — see §4.3 |
+| `Json` (+ `@default("...")`) | `object` (nominal) | `any` | Any JSON value, passed through untouched (internal marker `_prisma_json_type`). The `@default` text is parsed (`@default("[]")` → `[]`) and seeds a new child row. No input is generated: an embedded grid shows it as read-only JSON text, and OpenAPI describes it without `type`. A field users edit needs an `x-custom-component` (e.g. `dashboard_widget.filter_conditions`, edited by `components/dashboard/widgets.tsx`). Prisma refuses a plain `null` on a non-null Json column, so give it a default. |
 
 `format` is always a Category C override you write; only the base `type` and nullability come
 from Prisma automatically. A nullable Prisma column (`String?`) produces `type: [string, "null"]`
@@ -2208,12 +2209,14 @@ everywhere. Each case has its own message:
 | `noDataSources`: no entity opts in | none | set `x-display.dashboard: true` on an entity |
 | `dataSourceUnavailable`: the entity is not (or no longer) in the catalog | Data source | choose another |
 | `noPermission`: the viewer may not read the entity | Data source | ask for read access or choose another |
-| `unknownField`: a group-by, series or filter field the data source does not offer | that field | choose another |
+| `unknownField`: a group-by, series or filter field the data source does not offer | that field (Filter for a condition) | choose another |
 | `bucketNeedsDatetime`: a time bucket on a field that is not a date or time | Time bucket | choose a date/time field or clear it |
 | `lineNeedsBucket`: a line chart without a time bucket | Time bucket | choose one |
 | `stackNeedsSeries`: a stack mode without a series | Stack mode | choose a series or clear it |
 | `timezoneNeedsDatetime`: a time zone on a field that is not a date-time | Time zone | use UTC or a date-time field |
-| `invalidFilterValue`: a filter value that does not fit the filtered field | Filter value | enter a matching value or clear it |
+| `invalidFilterValue`: a filter condition's value that does not fit its field | Filter | enter a matching value or remove the condition |
+| `invalidFilterOperator`: a filter condition's operator that does not apply to its field | Filter | remove the condition and set it again |
+| `malformedFilter`: `filter_conditions` is not a list of conditions | Filter | clear it and set it again |
 | `seriesSameAsGroup`: the series is the group-by field | Series field | choose another |
 
 A filter that matches no rows is not a problem: the widget says "No data matches this chart."
@@ -2244,7 +2247,10 @@ when it is one of:
 Every dashboardable entity also gets `creator_id` and `updater_id` (FKs to `user`) and
 `created_at` / `updated_at` (date-time) appended, so the catalog is never empty for an
 opted-in entity and no entity is dropped for lack of a groupable field. `id` is not offered.
-The same list serves Group by, Series and Filter field.
+The same list serves Group by and Series. What a widget may **filter** by is a separate, wider list: the entity
+list's own filter allow-list (`dashboard_filter_spec` in `generators.py`, the catalog entry's `filter`), so any column
+the list filters (free text included) can be filtered, and a reference by its label. See
+[dashboard-guide.md](dashboard-guide.md) "Filters".
 
 For how users build widgets and the endpoint contract, see [dashboard-guide.md](dashboard-guide.md).
 
@@ -3009,6 +3015,7 @@ For detailed subsystem documentation, see:
 | `String?` | `[string, "null"]` |
 | `Int` | `integer` |
 | `Decimal` (+ `@db.Decimal(p, s)`) | `string` (never `number` — precision-preserving) |
+| `Json` | `object` (nominal; any JSON value, see §4.1) |
 | `Boolean` | `boolean` |
 | `DateTime` + `format: date-time` override | `string` |
 | `DateTime` + `format: date` override | `string` |

@@ -53,20 +53,6 @@ model user {
   name                      String
   email                     String              @unique
   password                  String?
-  // SHA-256 (lowercase hex) of the account's API key. The key itself is never
-  // stored: it is shown once when issued (lib/setting/api-key-actions.ts) and
-  // authenticateApiKey() looks the row up by the hash of the presented key.
-  api_key_hash              String?
-  // When the current key was issued; null while no key is set.
-  api_key_issued_at         DateTime?
-  // Stage 2 of the AI-agent-integration design (app-generator-project-docs
-  // planning/ai-agent-integration-design.md): optional expiry for any
-  // account's API key, human or agent -- no separate agent principal type.
-  // null preserves today's never-expires behavior for every existing key.
-  // Checked in lib/api-auth.ts's authenticateApiKey(); not yet exposed via
-  // any UI/API setter (out of this stage's scope -- see that design doc's
-  // Stage 2 section).
-  api_key_expires_at        DateTime?
   // Opt-in master switch for email notifications -- container only for
   // now, no sending mechanism exists yet. Defaults to false: an unrelated
   // user must actively opt in, never be opted in by default. A future
@@ -101,6 +87,8 @@ model user {
   mfa_enabled               Boolean             @default(false)
   mfa_recovery_codes        mfa_recovery_code[]
   mobile_sessions           mobile_session[]    @relation("UserMobileSessions")
+  // The user's API keys (Issue #1124); see model api_key.
+  api_keys                  api_key[]           @relation("UserApiKeys")
   web_sessions              web_session[]       @relation("UserWebSessions")
   // Bumped whenever MFA is enabled (lib/mfa/enrollment.ts completeEnrollment).
   // auth.ts's jwt() callback snapshots this into the JWT at sign-in and
@@ -145,7 +133,6 @@ model user {
   anonymized_at             DateTime?            // Timestamp when PII was scrubbed (GDPR anonymization)
   invalidated_at            DateTime?            // Generic invalidate mechanism (cmd_564); set alongside anonymized_at by anonymizeUser()
 
-  @@index([api_key_hash])
   @@index([creator_id])
   @@index([tenant_id])
   @@index([updater_id])
@@ -165,6 +152,9 @@ model role {
 
   users user[] @relation("UserRoles")
   permissions   permission[]
+  // API keys limited to this role (Issue #1124). Deleting the role removes
+  // the association rows with it (implicit many-to-many).
+  api_keys      api_key[]    @relation("ApiKeyRoles")
   requestor_approval_flows approval_flow[] @relation("ApprovalFlowRequestorRole")
   approver_approval_flows  approval_flow[] @relation("ApprovalFlowApproverRole")
   @@index([name])
@@ -595,8 +585,10 @@ model dashboard_widget {
   series_field    String?
   group_by_bucket DashboardWidgetGroupByBucket?
   timezone        Timezone  @default(utc)
-  filter_field    String?
-  filter_value    String?
+  // The widget's filter: a list of { field, operator?, value } conditions, ANDed, checked and applied by
+  // the entity list's buildFilter (lib/dashboard/filter-conditions.ts, Issue #907). Replaced filter_field /
+  // filter_value; prisma/sql/dashboard_widget_filter_conditions_migration.sql moves existing rows.
+  filter_conditions Json @default("[]")
   order          Int       @default(0)
   created_at     DateTime  @default(now()) @db.Timestamptz(0)
   updated_at     DateTime  @updatedAt @db.Timestamptz(0)
@@ -651,6 +643,10 @@ model audit_log {
   // (lib/request-id.ts); null for rows written outside a request. No source
   // address is stored: the table is append-only, so it could never be redacted.
   request_id    String?
+  // Issue #1124: the API key the request authenticated with, null for a
+  // session, a mobile token or no request. A plain id without a foreign key,
+  // so the row keeps it after the key is revoked.
+  api_key_id    String?
   created_at    DateTime @default(now()) @db.Timestamptz(0)
 
   @@id([id, created_at])
@@ -742,6 +738,39 @@ model mobile_session {
   expires_at         DateTime  @db.Timestamptz(0)
   revoked_at         DateTime? @db.Timestamptz(0)
   created_at         DateTime  @default(now()) @db.Timestamptz(0)
+
+  @@index([user_id])
+}
+
+// An API key of a user (Issue #1124). Only the SHA-256 of the key is stored
+// (lib/api-key.ts hashApiKey()); the key is shown once when issued
+// (lib/setting/api-key-actions.ts) and authenticateApiKey() (lib/api-auth.ts)
+// finds the row by the hash of the presented key.
+//
+// restricted = false: the key acts with every permission its user has, and
+//   follows the user's later role changes.
+// restricted = true: the key acts only with the roles in `roles` that the user
+//   still holds (Creator / Assignee count as held). No such role means no
+//   permission at all -- never "every permission" (docs/knowledge/api-key-scope.md).
+//
+// Not part of code_generator/json_schema.yaml: no generated form, REST route,
+// import, export, search or OpenAPI schema can read or write it.
+model api_key {
+  id         String    @id @default(cuid())
+  user_id    String
+  user       user      @relation("UserApiKeys", fields: [user_id], references: [id], onDelete: Cascade)
+  // Label chosen by the owner, e.g. "CI deploy".
+  name       String
+  // Lowercase-hex SHA-256 of the key.
+  key_hash   String    @unique
+  // "mk_" and the first 6 hex characters of the key, to tell keys apart on
+  // the settings page; "(migrated)" for a key moved from user.api_key_hash.
+  key_hint   String
+  restricted Boolean   @default(false)
+  roles      role[]    @relation("ApiKeyRoles")
+  issued_at  DateTime  @default(now()) @db.Timestamptz(0)
+  // null = never expires.
+  expires_at DateTime? @db.Timestamptz(0)
 
   @@index([user_id])
 }

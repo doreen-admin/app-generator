@@ -30,6 +30,7 @@ mechanically derivable for each already-chosen field.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field as _dc_field
 from pathlib import Path
@@ -47,6 +48,11 @@ _SCALAR_JSON_TYPE = {
     "Int": "integer",
     "DateTime": "string",
     "Decimal": "string",
+    # `Json`: any JSON value. Mapped to "object" with the `_prisma_json_type`
+    # marker (below); the generator passes the value through untouched and
+    # renders no input for it (an editable Json field needs an
+    # x-custom-component, e.g. dashboard_widget.filter_conditions, Issue #907).
+    "Json": "object",
 }
 
 _CUID_PATTERN = "^c[a-z0-9]{24,}$"
@@ -354,6 +360,15 @@ def derive_property(
         # `type` stays "string" above (Class B: API/JSON shape unchanged).
         prop["_prisma_native_enum_type"] = pf.prisma_type
 
+    if pf.prisma_type == "Json":
+        # Internal marker (not a real JSON schema keyword, stripped before any
+        # client-facing output): a Prisma `Json` column. The value may be any
+        # JSON (an array, for dashboard_widget.filter_conditions), so the
+        # exposed `type: object` is only nominal; downstream codegen reads this
+        # marker instead (TS type `any`, child-row default literal, read-only
+        # grid column, OpenAPI schema without `type`).
+        prop["_prisma_json_type"] = True
+
     if pf.prisma_type == "Decimal":
         # Internal marker (not a real JSON schema keyword, stripped before any
         # client-facing output): the exposed `type` is "string" above (a
@@ -395,6 +410,16 @@ def derive_property(
         prop["default"] = user_field_overrides["default"]
     elif pf.has_default and not pf.default_is_dynamic:
         prop["default"] = pf.default_value
+        if pf.prisma_type == "Json" and isinstance(pf.default_value, str):
+            # `@default("[]")`: Prisma writes a Json default as a string literal
+            # holding JSON text (quotes inside escaped: `"{\"a\": 1}"`); the
+            # property's default is the parsed value.
+            try:
+                prop["default"] = json.loads(json.loads(f'"{pf.default_value}"'))
+            except ValueError as exc:
+                raise SchemaDivergenceError(
+                    f"field '{field_name}': Json @default is not valid JSON: {pf.default_value!r}"
+                ) from exc
 
     # Layer Category C overrides (everything the user schema specified for
     # this field) on top -- these are never derivable from Prisma, so a

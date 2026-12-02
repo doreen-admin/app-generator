@@ -35,7 +35,7 @@ or switch this task to that type and announce it (its gate replaces this one).
 
 ## Completion gate
 
-Run in this order:
+Steps (run them in the **Run order** below):
 
 1. `npm run check:docs-only` — every change on this branch (committed, uncommitted and untracked,
    against `origin/develop`; pass another base as `npm run check:docs-only -- <ref>`) is on CI's
@@ -51,6 +51,28 @@ Run in this order:
 3. `npm run check:readme-sync` — fails closed if this branch's diff touches README.md without also
    touching README_ja.md (or vice versa). It only proves both were touched; bring the content in line
    before this step.
+
+### Run order
+
+Run the steps in this order, not in the order of their numbers (Issue #1451). Cheap checks come first, so their
+failures show within minutes. `scripts/gate_plan.py` reads the `- Phase` lines; every step above appears in
+exactly one of them.
+
+- Phase 0 (cheap; run every one even after a failure): 1, 3
+- Phase 1: 2
+
+- **Run every step through the ledger**: `python3 scripts/gate_plan.py run update-docs <step>` runs the step's command
+  and records the work tree it passed on. Before lint it runs `npm run cleanup` when generated output is present.
+  For the named-specs step, pass the specs: `python3 scripts/gate_plan.py run update-docs <step> <spec> ...`.
+- **Re-verification after a fix**: `python3 scripts/gate_plan.py plan update-docs` lists the steps that must run
+  again. A step carries over its earlier pass only when no file it reads changed since that pass. The script
+  decides this from the changed paths, not the agent, and an unknown path makes every step run again. This is
+  the one exemption from the unconditional-step rule below, and it is machine-checked. See
+  `docs/knowledge/gate-reverification.md`.
+- **After a failure**: run every Phase 0 step even if one fails. In a later phase, skip a step whose `needs`
+  failed or was skipped (report it as blocked), and keep running the others. After a failure of a step that
+  the plan marks "stops later phases", run no step of a later phase. Stop at once on an environmental failure.
+  `.claude/agents/gate-runner.md` §4 has the rule.
 
 Not run, and why (see `docs/knowledge/update-docs-gate.md`): lint (ESLint does not lint `.md`), vitest
 and Cypress (no spec reads `docs/knowledge`, README, CHANGELOG or CLAUDE.md), build, `check:generated`,

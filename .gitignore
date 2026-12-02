@@ -184,6 +184,10 @@ code_generator/.generated/
 # scripts/check_list_child_e2e_gate_fixture.sh (never committed).
 .generated-list-child-e2e-gate/
 
+# dashboard-e2e-gate: disposable app copy built and run by
+# scripts/check_dashboard_e2e_gate_fixture.sh (never committed).
+.generated-dashboard-e2e-gate/
+
 # comment-rest-e2e-gate: disposable app copy built and run by
 # scripts/check_comment_rest_e2e_gate_fixture.sh (never committed).
 .generated-comment-rest-e2e-gate/
@@ -347,6 +351,8 @@ components/*/*
 !components/dashboard/widget-rules.ts
 !components/dashboard/widget-rules.test.ts
 !components/dashboard/widget-problem-message.ts
+!components/dashboard/filter-panel.ts
+!components/dashboard/filter-panel.test.ts
 components/setting/FormUpsert.tsx
 components/setting/FormView.tsx
 components/setting/column_def.tsx
@@ -384,6 +390,7 @@ cypress/e2e/api/*.cy.ts
 !cypress/e2e/api/user_invalidate.cy.ts
 !cypress/e2e/api/user_invalidate_dp6.cy.ts
 !cypress/e2e/api/audit_log.cy.ts
+!cypress/e2e/api/dashboard_widget_filter_migration.cy.ts
 !cypress/e2e/api/user_import.cy.ts
 !cypress/e2e/api/import_batch2.cy.ts
 !cypress/e2e/api/round_trip.cy.ts
@@ -412,6 +419,7 @@ cypress/e2e/api/*.cy.ts
 !cypress/e2e/api/setting_write_only_omitted.cy.ts
 !cypress/e2e/api/setting_credential_confirmation.cy.ts
 !cypress/e2e/api/api_key_storage.cy.ts
+!cypress/e2e/api/api_key_scope.cy.ts
 !cypress/e2e/api/permission_cache_invalidation.cy.ts
 !cypress/e2e/api/sql_parameter_binding.cy.ts
 !cypress/e2e/api/runtime_field_rules.cy.ts

@@ -752,14 +752,10 @@ definitions:
           - year
       group_by_field:
         type: string
-      filter_field:
-        type:
-          - string
-          - "null"
-      filter_value:
-        type:
-          - string
-          - "null"
+      filter_conditions:
+        type: object
+        _prisma_json_type: true
+        default: []
       order:
         type: integer
         default: 0

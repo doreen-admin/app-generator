@@ -63,6 +63,7 @@
     "test:filter-sort-gate": "bash scripts/check_filter_sort_gate_fixture.sh",
     "test:child-datagrid-e2e-gate": "bash scripts/check_child_datagrid_e2e_gate_fixture.sh",
     "test:list-child-e2e-gate": "bash scripts/check_list_child_e2e_gate_fixture.sh",
+    "test:dashboard-e2e-gate": "bash scripts/check_dashboard_e2e_gate_fixture.sh",
     "test:comment-rest-e2e-gate": "bash scripts/check_comment_rest_e2e_gate_fixture.sh",
     "test:version-of-e2e-gate": "bash scripts/check_version_of_e2e_gate_fixture.sh",
     "test:leak-canary-gate": "bash scripts/check_leak_canary_gate_fixture.sh",

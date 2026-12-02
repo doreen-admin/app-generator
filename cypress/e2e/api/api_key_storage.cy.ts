@@ -1,10 +1,16 @@
 // Hand-written -- not part of the generated entity test set.
-// An API key is stored only as its SHA-256 hash (user.api_key_hash). The key authenticates, the stored hash
+// An API key is stored only as its SHA-256 hash (api_key.key_hash, Issue #1124). The key authenticates, the stored hash
 // does not, and neither the key nor the hash appears in any REST response, export, import or audit row; a
 // request cannot set either one. Verified by: api_key_storage.cy.ts.
 import { TEST_API_KEY } from '../../support/test-credentials';
 
-type ApiKeyStorage = { hash: string | null; issuedAt: string | null; hasPlaintextColumn: boolean };
+type ApiKeyStorage = {
+  hash: string | null;
+  issuedAt: string | null;
+  hasPlaintextColumn: boolean;
+  hasUserHashColumn: boolean;
+  keys: { hash: string; hint: string }[];
+};
 
 const EMAIL = 'api_keystore_setting@example.com'; // what db:createApiUserWithPermission derives from label/entity
 
@@ -45,6 +51,10 @@ describe('API: API key storage', () => {
       expect(storage.hash).to.eq(hash);
       expect(storage.hash).to.match(/^[0-9a-f]{64}$/);
       expect(storage.hasPlaintextColumn, 'user.api_key no longer exists').to.eq(false);
+      expect(storage.hasUserHashColumn, 'user.api_key_hash no longer exists').to.eq(false);
+      expect(storage.keys).to.have.length(1);
+      expect(apiKey.startsWith(storage.keys[0].hint), 'the hint is the start of the key').to.eq(true);
+      expect(storage.keys[0].hint.length, 'the hint holds only a few characters').to.be.at.most(9);
     });
     cy.task<string>('db:sqlSha256', apiKey).then((sqlHash) => expect(sqlHash).to.eq(hash));
     // Non-ASCII input: the hash is taken over the UTF-8 bytes on both sides.
@@ -105,11 +115,13 @@ describe('API: API key storage', () => {
           api_key: attackerKey,
           api_key_hash: attackerHash,
           api_key_issued_at: '2000-01-01T00:00:00.000Z',
+          api_keys: [{ key_hash: attackerHash, name: 'attacker' }],
         },
         failOnStatusCode: false,
       });
       cy.task<ApiKeyStorage>('db:getApiKeyStorage', EMAIL).then((storage) => {
         expect(storage.hash, 'stored hash is unchanged').to.eq(hash);
+        expect(storage.keys, 'no key was added').to.have.length(1);
       });
       cy.request({ url: `/api/setting/${id}`, headers: { 'X-API-Key': attackerKey }, failOnStatusCode: false })
         .its('status').should('eq', 401);

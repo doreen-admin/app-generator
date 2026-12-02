@@ -1,6 +1,6 @@
 // AUTO-GENERATED - DO NOT EDIT (hand-edited sections: grantAllEntityPermissions, createLimitedApiUser, createSessionUserWithPermission, createApiUserWithPermission, createCrossOrgScenario)
 import 'dotenv/config'
-import { hashApiKey } from '@/lib/api-key';
+import { apiKeyHint, hashApiKey } from '@/lib/api-key';
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '@/app/generated/prisma/client';
 import { TEST_CREDENTIALS, TEST_API_KEY, getTestPasswordHash } from './test-credentials';
@@ -30,9 +30,10 @@ export async function resetTestDatabase() {
   // no TRUNCATE privilege. See docs/knowledge/audit-log-append-only.md.
   await prisma.$executeRaw`TRUNCATE TABLE audit_log, audit_log_digest`;
 
-  // Level 1: account, session, approval_history, audit_log, idempotency_key, mfa_recovery_code, mobile_session, web_session
+  // Level 1: account, session, api_key, approval_history, audit_log, idempotency_key, mfa_recovery_code, mobile_session, web_session
   await prisma.account.deleteMany();
   await prisma.session.deleteMany();
+  await prisma.api_key.deleteMany();
   await prisma.approval_history.deleteMany();
   await prisma.idempotency_key.deleteMany();
   await prisma.mfa_recovery_code.deleteMany();
@@ -110,7 +111,7 @@ export async function seedTestDatabase() {
       email: TEST_CREDENTIALS.email,
       name: TEST_CREDENTIALS.name,
       password: hashedPassword,
-      api_key_hash: hashApiKey(TEST_API_KEY),
+      api_keys: apiKeyCreate(TEST_API_KEY),
     },
   });
 
@@ -119,11 +120,32 @@ export async function seedTestDatabase() {
 
 type _UserCreateData = Parameters<typeof prisma.user.create>[0]['data'];
 
+/**
+ * Nested-create value of `user.api_keys` for one key (Issue #1124): the database
+ * stores only the key's hash and hint. `restricted` / `roleIds` limit the key
+ * to roles; the default is a key with every permission of its user.
+ */
+export function apiKeyCreate(apiKey: string, scope: { restricted?: boolean; roleIds?: string[]; name?: string } = {}) {
+  return {
+    create: {
+      name: scope.name ?? 'test',
+      key_hash: hashApiKey(apiKey),
+      key_hint: apiKeyHint(apiKey),
+      restricted: scope.restricted ?? false,
+      ...(scope.roleIds?.length ? { roles: { connect: scope.roleIds.map((id) => ({ id })) } } : {}),
+    },
+  };
+}
+
 // Creates a user whose API key is `apiKey`. The database stores only the key's hash;
 // the returned user carries the plain key as `api_key` (test-only) for request headers.
-export async function createKeyedUser(apiKey: string, args: { data: _UserCreateData }) {
+export async function createKeyedUser(
+  apiKey: string,
+  args: { data: _UserCreateData },
+  scope: { restricted?: boolean; roleIds?: string[] } = {},
+) {
   const user = await prisma.user.create({
-    data: { ...args.data, api_key_hash: hashApiKey(apiKey), api_key_issued_at: new Date() } as _UserCreateData,
+    data: { ...args.data, api_keys: apiKeyCreate(apiKey, scope) } as _UserCreateData,
   });
   return { ...user, api_key: apiKey };
 }
@@ -180,6 +202,25 @@ export async function grantAllEntityPermissions(): Promise<void> {
     });
   }));
 
+  // Read access to the audit log comes from an ordinary permission row (Issue
+  // #1124), as scripts/seed-baseline.ts grants it to Administrator; any other
+  // flag on it would be dropped (lib/authz.ts).
+  if (!(ALL_ENTITIES as readonly string[]).includes('audit_log')) {
+    await prisma.permission.create({
+      data: {
+        name: 'audit_log',
+        role_id: adminRole.id,
+        create: false,
+        read: true,
+        update: false,
+        delete: false,
+        import: false,
+        creator_id: testUser.id,
+        updater_id: testUser.id,
+      },
+    });
+  }
+
   await prisma.user.update({
     where: { id: testUser.id },
     data: { roles: { connect: [{ id: adminRole.id }] } },
@@ -234,7 +275,7 @@ export async function createLimitedApiUser(entityName: string): Promise<string> 
       email: `limited_${entityName}@example.com`,
       name: `Limited User (${entityName})`,
       password: 'not_needed',
-      api_key_hash: hashApiKey(limitedApiKey),
+      api_keys: apiKeyCreate(limitedApiKey),
       roles: { connect: [{ id: denyRole.id }] },
     },
   });
@@ -303,7 +344,7 @@ export async function createApiUserWithPermission(
       email: `api_${label}_${entityName}@example.com`,
       name: `API User (${label}/${entityName})`,
       password: 'not_needed',
-      api_key_hash: hashApiKey(apiKey),
+      api_keys: apiKeyCreate(apiKey),
       roles: { connect: [{ id: customRole.id }] },
       ...(organizationId ? { organizations: { connect: [{ id: organizationId }] } } : {}),
     },
@@ -434,6 +475,7 @@ export async function createCrossOrgScenario(
 export const ALL_PRISMA_MODELS = [
   'account',
   'session',
+  'api_key',
   'approval_history',
   'audit_log',
   'idempotency_key',

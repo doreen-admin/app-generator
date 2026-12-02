@@ -8,7 +8,7 @@ generated code applies today. It describes what the code does; where a class has
 
 | Class | What it is | Where it lives |
 |-------|------------|----------------|
-| Secret | Values that grant access: passwords, API keys, MFA secrets and recovery codes, session and refresh tokens, `AUTH_SECRET`, service credentials | `user.password`, `user.api_key_hash`, `user.mfa_secret`, `mfa_recovery_code`, `Session`, `Account`, environment variables |
+| Secret | Values that grant access: passwords, API keys, MFA secrets and recovery codes, session and refresh tokens, `AUTH_SECRET`, service credentials | `user.password`, `api_key.key_hash`, `user.mfa_secret`, `mfa_recovery_code`, `Session`, `Account`, environment variables |
 | Personal data | Data about an identifiable person: the `user` columns marked `x-pii` (`direct`, `indirect`, `sensitive`), attachment file names, mobile device names | `user`, `attachment`, `mobile_session` |
 | Business data | Records of the entities in the schema | the entity tables |
 | Operational record | Audit trail and technical logs | `audit_log`, application log output |

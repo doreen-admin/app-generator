@@ -26,11 +26,8 @@ export type WidgetConfig = {
   entity_name: string;
   chart_type: ChartType;
   group_by_field: string;
-  // Legacy single-field filter (back-compat: treated as 'equals' condition).
-  filter_field?: string | null;
-  filter_value?: string | null;
-  // New typed multi-condition filter (takes precedence over filter_field/filter_value).
-  conditions?: FilterCondition[] | null;
+  // The widget's filter: a list of conditions, ANDed (lib/dashboard/filter-conditions.ts).
+  filter_conditions?: FilterCondition[] | null;
   stack_mode?: StackMode | null;
   series_field?: string | null;        // required when stack_mode is set
   group_by_bucket?: BucketGranularity | null;
@@ -119,17 +116,13 @@ export default function DashboardWidget({ widget }: { widget: WidgetConfig }) {
   // Settings that contradict each other are known without asking the server.
   const [configProblem] = findChartProblems(widget);
   const validationError = configProblem ?? null;
-  const activeConditions = widget.conditions && widget.conditions.length > 0 ? widget.conditions : null;
+  const activeConditions = widget.filter_conditions && widget.filter_conditions.length > 0 ? widget.filter_conditions : null;
   const condKey = conditionsKey(activeConditions);
 
   useEffect(() => {
     if (validationError) return;
     let cancelled = false;
     dispatch({ type: 'start' });
-    // conditions[] takes precedence; fall back to legacy filter_field/filter_value.
-    const legacyFilter = !activeConditions && widget.filter_field && widget.filter_value
-      ? { field: widget.filter_field, value: widget.filter_value }
-      : null;
     // series_field applies for stack_mode (bar/column) or group_by_bucket (line)
     const seriesField =
       (widget.group_by_bucket != null || widget.stack_mode != null) && widget.series_field
@@ -139,7 +132,6 @@ export default function DashboardWidget({ widget }: { widget: WidgetConfig }) {
     aggregateForWidget(
       widget.entity_name,
       widget.group_by_field,
-      legacyFilter,
       seriesField,
       activeConditions ?? undefined,
       groupByBucket,
@@ -151,7 +143,7 @@ export default function DashboardWidget({ widget }: { widget: WidgetConfig }) {
       })
       .catch(() => { if (!cancelled) dispatch({ type: 'failed' }); });
     return () => { cancelled = true; };
-  }, [widget.entity_name, widget.group_by_field, widget.filter_field, widget.filter_value, widget.stack_mode, widget.series_field, widget.group_by_bucket, widget.timezone, validationError, condKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [widget.entity_name, widget.group_by_field, widget.stack_mode, widget.series_field, widget.group_by_bucket, widget.timezone, validationError, condKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Category and series labels arrive as fixed tokens / raw values; show them as the lists and forms do.
   const localized = useMemo(() => {

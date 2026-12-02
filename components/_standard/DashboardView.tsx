@@ -15,9 +15,7 @@ type WidgetConfigInput = {
   entity_name: string;
   chart_type: ChartType;
   group_by_field: string;
-  filter_field?: string | null;
-  filter_value?: string | null;
-  conditions?: unknown[] | null;
+  filter_conditions?: unknown[] | null;
   stack_mode?: StackMode | null;
   series_field?: string | null;
   group_by_bucket?: BucketGranularity | null;

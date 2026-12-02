@@ -4,7 +4,66 @@ The format is based on Keep a Changelog (https://keepachangelog.com/),
 and this project adheres to Semantic Versioning (https://semver.org/).
 
 ## [Unreleased]
+### Breaking
+- **Dashboard widgets filter with a list of conditions** (Issue #907). `dashboard_widget.filter_field` and
+  `filter_value` are replaced by `filter_conditions` (`Json @default("[]")`), and `POST /api/dashboard/aggregate` takes
+  `filter_conditions` instead of `filter` and `conditions`, which now return 400. **Action:** write the migration from
+  `prisma/sql/dashboard_widget_filter_conditions_migration.sql` (`prisma migrate dev --create-only`, then replace the
+  body): each widget's former filter becomes one `equals` condition and matches as before. A REST caller sends
+  `filter_conditions: [{ "field", "operator"?, "value" }]`. See `docs/knowledge/dashboard-guide.md` ("Filters",
+  "Upgrading widgets with the former single filter").
+- **API keys move to their own table** (Issue #1124). `user.api_key_hash`, `api_key_issued_at` and
+  `api_key_expires_at` are replaced by `api_key` rows, and `audit_log` gains `api_key_id`. **Action:** write the
+  migration from `prisma/sql/api_key_multi_migration.sql` (`prisma migrate dev --create-only`, then replace the body):
+  each existing key becomes an unrestricted key named `Default` with the same hash and expiry, so every key keeps
+  working with the same permissions. Code of your own that reads the old columns uses `api_key`. See
+  `docs/knowledge/api-key-scope.md` ("Consumer migration").
+- **Reading the audit log needs an `audit_log` permission row** (Issue #1124). Holding the `Administrator` role was
+  enough before. `npm run db:seed-baseline` adds the Administrator's read row when it is missing; a deployment whose
+  administrators use another role grants `audit_log` read to that role on the Permission screen.
+
+### Added
+- **A dashboard widget filters like the entity list** (Issue #907). The widget editor shows the list's own filter panel
+  for the data source: any column the list filters (free text included), a reference by its label, and a From / To day
+  range for a date. Conditions are checked and converted by the list's `buildFilter`, so a value that does not fit is
+  reported (`invalidFilterValue`, `invalidFilterOperator`, `malformedFilter`) instead of failing in the database. The
+  generator writes each data source's filter inputs into `lib/dashboard/catalog.ts` (`dashboard_filter_spec`). A new
+  fixture gate, `npm run test:dashboard-e2e-gate` (update-generator step 14h, CI job `dashboard-e2e-gate-fixture`), runs
+  every condition kind through the aggregate route, the save routes and the editor. Tests:
+  `lib/dashboard/aggregate.test.ts`, `lib/dashboard/widget-problem.test.ts`, `components/dashboard/filter-panel.test.ts`,
+  `code_generator/tests/test_dashboard_catalog.py`, `code_generator/tests/fixtures/dashboard_e2e_gate/`.
+- **Prisma `Json` columns can be declared in `json_schema.yaml`** (Issue #907). The schema deriver maps them to a nominal
+  `type: object` with the parsed `@default`; the generator passes the value through (TS `any`, read-only JSON text in an
+  embedded grid, the default as a new child row's value, no `type` in OpenAPI). Editing one needs an
+  `x-custom-component`. Tests: `code_generator/tests/test_json_column.py`, `code_generator/tests/test_schema_deriver.py`.
+  See `docs/knowledge/schema-yaml-configuration.md` §4.1.
+- **Completion gates run cheap checks first and re-run only what a fix touches** (Issue #1451). Each gate has a
+  `### Run order` (lint, Semgrep, vitest, audits and the tsc fixture gates before pytest, the build and Cypress).
+  Steps run through `python3 scripts/gate_plan.py run`, which records the work tree each passed on; after a fix,
+  `gate_plan.py plan` re-runs only the steps that read a changed file (a fix in hand-written code re-runs the
+  update-code gate and Semgrep), and an unknown path re-runs everything. `gate-runner` keeps going past failures that
+  do not block later steps, and the Stop hook `gate-verify` checks the ledger. See
+  `docs/knowledge/gate-reverification.md`.
+- **Several API keys per user, each limited to roles or not** (Issue #1124). The account settings page lists the
+  user's keys by name and hint and issues, limits, re-dates and revokes them (`siteConfig.auth.apiKeyMaxPerUser`,
+  default 10). A key either uses every permission of its user, following later role changes, or only the roles chosen
+  for it (Creator / Assignee included). Taking a role from the user or deleting the role removes it from the key, and a
+  limited key left with no role is refused every operation rather than falling back to every permission. Role checks
+  outside permission rows (the Administrator bypass of `x-self-only` entities, the `ScheduledTaskRunner` role,
+  approval roles) follow the key through `actorHoldsRole()` / `getUserRoleIds()`; hand-written code that checks or
+  changes role membership uses them and `pruneStaleApiKeyRoles()`. A key of an invalidated or erased user is refused,
+  and erasure deletes every key of the user. Each audit row records the API key the request used (`api_key_id`,
+  included in the digest only when set). Tests: `lib/authz_api_key_scope.test.ts`, `lib/api-key-scope.test.ts`,
+  `lib/setting/api-key-actions.test.ts`, `components/setting/ApiKeyPanel.test.tsx`,
+  `cypress/e2e/api/api_key_scope.cy.ts`, `cypress/e2e/auth/settings_api_key_issue.cy.ts`. See
+  `docs/knowledge/api-key-scope.md`.
+
 ### Fixed
+- **A dashboard reference labelled through a relation can be grouped or split by** (Issue #1450). A foreign key whose
+  `labelField` is dotted (`test_plan.name`) failed with `PrismaClientValidationError: Unknown field 'test_plan.name' for
+  select statement` as Group by or Series. The label is now selected as a nested select and read along the path; a
+  relation on the way that is not set shows `(unnamed)`. As in lists and forms, only the target entity's read permission
+  and scope apply. Tests: `lib/dashboard/aggregate.test.ts`, `code_generator/tests/fixtures/dashboard_e2e_gate/`.
 - **The `audit-mobile` CI job no longer breaks when the schema already enables mobile.** The job switched
   `x-generator.mobile.enabled` on by inserting a second `mobile:` key, so a schema that committed `mobile: enabled: true`
   failed `generate-code` with ruamel's `DuplicateKeyError` before `npm audit` ran. `scripts/enable_mobile_generation.py`

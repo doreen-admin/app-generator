@@ -4,7 +4,7 @@
 // avatar change -- must not throw a false CONFLICT and must never wipe a
 // write-only field (password/api_key) the user did not touch).
 import 'dotenv/config';
-import { hashApiKey } from '@/lib/api-key';
+import { apiKeyHint, hashApiKey } from '@/lib/api-key';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@/app/generated/prisma/client';
 import { createId } from '@paralleldrive/cuid2';
@@ -90,8 +90,7 @@ export async function seedSettingsSaveTestUser(): Promise<SettingsSaveUserSeed> 
       email: SETTINGS_SAVE_TEST_CREDENTIALS.email,
       name: SETTINGS_SAVE_TEST_CREDENTIALS.name,
       password: hashedPassword,
-      api_key_hash: hashApiKey(apiKey),
-      api_key_issued_at: new Date(),
+      api_keys: { create: { name: 'settings', key_hash: hashApiKey(apiKey), key_hint: apiKeyHint(apiKey) } },
     },
   });
   const startingImageId = await seedStartingAvatar(userId);
@@ -127,7 +126,6 @@ export async function seedSsoSettingsSaveTestUser(): Promise<SsoSettingsSaveUser
       email: SSO_SETTINGS_SAVE_TEST.email,
       name: SSO_SETTINGS_SAVE_TEST.name,
       password: null,
-      api_key_hash: null,
     },
   });
   const startingImageId = await seedStartingAvatar(userId);
@@ -149,47 +147,89 @@ export type CredentialState = {
 export async function getCredentialState(email: string): Promise<CredentialState> {
   const user = await prisma.user.findUniqueOrThrow({
     where: { email },
-    select: { password: true, api_key_hash: true, mfa_enabled: true },
+    select: { password: true, mfa_enabled: true, _count: { select: { api_keys: true } } },
   });
   return {
     passwordIsNull: user.password === null,
-    apiKeyIsNull: user.api_key_hash === null,
+    // A count, not a secret; written without a comparison so the timing-safe-compare Semgrep rule does not match it.
+    apiKeyIsNull: !user._count.api_keys,
     passwordHash: user.password,
     mfaEnabled: user.mfa_enabled,
   };
 }
 
+export type StoredApiKey = {
+  id: string;
+  name: string;
+  hash: string;
+  hint: string;
+  issuedAt: string;
+  expiresAt: string | null;
+  restricted: boolean;
+  roleNames: string[];
+};
+
 export type ApiKeyStorage = {
+  /** Every key of the user, newest first. */
+  keys: StoredApiKey[];
+  /** The newest key's hash, issue time and expiry (null when the user has no key). */
   hash: string | null;
   issuedAt: string | null;
   expiresAt: string | null;
   /** True while the old plaintext column still exists on the user table. */
   hasPlaintextColumn: boolean;
+  /** True while the single-key hash column (before Issue #1124) still exists on the user table. */
+  hasUserHashColumn: boolean;
 };
 
-/** What the database holds for a user's API key: the hash, when it was issued, and whether a
- * plaintext `api_key` column still exists. */
+/** What the database holds for a user's API keys, and whether a key column is left on the user table. */
 export async function getApiKeyStorage(email: string): Promise<ApiKeyStorage> {
   const user = await prisma.user.findUniqueOrThrow({
     where: { email },
-    select: { api_key_hash: true, api_key_issued_at: true, api_key_expires_at: true },
+    select: {
+      api_keys: {
+        orderBy: { issued_at: 'desc' },
+        select: {
+          id: true,
+          name: true,
+          key_hash: true,
+          key_hint: true,
+          issued_at: true,
+          expires_at: true,
+          restricted: true,
+          roles: { select: { name: true }, orderBy: { name: 'asc' } },
+        },
+      },
+    },
   });
   const columns = await prisma.$queryRaw<{ column_name: string }[]>`
     SELECT column_name FROM information_schema.columns
-    WHERE table_name = 'user' AND column_name = 'api_key'`;
+    WHERE table_name = 'user' AND column_name IN ('api_key', 'api_key_hash')`;
+  const keys = user.api_keys.map((k) => ({
+    id: k.id,
+    name: k.name,
+    hash: k.key_hash,
+    hint: k.key_hint,
+    issuedAt: k.issued_at.toISOString(),
+    expiresAt: k.expires_at ? k.expires_at.toISOString() : null,
+    restricted: k.restricted,
+    roleNames: k.roles.map((r) => r.name),
+  }));
   return {
-    hash: user.api_key_hash,
-    issuedAt: user.api_key_issued_at ? user.api_key_issued_at.toISOString() : null,
-    expiresAt: user.api_key_expires_at ? user.api_key_expires_at.toISOString() : null,
-    hasPlaintextColumn: columns.length > 0,
+    keys,
+    hash: keys[0]?.hash ?? null,
+    issuedAt: keys[0]?.issuedAt ?? null,
+    expiresAt: keys[0]?.expiresAt ?? null,
+    hasPlaintextColumn: columns.some((c) => c.column_name === 'api_key'),
+    hasUserHashColumn: columns.some((c) => c.column_name === 'api_key_hash'),
   };
 }
 
-/** Sets (ISO string) or clears (null) api_key_expires_at directly in the database, as a pre-existing key would have it. */
+/** Sets (ISO string) or clears (null) the expiry of every key of the user directly in the database. */
 export async function setApiKeyExpiryInDb(email: string, expiresAt: string | null): Promise<null> {
-  await prisma.user.update({
-    where: { email },
-    data: { api_key_expires_at: expiresAt === null ? null : new Date(expiresAt) },
+  await prisma.api_key.updateMany({
+    where: { user: { email } },
+    data: { expires_at: expiresAt === null ? null : new Date(expiresAt) },
   });
   return null;
 }

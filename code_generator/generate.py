@@ -65,6 +65,7 @@ from generators import (
     form_view_context,
     form_upsert_context,
     build_dashboard_catalog,
+    dashboard_filter_spec,
     build_attachable_owners,
     attachment_type_ts,
     attachment_type_values,
@@ -1689,6 +1690,9 @@ def generate(schema_path: str, output_dir: str) -> None:
     # Per-entity read-scope facts (organization isolation, x-self-only, x-filter-values) for the
     # dashboard aggregate, which applies the same scope as the entity's own list getters.
     dashboard_access_scopes: dict[str, dict] = {}
+    # Per-entity filter allow-list for dashboard widget conditions (Issue #907): the list's own
+    # buildFilter inputs, taken from the same per-entity context (generators.dashboard_filter_spec).
+    dashboard_filter_specs: dict[str, dict] = {}
     # State-transition gatekeeper table (Issue #696, lib/state_transitions.ts)
     # -- collected across every model in the per-entity loop below (each
     # ctx['state_machine_transitions'] entry already carries the parsed
@@ -1811,6 +1815,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             'self_only_admin_bypass': bool(ctx.get('self_only_admin_bypass')),
             'filter_values': dict(ctx.get('filter_values') or {}),
         }
+        dashboard_filter_specs[parent] = dashboard_filter_spec(ctx)
         # State-transition entries: gated on can_update the same way
         # service.ts.jinja2/service_validation.ts.jinja2 gate their own
         # transition-check codegen -- a governed field on a can_update=false
@@ -2661,7 +2666,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             print(f'  SplitActionSection.tsx → components/{_def_key}/')
 
     # --- Dashboard catalog (lib/dashboard/catalog.ts) ---
-    dashboard_catalog = build_dashboard_catalog(schema)
+    dashboard_catalog = build_dashboard_catalog(schema, dashboard_filter_specs)
     if True:
         _write(
             out / 'lib' / 'dashboard' / 'catalog.ts',
@@ -3850,7 +3855,12 @@ def generate(schema_path: str, output_dir: str) -> None:
     # Prisma models invisible to `schema['definitions']` (Issue #614)
     # — see db_helpers_context's own docstring/comments for the full design.
     db_ctx = db_helpers_context(schema, test_entity_names=_test_entity_names, prisma_models=_prisma_models)
-    _test_entity_count = len(db_ctx['test_entity_names'])
+    # Permission rows db:grantAllPermissions seeds: one per test entity, plus the
+    # Administrator's audit_log read row (Issue #1124: audit_log access comes
+    # from a permission row, test_db_helpers.ts.jinja2 grantAllEntityPermissions).
+    _test_entity_count = len(db_ctx['test_entity_names']) + (
+        0 if 'audit_log' in db_ctx['test_entity_names'] else 1
+    )
     cypress_support = out / 'cypress' / 'support'
     cypress_e2e    = out / 'cypress' / 'e2e'
     registry_infos = []

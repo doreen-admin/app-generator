@@ -1,26 +1,43 @@
 // Hand-written -- not part of the generated entity test set.
-// The account settings page issues an API key through a Server Action and shows it once. The new key works, the
-// previous key stops working at once, the stored value is the key's hash, and a later visit to the page shows no
-// key. The owner also picks, changes and clears the key's expiry there (default 90 days, or none), and an expired
-// key is shown as expired and rejected. Verified by: settings_api_key_issue.cy.ts.
+// The account settings page lists the user's API keys and issues new ones through Server Actions (Issue #1124).
+// A new key is shown once and works alongside the keys already issued; the stored value is the key's hash, and a
+// later visit to the page shows no key. The owner names each key, picks, changes and clears its expiry (default 90
+// days, or none), limits it to some of their roles or lets it use every permission, and revokes it; an expired key is
+// shown as expired and rejected. Verified by: settings_api_key_issue.cy.ts.
 type SettingsSaveUserSeed = { apiKey: string; email: string; password: string; userId: string };
-type ApiKeyStorage = { hash: string | null; issuedAt: string | null; expiresAt: string | null; hasPlaintextColumn: boolean };
+type StoredApiKey = { id: string; name: string; hash: string; hint: string; expiresAt: string | null; restricted: boolean; roleNames: string[] };
+type ApiKeyStorage = { keys: StoredApiKey[]; hash: string | null; issuedAt: string | null; expiresAt: string | null };
 
 const NAME = 'Settings Save Test User';
+const DAY = 86_400_000;
 
 function openOwnSettingsView() {
   cy.visit('/en/setting');
   cy.contains(NAME).click();
   cy.url().should('match', /\/setting\/view\/[^/]+$/);
-  cy.contains('button', 'API key').click();
+  cy.contains('button', 'API keys').click();
 }
 
-// cy.contains() yields only the first match, so pick the second checkbox label (the key's current expiry) explicitly.
-function changeNeverExpiresLabel() {
-  return cy.get('label').filter((_, el) => (el.textContent ?? '').includes('Never expires')).last();
+const issueForm = () => cy.get('[data-testid="api-key-issue-form"]');
+const keyRow = (name: string) => cy.contains('[data-testid="api-key-row"]', `${name} (`);
+const shownKey = () => cy.get('input[type="text"]').filter((_, el) => (el as HTMLInputElement).value.startsWith('mk_'));
+const storage = (email: string) => cy.task<ApiKeyStorage>('db:getApiKeyStorage', email);
+
+function login(seed: SettingsSaveUserSeed) {
+  cy.visit('/en/login');
+  cy.get('input[name="email"]').type(seed.email);
+  cy.get('input[name="password"]').type(seed.password);
+  cy.get('button[type="submit"]').click();
+  cy.contains(NAME).should('be.visible');
 }
 
-describe('Settings: issue an API key', () => {
+function issueKey(name: string) {
+  issueForm().find('[data-testid="api-key-name"]').clear().type(name);
+  issueForm().contains('button', 'Issue API key').click();
+  cy.contains('It is shown only once').should('be.visible');
+}
+
+describe('Settings: API keys', () => {
   beforeEach(() => {
     Cypress.session.clearAllSavedSessions();
     cy.clearCookies();
@@ -28,27 +45,19 @@ describe('Settings: issue an API key', () => {
     cy.task('db:reset');
   });
 
-  it('shows the new key once, replaces the old key and stores only the hash', () => {
+  it('shows a new key once, keeps the existing key working and stores only the hash', () => {
     cy.task<SettingsSaveUserSeed>('db:seedSettingsSaveUser').then((seed) => {
-      cy.visit('/en/login');
-      cy.get('input[name="email"]').type(seed.email);
-      cy.get('input[name="password"]').type(seed.password);
-      cy.get('button[type="submit"]').click();
-      cy.contains(NAME).should('be.visible');
-
+      login(seed);
       const url = `/api/setting/${seed.userId}`;
       cy.request({ url, headers: { 'X-API-Key': seed.apiKey } }).its('status').should('eq', 200);
 
       openOwnSettingsView();
-      // Before issuing, the page shows that a key is set and no key value.
-      cy.contains('An API key is set.').should('be.visible');
-      cy.get('input[type="text"]').filter((_, el) => (el as HTMLInputElement).value.startsWith('mk_')).should('not.exist');
+      // The existing key is listed by name and hint, never by value.
+      keyRow('settings').should('contain.text', seed.apiKey.slice(0, 9));
+      shownKey().should('not.exist');
 
-      cy.contains('button', 'Issue a new API key').click();
-      cy.contains('It is shown only once').should('be.visible');
-
-      cy.get('input[type="text"]')
-        .filter((_, el) => (el as HTMLInputElement).value.startsWith('mk_'))
+      issueKey('CI deploy');
+      shownKey()
         .should('have.length', 1)
         .invoke('val')
         .then((shown) => {
@@ -57,100 +66,141 @@ describe('Settings: issue an API key', () => {
           expect(newKey).to.not.eq(seed.apiKey);
 
           cy.request({ url, headers: { 'X-API-Key': newKey } }).its('status').should('eq', 200);
-          cy.request({ url, headers: { 'X-API-Key': seed.apiKey }, failOnStatusCode: false })
-            .its('status').should('eq', 401);
+          cy.request({ url, headers: { 'X-API-Key': seed.apiKey } }).its('status').should('eq', 200);
 
           cy.task<string>('apiKey:hash', newKey).then((newHash) => {
-            cy.task<ApiKeyStorage>('db:getApiKeyStorage', seed.email).then((storage) => {
-              expect(storage.hash).to.eq(newHash);
-              expect(storage.issuedAt, 'the issue time is recorded').to.be.a('string');
+            storage(seed.email).then((s) => {
+              expect(s.keys).to.have.length(2);
+              const created = s.keys.find((k) => k.name === 'CI deploy');
+              expect(created?.hash).to.eq(newHash);
+              expect(created?.hint).to.eq(newKey.slice(0, 9));
+              expect(created?.restricted, 'a key uses every permission unless limited').to.eq(false);
             });
           });
+          keyRow('CI deploy').should('contain.text', 'Can use every permission of your account.');
 
-          // Leaving and coming back: the page no longer shows any key.
+          // Leaving and coming back: the page no longer shows any key value.
           openOwnSettingsView();
-          cy.contains('An API key is set.').should('be.visible');
-          cy.get('input[type="text"]').filter((_, el) => (el as HTMLInputElement).value.startsWith('mk_')).should('not.exist');
+          keyRow('CI deploy').should('be.visible');
+          shownKey().should('not.exist');
           cy.get('body').should('not.contain.text', newKey);
         });
     });
   });
 
-  const login = (seed: SettingsSaveUserSeed) => {
-    cy.visit('/en/login');
-    cy.get('input[name="email"]').type(seed.email);
-    cy.get('input[name="password"]').type(seed.password);
-    cy.get('button[type="submit"]').click();
-    cy.contains(NAME).should('be.visible');
-  };
-  const storage = (email: string) => cy.task<ApiKeyStorage>('db:getApiKeyStorage', email);
-  const DAY = 86_400_000;
+  it('revokes one key at once and leaves the others working', () => {
+    cy.task<SettingsSaveUserSeed>('db:seedSettingsSaveUser').then((seed) => {
+      login(seed);
+      openOwnSettingsView();
+      issueKey('second');
+      shownKey().invoke('val').then((shown) => {
+        const secondKey = String(shown);
+        const url = `/api/setting/${seed.userId}`;
+        keyRow('settings').contains('button', 'Revoke').click();
+        cy.contains('[role="dialog"]', 'stops working immediately').contains('button', 'Revoke').click();
+        cy.contains('[data-testid="api-key-row"]', 'settings (').should('not.exist');
 
-  it('preselects the 90-day default, stores it for the new key, and leaves the existing key alone until reissued', () => {
+        cy.request({ url, headers: { 'X-API-Key': seed.apiKey }, failOnStatusCode: false }).its('status').should('eq', 401);
+        cy.request({ url, headers: { 'X-API-Key': secondKey } }).its('status').should('eq', 200);
+        storage(seed.email).then((s) => expect(s.keys.map((k) => k.name)).to.deep.eq(['second']));
+      });
+    });
+  });
+
+  it('issues a key limited to selected roles and changes its roles later', () => {
+    cy.task<SettingsSaveUserSeed>('db:seedSettingsSaveUser').then((seed) => {
+      login(seed);
+      openOwnSettingsView();
+      issueForm().contains('label', 'Limit to selected roles').click();
+      // With no role ticked the key is refused before anything is stored.
+      issueForm().find('[data-testid="api-key-name"]').clear().type('limited');
+      issueForm().contains('button', 'Issue API key').click();
+      cy.contains('Select at least one role').should('be.visible');
+      storage(seed.email).its('keys').should('have.length', 1);
+
+      issueForm().contains('label', 'Creator').click();
+      issueForm().contains('button', 'Issue API key').click();
+      cy.contains('It is shown only once').should('be.visible');
+      keyRow('limited').should('contain.text', 'Limited to: Creator.');
+      storage(seed.email).then((s) => {
+        const limited = s.keys.find((k) => k.name === 'limited');
+        expect(limited?.restricted).to.eq(true);
+        expect(limited?.roleNames).to.deep.eq(['Creator']);
+      });
+
+      // Back to every permission.
+      keyRow('limited').contains('button', 'Change roles').click();
+      keyRow('limited').contains('label', 'Limit to selected roles').click();
+      keyRow('limited').contains('button', 'Save roles').click();
+      keyRow('limited').should('contain.text', 'Can use every permission of your account.');
+      storage(seed.email).then((s) => {
+        const limited = s.keys.find((k) => k.name === 'limited');
+        expect(limited?.restricted).to.eq(false);
+        expect(limited?.roleNames).to.deep.eq([]);
+      });
+    });
+  });
+
+  it('preselects the 90-day default for a new key and leaves existing keys alone', () => {
     cy.task<SettingsSaveUserSeed>('db:seedSettingsSaveUser').then((seed) => {
       cy.task('db:setApiKeyExpiry', { email: seed.email, expiresAt: null });
       login(seed);
       openOwnSettingsView();
-      // An existing key keeps its (absent) expiry.
-      cy.contains('Never expires.').should('be.visible');
+      keyRow('settings').should('contain.text', 'Never expires.');
 
-      cy.get('[data-testid="api-key-issue-expiry"]').invoke('val').then((value) => {
+      issueForm().find('[data-testid="api-key-issue-expiry"]').invoke('val').then((value) => {
         const days = (new Date(String(value)).getTime() - Date.now()) / DAY;
         expect(days, 'preselected days').to.be.within(89, 91);
       });
-      cy.contains('button', 'Issue a new API key').click();
-      cy.contains('It is shown only once').should('be.visible');
-
+      issueKey('ninety');
       storage(seed.email).then((s) => {
-        const days = (new Date(String(s.expiresAt)).getTime() - Date.now()) / DAY;
+        const created = s.keys.find((k) => k.name === 'ninety');
+        const days = (new Date(String(created?.expiresAt)).getTime() - Date.now()) / DAY;
         expect(days, 'stored expiry in days').to.be.within(89, 91);
+        expect(s.keys.find((k) => k.name === 'settings')?.expiresAt, 'the existing key keeps its expiry').to.eq(null);
       });
-      cy.contains(/Expires /).should('be.visible');
+      keyRow('ninety').should('contain.text', 'Expires ');
     });
   });
 
-  it('lets the owner issue a key that never expires, pick a date, change it and clear it', () => {
+  it('issues a key that never expires, then picks a date for it and clears it again', () => {
     cy.task<SettingsSaveUserSeed>('db:seedSettingsSaveUser').then((seed) => {
       login(seed);
       openOwnSettingsView();
 
-      // Issue with "Never expires" selected.
-      cy.get('[data-testid="api-key-issue-expiry"]').should('be.visible');
-      cy.contains('label', 'Never expires').first().click();
-      cy.get('[data-testid="api-key-issue-expiry"]').should('not.exist');
-      cy.contains('button', 'Issue a new API key').click();
-      cy.contains('It is shown only once').should('be.visible');
-      storage(seed.email).its('expiresAt').should('eq', null);
-      cy.contains('Never expires.').should('be.visible');
+      issueForm().contains('label', 'Never expires').click();
+      issueForm().find('[data-testid="api-key-issue-expiry"]').should('not.exist');
+      issueKey('forever');
+      keyRow('forever').should('contain.text', 'Never expires.');
+      storage(seed.email).then((s) => expect(s.keys.find((k) => k.name === 'forever')?.expiresAt).to.eq(null));
 
-      // Change the expiry of the current key to a chosen future date.
-      cy.get('[data-testid="api-key-change-expiry"]').should('not.exist');
-      changeNeverExpiresLabel().click();
-      cy.get('[data-testid="api-key-change-expiry"]').clear().type('2031-02-03T04:05');
-      cy.contains('button', 'Save expiry').click();
-      cy.contains(/Expires /).should('be.visible');
+      keyRow('forever').contains('button', 'Change expiry').click();
+      keyRow('forever').contains('label', 'Never expires').click();
+      keyRow('forever').find('[data-testid="api-key-change-expiry"]').clear().type('2031-02-03T04:05');
+      keyRow('forever').contains('button', 'Save expiry').click();
+      keyRow('forever').should('contain.text', 'Expires ');
       storage(seed.email).then((s) => {
-        expect(new Date(String(s.expiresAt)).getTime()).to.eq(new Date('2031-02-03T04:05').getTime());
+        const expiresAt = s.keys.find((k) => k.name === 'forever')?.expiresAt;
+        expect(new Date(String(expiresAt)).getTime()).to.eq(new Date('2031-02-03T04:05').getTime());
       });
 
-      // Clear it again.
-      changeNeverExpiresLabel().click();
-      cy.contains('button', 'Save expiry').click();
-      cy.contains('Never expires.').should('be.visible');
-      storage(seed.email).its('expiresAt').should('eq', null);
+      keyRow('forever').contains('button', 'Change expiry').click();
+      keyRow('forever').contains('label', 'Never expires').click();
+      keyRow('forever').contains('button', 'Save expiry').click();
+      keyRow('forever').should('contain.text', 'Never expires.');
+      storage(seed.email).then((s) => expect(s.keys.find((k) => k.name === 'forever')?.expiresAt).to.eq(null));
     });
   });
 
-  it('refuses a past expiry without changing the key', () => {
+  it('refuses a past expiry without storing a key', () => {
     cy.task<SettingsSaveUserSeed>('db:seedSettingsSaveUser').then((seed) => {
       login(seed);
       openOwnSettingsView();
-      storage(seed.email).then((before) => {
-        cy.get('[data-testid="api-key-issue-expiry"]').clear().type('2001-01-01T00:00');
-        cy.contains('button', 'Issue a new API key').click();
-        cy.contains('Choose an expiry in the future').should('be.visible');
-        storage(seed.email).then((after) => expect(after.hash).to.eq(before.hash));
-      });
+      issueForm().find('[data-testid="api-key-name"]').type('past');
+      issueForm().find('[data-testid="api-key-issue-expiry"]').clear().type('2001-01-01T00:00');
+      issueForm().contains('button', 'Issue API key').click();
+      cy.contains('Choose an expiry in the future').should('be.visible');
+      storage(seed.email).its('keys').should('have.length', 1);
     });
   });
 
@@ -161,7 +211,7 @@ describe('Settings: issue an API key', () => {
       cy.request({ url: `/api/setting/${seed.userId}`, headers: { 'X-API-Key': seed.apiKey }, failOnStatusCode: false })
         .its('status').should('eq', 401);
       openOwnSettingsView();
-      cy.contains(/Expired /).should('be.visible');
+      keyRow('settings').should('contain.text', 'Expired ');
     });
   });
 });

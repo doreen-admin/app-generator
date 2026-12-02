@@ -40,6 +40,8 @@ describe('recordAuditEvent', () => {
         target_id: 'role-99',
         metadata: { name: 'Admin' },
         request_id: null,
+        // Outside a request authenticated by an API key (Issue #1124).
+        api_key_id: null,
       },
     });
   });
