@@ -3014,6 +3014,19 @@ def validate_schema(schema: dict) -> None:
                     )
                 else:
                     _scheduled_task_ids[task_id] = f'{loc} (bulk, no entity)'
+                # Issue #789: the reserved `payment_reconciliation` task calls
+                # lib/payment/reconcile.ts, which exists only when some entity
+                # declares x-payment: true.
+                if task_id == 'payment_reconciliation' and not any(
+                    isinstance(_d, dict) and _d.get('x-payment') is True
+                    for _d in (schema.get('definitions') or {}).values()
+                ):
+                    errors.append(
+                        f"{loc}.task_id 'payment_reconciliation' is a reserved task id that "
+                        f"settles x-payment records (lib/payment/reconcile.ts), but no entity "
+                        f"declares x-payment: true. Remove the task, or declare x-payment on "
+                        f"the entity that takes payments."
+                    )
 
             handler = item.get('handler')
             if not isinstance(handler, str) or not re.match(r'^[A-Za-z_$][A-Za-z0-9_$]*$', handler):

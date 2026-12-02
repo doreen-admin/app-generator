@@ -1,6 +1,6 @@
 // In-memory stand-in for @/lib/prisma used only by lifecycle.test.ts (the
 // payment-gate fixture's behaviour check). It implements just the calls the
-// generated lib/payment/*.ts makes -- findUnique / create / update /
+// generated lib/payment/*.ts makes -- findUnique / findMany / create / update /
 // updateMany / deleteMany on `payable`, findUnique on the entity tables --
 // with the same semantics that matter to the lifecycle: unique lookups return
 // null when absent, and updateMany/deleteMany report how many rows matched.
@@ -25,13 +25,34 @@ export function resetDb() {
 
 let seq = 0;
 
+// A `where` value is a plain value (equality, `null` included), or one of the
+// operators reconcile.ts uses: `{ lt }` / `{ gt }` on dates and ids. `OR` takes
+// a list of `where` objects.
+function fieldMatches(value: unknown, want: unknown): boolean {
+  if (want !== null && typeof want === 'object' && !(want instanceof Date)) {
+    const op = want as Row;
+    if ('lt' in op) return value != null && (value as never) < (op.lt as never);
+    if ('gt' in op) return value != null && (value as never) > (op.gt as never);
+  }
+  if (want === null) return value === null || value === undefined;
+  return value === want;
+}
+
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, want]) => {
     if (key === 'entity_name_record_id') {
       return row.entity_name === want.entity_name && row.record_id === want.record_id;
     }
-    return row[key] === want;
+    if (key === 'OR') {
+      return (want as Row[]).some((alt) => matches(row, alt));
+    }
+    return fieldMatches(row[key], want);
   });
+}
+
+function pick(row: Row, select?: Row): Row {
+  if (!select) return row;
+  return Object.fromEntries(Object.keys(select).map((k) => [k, row[k]]));
 }
 
 function table(name: keyof typeof db) {
@@ -51,8 +72,19 @@ function table(name: keyof typeof db) {
       }
       return picked;
     },
+    // Only what reconcile.ts asks for: ascending order by one column, and take.
+    async findMany({ where, select, orderBy, take }: { where: Row; select?: Row; orderBy?: Row; take?: number }) {
+      let rows = db[name].filter((r) => matches(r, where));
+      const [sortKey] = Object.keys(orderBy ?? {});
+      if (sortKey) rows = [...rows].sort((a, b) => (a[sortKey] < b[sortKey] ? -1 : a[sortKey] > b[sortKey] ? 1 : 0));
+      if (take !== undefined) rows = rows.slice(0, take);
+      return rows.map((r) => pick(r, select));
+    },
     async create({ data }: { data: Row }) {
-      const row = { id: `pay_${++seq}`, status: 'pending', currency: 'usd', amount: null, paid_at: null, ...data };
+      const row = {
+        id: `pay_${String(++seq).padStart(4, '0')}`, status: 'pending', currency: 'usd', amount: null, paid_at: null,
+        created_at: new Date(), expires_at: null, ...data,
+      };
       db[name].push(row);
       return row;
     },

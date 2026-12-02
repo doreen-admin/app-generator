@@ -31,11 +31,20 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   labelField must be indexed; `generate-code` fails otherwise. **Action:** run `python3 scripts/add_required_indexes.py`
   and write the migration for the indexes it adds at the next deploy. See `docs/knowledge/prisma-schema-conventions.md`
   ("Relation label indexing").
+- **`payable` gains `expires_at`** (Issue #789). `generate-code` replaces the generated `payable` model in
+  `prisma/schema.prisma`. **Action:** in an app with an `x-payment` entity, write the migration (a nullable
+  `expires_at timestamptz(0)`, and `@@index([status, expires_at])` replacing `@@index([status])`). See
+  `docs/knowledge/stripe-payment-integration.md` ("The `payable` model").
 - **Reading the audit log needs an `audit_log` permission row** (Issue #1124). Holding the `Administrator` role was
   enough before. `npm run db:seed-baseline` adds the Administrator's read row when it is missing; a deployment whose
   administrators use another role grants `audit_log` read to that role on the Permission screen.
 
 ### Added
+- **`payment_reconciliation` scheduled task** (Issue #789). Declared under `x-scheduled-tasks`, its generated handler
+  settles `x-payment` records whose Stripe webhook never arrived: a paid session is confirmed, an expired one (or a
+  record that never got a session) is removed through the entity's own delete, from what Stripe reports for each
+  pending row past its session's expiry. It runs once per business date, like every scheduled task. See
+  `docs/knowledge/stripe-payment-integration.md` ("Reconciliation").
 - **Release settings for the Expo app** (Issue #987). `x-generator.mobile` takes optional `slug`, `version`,
   `android_package`, `ios_bundle_identifier`, `icon`, `splash`, `eas` (`project_id`, `owner`), `updates.enabled`,
   `development_client` and `api_base_url` per build profile. The generator writes them to `mobile/app.json`, writes a

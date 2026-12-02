@@ -334,7 +334,10 @@ _PAYABLE_PRISMA = """// x-payment record lifecycle (generated when any entity de
 // permanent payment record). A record that is never paid is deleted together
 // with its row here. entity_name/record_id point at the paying entity's row by
 // value, deliberately without a foreign key, because the table serves every
-// x-payment entity at once. See lib/payment/.
+// x-payment entity at once. expires_at is when the Checkout Session stops
+// being payable (null until a session is attached); the reserved
+// `payment_reconciliation` scheduled task settles pending rows past it whose
+// webhook never arrived. See lib/payment/.
 enum PayableStatus {
   pending
   paid
@@ -350,11 +353,20 @@ model payable {
   currency                   String        @default("usd")
   created_at                 DateTime      @default(now()) @db.Timestamptz(0)
   paid_at                    DateTime?     @db.Timestamptz(0)
+  expires_at                 DateTime?     @db.Timestamptz(0)
 
   @@unique([entity_name, record_id])
-  @@index([status])
+  @@index([status, expires_at])
 }
 """
+
+# The region inject_payable_into_schema() owns: from the header comment (or,
+# in a schema that dropped the comment, the enum) through the end of the
+# `model payable` block.
+_PAYABLE_REGION = re.compile(
+    r'(?:// x-payment record lifecycle[^\n]*\n(?://[^\n]*\n)*)?'
+    r'enum PayableStatus \{[^}]*\}\s*model payable \{[^}]*\}\n?',
+)
 
 
 def inject_payable_into_schema(schema_prisma_path: Path) -> None:
@@ -370,6 +382,21 @@ def inject_payable_into_schema(schema_prisma_path: Path) -> None:
         return
     content = schema_prisma_path.read_text()
     if 'model payable {' in content:
+        # A schema.prisma written by an earlier generator carries an older
+        # payable model (before Issue #789 it had no expires_at). Replace the
+        # generated region so the column and index reach existing apps; the
+        # consumer writes the migration, as for the first injection.
+        if _PAYABLE_PRISMA in content:
+            return
+        updated, count = _PAYABLE_REGION.subn(lambda _m: _PAYABLE_PRISMA, content, count=1)
+        if count == 0:
+            raise SystemExit(
+                'prisma/schema.prisma declares `model payable` in a shape generate.py does not '
+                'recognise (it expects the generated PayableStatus enum followed by the model). '
+                'Remove the hand-written payable model and enum and re-run generate-code.'
+            )
+        schema_prisma_path.write_text(updated)
+        print('  Updated payable model → prisma/schema.prisma')
         return
     schema_prisma_path.write_text(content.rstrip('\n') + '\n\n' + _PAYABLE_PRISMA)
     print('  Injected payable model → prisma/schema.prisma')
@@ -2974,6 +3001,10 @@ def generate(schema_path: str, output_dir: str) -> None:
             ('payment_stripe_client.ts.jinja2', 'stripe_client.ts'),
             ('payment_fake_stripe.ts.jinja2', 'fake_stripe.ts'),
             ('payment_webhook_dispatch.ts.jinja2', 'payment_webhook_dispatch.ts'),
+            # Issue #789: what the reserved `payment_reconciliation` scheduled
+            # task runs. Emitted with the rest of the lifecycle whether or not
+            # the task is declared, so the module always type-checks.
+            ('payment_reconcile.ts.jinja2', 'reconcile.ts'),
         ):
             _write(out / 'lib' / 'payment' / _pay_out, _render(env, _pay_tpl, _payment_ctx))
         print(f'  Payment lifecycle → lib/payment/ ({len(payment_entities)} entities)')
