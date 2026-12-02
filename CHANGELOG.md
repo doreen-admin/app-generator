@@ -18,6 +18,11 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   each existing key becomes an unrestricted key named `Default` with the same hash and expiry, so every key keeps
   working with the same permissions. Code of your own that reads the old columns uses `api_key`. See
   `docs/knowledge/api-key-scope.md` ("Consumer migration").
+- **The label column a relation is shown and filtered by needs an index** (Issue #900). When a list shows a
+  many-to-one or one-to-one relation column, or a form draws a many-to-many picker, the target's single-column
+  labelField must be indexed; `generate-code` fails otherwise. **Action:** run `python3 scripts/add_required_indexes.py`
+  and write the migration for the indexes it adds at the next deploy. See `docs/knowledge/prisma-schema-conventions.md`
+  ("Relation label indexing").
 - **Reading the audit log needs an `audit_log` permission row** (Issue #1124). Holding the `Administrator` role was
   enough before. `npm run db:seed-baseline` adds the Administrator's read row when it is missing; a deployment whose
   administrators use another role grants `audit_log` read to that role on the Permission screen.

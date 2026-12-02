@@ -6,8 +6,10 @@ Required columns: the hardcoded hot columns (creator_id, assignee_id,
 organization_id), every FK column auto-detected from
 `@relation(..., fields: [col], ...)` declarations on the model, and every
 column exposed for filtering/sorting in generated UI (a generated list
-view's `x-display.table`, or `x-filter-values`) per Issue #726 — mirrors
-code_generator/validate.py's index requirement.
+view's `x-display.table`, or `x-filter-values`) per Issue #726, and every
+labelField column another entity's list or many-to-many picker reads through
+a relation (Issue #900) — mirrors code_generator/validate.py's index
+requirement.
 Run from the repo root: `python3 scripts/add_required_indexes.py`.
 
 Re-running is a no-op if all required indexes are already present.
@@ -22,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "code_generator"))
 import yaml  # noqa: E402
 from build_user_schema import build_user_schema  # noqa: E402
-from validate import derive_ui_exposed_index_columns  # noqa: E402
+from validate import derive_fk_label_index_columns, derive_ui_exposed_index_columns  # noqa: E402
 
 REQUIRED_COLUMNS = ("creator_id", "assignee_id", "organization_id")
 SCHEMA_PATH = Path("prisma/schema.prisma")
@@ -119,7 +121,8 @@ def patch_block(block: str, ui_cols: set[str]) -> tuple[str, list[str]]:
 def derive_ui_columns() -> dict[str, set[str]]:
     """Build the EXPANDED intermediate schema (mirrors `npm run generate-code`'s
     own `build_user_schema.py` step) into a scratch temp file and derive
-    UI-exposed index columns from it.
+    UI-exposed (Issue #726) and relation-label (Issue #900) index columns
+    from it.
 
     Must use the expanded form, not `code_generator/json_schema.yaml` (the
     hand-authored source) directly: the hand-authored form declares a
@@ -134,7 +137,10 @@ def derive_ui_columns() -> dict[str, set[str]]:
         build_user_schema(USER_SCHEMA_PATH, SCHEMA_PATH, out_path)
         with out_path.open() as f:
             expanded_schema = yaml.safe_load(f)
-    return derive_ui_exposed_index_columns(expanded_schema)
+    derived = derive_ui_exposed_index_columns(expanded_schema)
+    for model, cols in derive_fk_label_index_columns(expanded_schema).items():
+        derived.setdefault(model, set()).update(cols)
+    return derived
 
 
 def main() -> int:

@@ -225,6 +225,78 @@ def derive_ui_exposed_index_columns(schema: dict) -> dict[str, set[str]]:
     return {model: cols for model, cols in out.items() if cols}
 
 
+def _simple_label_column(label_field) -> str | None:
+    """The single target column a labelField names, or None for a dotted
+    (`approver_role.name`) or composite (`[a, b]`) labelField -- the same
+    "simple labelField" guard build_context.py uses for
+    RELATION_FILTER_FIELDS."""
+    if isinstance(label_field, str) and label_field and '.' not in label_field:
+        return label_field
+    return None
+
+
+def derive_fk_label_index_columns(schema: dict) -> dict[str, set[str]]:
+    """Issue #900 (design Rule 2): per-Prisma-model set of label columns that
+    another entity's list view or picker reads through a relation, so the
+    TARGET column needs an index of its own.
+
+    A relation's target labelField column is required when
+      * an entity's `x-display.table` shows a many-to-one or one-to-one
+        (selector) relation column (`resource`, backed by `resource_id`) --
+        the list filters and sorts it by the related row's label
+        (RELATION_FILTER_FIELDS in getters.ts); or
+      * an entity declares a many-to-many relation (`x-relationships`) whose
+        array property is drawn as a picker (`x-outputType: list`) -- no
+        filter reads it yet, but indexing ahead of one costs nothing.
+    Only a simple labelField counts (see `_simple_label_column`); a missing
+    labelField means `name`, as everywhere else. The column is skipped when it
+    is the primary key (`id`), or enum- or boolean-typed on the target (the
+    Issue #726 exemption, `_index_exempt_column`). Columns the target model
+    does not have (a virtual label) are dropped by validate_prisma_indexes(),
+    which only checks columns the model declares.
+
+    Like derive_ui_exposed_index_columns(), this needs the EXPANDED
+    intermediate schema, where a many-to-one relation is the FK column
+    (`role_id`) carrying `x-relationship`.
+    """
+    defs = schema.get('definitions', {}) or {}
+    out: dict[str, set[str]] = {}
+
+    def _require(target: str, label_field) -> None:
+        column = _simple_label_column(label_field)
+        if not column or column == 'id' or target not in defs:
+            return
+        prop_def = get_entity_properties(target, schema).get(column)
+        if prop_def is not None and _index_exempt_column(prop_def):
+            return
+        out.setdefault(_resolve_backing_model_name(target, defs), set()).add(column)
+
+    for def_key, entry in defs.items():
+        if not isinstance(entry, dict):
+            continue
+        props = get_entity_properties(def_key, schema)
+
+        for item in _x_display_table_items(entry):
+            if not isinstance(item, dict) or not item:
+                continue
+            field_name = next(iter(item))
+            fk_def = props.get(f'{field_name}_id')
+            rel = (fk_def or {}).get('x-relationship') if isinstance(fk_def, dict) else None
+            if not isinstance(rel, dict) or rel.get('type') not in ('many-to-one', 'one-to-one'):
+                continue
+            if rel.get('target'):
+                _require(rel['target'], rel.get('labelField', 'name'))
+
+        for rel_name, rel in (entry.get('x-relationships') or {}).items():
+            if not isinstance(rel, dict) or rel.get('type') != 'many-to-many' or not rel.get('target'):
+                continue
+            array_def = props.get(rel_name)
+            if isinstance(array_def, dict) and array_def.get('x-outputType') == 'list':
+                _require(rel['target'], rel.get('labelField', 'name'))
+
+    return {model: cols for model, cols in out.items() if cols}
+
+
 def _autocomplete_context_field_in_form_state(prop_def: dict) -> bool:
     """True when the generated FormUpsert keeps this field's current value in
     React state, so x-autocomplete-context can name it. Text, number, decimal
@@ -276,6 +348,7 @@ def validate_prisma_indexes(schema_path: str | Path, schema: dict | None = None)
     text = path.read_text()
 
     ui_derived = derive_ui_exposed_index_columns(schema) if schema is not None else {}
+    label_derived = derive_fk_label_index_columns(schema) if schema is not None else {}
 
     errors: list[str] = []
     for name, body in _iter_model_blocks(text):
@@ -303,6 +376,17 @@ def validate_prisma_indexes(schema_path: str | Path, schema: dict | None = None)
                     f"add_required_indexes.py` to add it, or write "
                     f"`@@index([{col}])` (or a composite starting with this column) "
                     f"by hand."
+                )
+        for col in sorted(label_derived.get(name, set()) - hot_cols - ui_derived.get(name, set())):
+            if _model_has_column(body, col) and col not in indexed:
+                errors.append(
+                    f"model '{name}': missing required @@index([{col}]).  "
+                    f"'{col}' is the labelField another entity's list filters and "
+                    f"sorts a relation column by, or its many-to-many picker shows "
+                    f"(Issue #900); without an index, that query scans '{name}' in "
+                    f"full.  Run `python3 scripts/add_required_indexes.py` to add it, "
+                    f"or write `@@index([{col}])` (or a composite starting with this "
+                    f"column) by hand."
                 )
 
     if errors:
