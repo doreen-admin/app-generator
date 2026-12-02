@@ -19,7 +19,8 @@
 #   APK               path of the debug APK (run only)
 #   ANDROID_SERIAL    adb serial to use when several devices are attached
 #   E2E_EMAIL, E2E_PASSWORD   sign-in (default: the db:seed-baseline administrator)
-#   E2E_APP_ID        Android application id of the APK (default: com.anonymous.<slug of mobile/app.json>)
+#   E2E_APP_ID        Android application id of the APK (default: android.package of mobile/app.json, else
+#                     com.anonymous.<slug>)
 #   E2E_REQUIRE_SEED_ROWS=1   also require every list to show at least one row
 #
 # The API the APK talks to (EXPO_PUBLIC_API_BASE_URL, baked in at build time), its database (db:seed-baseline,
@@ -71,8 +72,9 @@ case "$MODE" in
       fi
       unavailable "no Android device or emulator is attached (adb devices)."
     fi
-    slug="$(python3 -c "import json;print(json.load(open('mobile/app.json'))['expo']['slug'])" 2>/dev/null || true)"
-    export E2E_APP_ID="${E2E_APP_ID:-com.anonymous.$(printf '%s' "$slug" | tr -cd 'a-zA-Z0-9')}"
+    # android.package from app.json (x-generator.mobile.android_package), else the id expo prebuild assigns.
+    app_id="$(python3 -c "import json;e=json.load(open('mobile/app.json'))['expo'];print(e.get('android',{}).get('package') or 'com.anonymous.'+''.join(c for c in e['slug'] if c.isalnum()))" 2>/dev/null || true)"
+    export E2E_APP_ID="${E2E_APP_ID:-$app_id}"
     export E2E_EMAIL="${E2E_EMAIL:-admin@example.com}"
     export E2E_PASSWORD="${E2E_PASSWORD:-password123}"
     export E2E_RUN_ID="${E2E_RUN_ID:-$(date +%s)}"

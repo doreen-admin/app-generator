@@ -20,8 +20,12 @@ x-generator:
 
 - The key is read by `generate.py` at generation time (`validate.mobile_generation_enabled`). Absent or
   `false` means no `mobile/` output at all: no entity screens, no nav, no Expo dependencies.
-- `validate_generator_config` rejects a non-boolean `enabled`, a non-mapping `mobile` and any other
-  sub-key under `x-generator.mobile`.
+- `validate_generator_config` rejects a non-boolean `enabled`, a non-mapping `mobile` and any sub-key under
+  `x-generator.mobile` other than `enabled` and the optional release settings (application ids, icon, splash,
+  EAS project, updates, development client, API URL per build profile). Those settings and the files they
+  produce (`mobile/app.json`, `mobile/app.config.js`, `mobile/eas.json`) are described in
+  [mobile-executable.md](mobile-executable.md#release-settings-x-generatormobile); each one is optional, and
+  `enabled: true` alone gives the development app.
 - Mobile generation is controlled only by `x-generator.mobile.enabled`. There is no per-entity mobile switch:
   a `mobile` key under an entity's `x-generate` is not read.
 - This repository's own schema leaves the flag off. The mobile tests and fixtures
@@ -951,8 +955,8 @@ entities with no rows.
   with `maestro test`. The caller prepares the rest: the API (with the seeded database) at the URL the APK was built with
   (`EXPO_PUBLIC_API_BASE_URL`, baked in at build time; an emulator reaches the host as `10.0.2.2`) and the APK itself
   (`expo prebuild` plus `gradle assembleDebug`; see `docs/knowledge/mobile-executable.md`). `E2E_APP_ID` defaults to
-  `com.anonymous.<slug>`, the application id `expo prebuild` assigns when `app.json` declares none; set it when the project
-  declares its own.
+  `android.package` of `mobile/app.json` (`x-generator.mobile.android_package`), else `com.anonymous.<slug>`, the
+  application id `expo prebuild` assigns when `app.json` declares none.
 
 The script never passes silently: a missing CLI, adb, APK or attached device exits with status 3 and the word `UNAVAILABLE`, and a
 missing or invalid flow exits with status 1. The Android emulator needs hardware acceleration: the user must be able to open

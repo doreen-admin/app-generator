@@ -1019,7 +1019,121 @@ def _create_inline_errors(schema: dict) -> list[str]:
     return errors
 
 
-_MOBILE_GENERATOR_KEYS = frozenset({'enabled'})
+# `enabled` switches the Expo app on; every other key is an optional release setting (Issue #987). An absent
+# key is left out of mobile/app.json and mobile/eas.json, so a development schema sets `enabled` alone.
+_MOBILE_GENERATOR_KEYS = frozenset({
+    'enabled', 'slug', 'version', 'android_package', 'ios_bundle_identifier', 'icon', 'splash', 'eas',
+    'updates', 'development_client', 'api_base_url',
+})
+_MOBILE_SPLASH_KEYS = frozenset({'image', 'background_color', 'image_width'})
+_MOBILE_EAS_KEYS = frozenset({'project_id', 'owner'})
+_MOBILE_UPDATES_KEYS = frozenset({'enabled'})
+_MOBILE_API_PROFILES = ('development', 'preview', 'production')
+
+_MOBILE_SLUG_RE = re.compile(r'^[a-z0-9]+(-[a-z0-9]+)*$')
+_MOBILE_VERSION_RE = re.compile(r'^\d+\.\d+\.\d+$')
+# Android application id: two or more segments, each a letter then letters, digits or underscores.
+_MOBILE_ANDROID_PACKAGE_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$')
+# iOS bundle identifier: letters, digits, hyphens and periods, at least two segments.
+_MOBILE_IOS_BUNDLE_RE = re.compile(r'^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$')
+_MOBILE_UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+_MOBILE_OWNER_RE = re.compile(r'^[A-Za-z0-9_-]+$')
+_MOBILE_COLOR_RE = re.compile(r'^#[0-9A-Fa-f]{6}$')
+# A path inside the repository: relative, forward slashes, no `..` segment.
+_MOBILE_ASSET_RE = re.compile(r'^(?!/)(?!.*(^|/)\.\.(/|$))[A-Za-z0-9_./-]+\.png$')
+
+
+def mobile_settings(schema: dict) -> dict:
+    """The `x-generator.mobile` block (validated by validate_generator_config), or {} when absent."""
+    gen = schema.get('x-generator')
+    mobile = gen.get('mobile') if isinstance(gen, dict) else None
+    return mobile if isinstance(mobile, dict) else {}
+
+
+def _check_sub_block(block: dict, key: str, allowed: frozenset, where: str, errors: list[str]) -> dict:
+    """The mapping at block[key], recording an error when it is not a mapping or has unknown keys."""
+    value = block[key]
+    if not isinstance(value, dict):
+        errors.append(f"{where}.{key} must be a mapping.")
+        return {}
+    unknown = sorted(str(k) for k in value if k not in allowed)
+    if unknown:
+        errors.append(f"{where}.{key} has unknown key(s) {unknown}; supported: {sorted(allowed)}.")
+    return value
+
+
+def _validate_mobile_block(gen: dict) -> list[str]:
+    """Errors for `x-generator.mobile`: `enabled` plus the optional release settings of Issue #987."""
+    errors = _validate_enabled_only_block(gen, 'mobile', _MOBILE_GENERATOR_KEYS)
+    block = gen.get('mobile')
+    if not isinstance(block, dict):
+        return errors
+    where = 'x-generator.mobile'
+
+    def check_str(key: str, value, pattern: re.Pattern, hint: str, at: str = where) -> None:
+        if not isinstance(value, str) or not pattern.match(value):
+            errors.append(f"{at}.{key} must be {hint}, got {value!r}.")
+
+    if 'slug' in block:
+        check_str('slug', block['slug'], _MOBILE_SLUG_RE, 'lowercase letters, digits and single hyphens (e.g. `my-app`)')
+    if 'version' in block:
+        check_str('version', block['version'], _MOBILE_VERSION_RE, 'a version `MAJOR.MINOR.PATCH` (e.g. `1.2.0`)')
+    if 'android_package' in block:
+        check_str('android_package', block['android_package'], _MOBILE_ANDROID_PACKAGE_RE,
+                  'an Android application id such as `com.example.myapp`')
+    if 'ios_bundle_identifier' in block:
+        check_str('ios_bundle_identifier', block['ios_bundle_identifier'], _MOBILE_IOS_BUNDLE_RE,
+                  'an iOS bundle identifier such as `com.example.myapp`')
+    if 'icon' in block:
+        check_str('icon', block['icon'], _MOBILE_ASSET_RE, 'a relative .png path inside the repository')
+    if 'development_client' in block and not isinstance(block['development_client'], bool):
+        errors.append(f"{where}.development_client must be a boolean (true/false), got {block['development_client']!r}.")
+    if 'splash' in block:
+        splash = _check_sub_block(block, 'splash', _MOBILE_SPLASH_KEYS, where, errors)
+        if isinstance(block['splash'], dict) and 'image' not in splash:
+            errors.append(f"{where}.splash.image is required when splash is set.")
+        if 'image' in splash:
+            check_str('image', splash['image'], _MOBILE_ASSET_RE, 'a relative .png path inside the repository',
+                      f'{where}.splash')
+        if 'background_color' in splash:
+            check_str('background_color', splash['background_color'], _MOBILE_COLOR_RE, 'a color `#RRGGBB`',
+                      f'{where}.splash')
+        if 'image_width' in splash:
+            w = splash['image_width']
+            if isinstance(w, bool) or not isinstance(w, int) or w <= 0:
+                errors.append(f"{where}.splash.image_width must be a positive integer, got {w!r}.")
+    eas = {}
+    if 'eas' in block:
+        eas = _check_sub_block(block, 'eas', _MOBILE_EAS_KEYS, where, errors)
+        if 'project_id' in eas:
+            check_str('project_id', eas['project_id'], _MOBILE_UUID_RE,
+                      'the EAS project id (a lowercase UUID, from `eas init` or expo.dev)', f'{where}.eas')
+        if 'owner' in eas:
+            check_str('owner', eas['owner'], _MOBILE_OWNER_RE, 'an Expo account or organization name', f'{where}.eas')
+    if 'updates' in block:
+        updates = _check_sub_block(block, 'updates', _MOBILE_UPDATES_KEYS, where, errors)
+        if 'enabled' in updates and not isinstance(updates['enabled'], bool):
+            errors.append(f"{where}.updates.enabled must be a boolean (true/false), got {updates['enabled']!r}.")
+        if updates.get('enabled') is True and 'project_id' not in eas:
+            errors.append(f"{where}.updates.enabled needs {where}.eas.project_id: the update URL is "
+                          "https://u.expo.dev/<project_id>.")
+    if 'api_base_url' in block:
+        urls = _check_sub_block(block, 'api_base_url', frozenset(_MOBILE_API_PROFILES), where, errors)
+        if 'development' in urls and block.get('development_client') is not True:
+            errors.append(f"{where}.api_base_url.development needs {where}.development_client: true; eas.json "
+                          "has a development profile only then.")
+        for profile, url in urls.items():
+            at = f'{where}.api_base_url.{profile}'
+            if not isinstance(url, str) or not re.match(r'^https?://[^\s/]+(/[^\s]*)?$', url):
+                errors.append(f"{at} must be an http(s) URL, got {url!r}.")
+                continue
+            if url.endswith('/'):
+                errors.append(f"{at} must not end with `/`: the app appends paths such as /api/mobile/auth/token.")
+            # lib/api-base.ts throws at start in a build that is not a development build unless the URL is HTTPS.
+            if profile != 'development' and not url.startswith('https://'):
+                errors.append(f"{at} must start with https://: a {profile} build is not a development build, and "
+                              "the app refuses a non-HTTPS API there.")
+    return errors
 
 
 def mobile_generation_enabled(schema: dict) -> bool:
@@ -1079,11 +1193,12 @@ def _validate_enabled_only_block(gen: dict, name: str, allowed: frozenset) -> li
 
 def validate_generator_config(schema: dict) -> None:
     """Validate the `x-generator.mobile`, `x-generator.audit-log-storage` and
-    `x-generator.email-verification` blocks (bool `enabled` only, no unknown keys)."""
+    `x-generator.email-verification` blocks: a bool `enabled`, no unknown keys, and for `mobile` the
+    optional release settings (see docs/knowledge/mobile-executable.md)."""
     gen = schema.get('x-generator')
     if not isinstance(gen, dict):
         return
-    errors = _validate_enabled_only_block(gen, 'mobile', _MOBILE_GENERATOR_KEYS)
+    errors = _validate_mobile_block(gen)
     errors += _validate_enabled_only_block(gen, 'audit-log-storage', _AUDIT_LOG_STORAGE_GENERATOR_KEYS)
     errors += _validate_enabled_only_block(gen, 'email-verification', _EMAIL_VERIFICATION_GENERATOR_KEYS)
     if errors:

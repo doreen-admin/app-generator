@@ -23,6 +23,14 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   administrators use another role grants `audit_log` read to that role on the Permission screen.
 
 ### Added
+- **Release settings for the Expo app** (Issue #987). `x-generator.mobile` takes optional `slug`, `version`,
+  `android_package`, `ios_bundle_identifier`, `icon`, `splash`, `eas` (`project_id`, `owner`), `updates.enabled`,
+  `development_client` and `api_base_url` per build profile. The generator writes them to `mobile/app.json`, writes a
+  new `mobile/eas.json` (`preview` APK and `production` profiles, plus `development` when the development client is
+  on; EAS numbers the builds with `appVersionSource: remote` and `autoIncrement`), and adds `expo-dev-client`,
+  `expo-updates` or `expo-splash-screen` only when a setting needs it. A new `mobile/app.config.js` takes the display
+  name from `NEXT_PUBLIC_APP_TITLE`. With `enabled: true` alone the app is generated as before. See
+  `docs/knowledge/mobile-executable.md` ("Release settings").
 - **A dashboard widget filters like the entity list** (Issue #907). The widget editor shows the list's own filter panel
   for the data source: any column the list filters (free text included), a reference by its label, and a From / To day
   range for a date. Conditions are checked and converted by the list's `buildFilter`, so a value that does not fit is

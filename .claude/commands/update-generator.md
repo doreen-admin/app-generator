@@ -108,8 +108,8 @@ touches a path the mobile suite exercises. The decision is mechanical, not a jud
 `bash scripts/mobile_pw_gate_applies.sh` (default base `origin/develop`; pass another base ref if the
 branch forked elsewhere) prints `yes` or `no`, and prints `yes` when it cannot resolve the base. The paths
 are `mobile/**`, `code_generator/templates/mobile/**`, `code_generator/mobile_entities.py`,
-`code_generator/mobile_nav.py`, `code_generator/generate.py`, `code_generator/validate.py`,
-`code_generator/tests/fixtures/mobile_entity_e2e_gate/**`,
+`code_generator/mobile_nav.py`, `code_generator/mobile_release.py`, `code_generator/generate.py`,
+`code_generator/validate.py`, `code_generator/tests/fixtures/mobile_entity_e2e_gate/**`,
 `code_generator/tests/fixtures/scheduled_task_e2e_gate/**`, `scripts/compose_child_datagrid_e2e_fixture.py`,
 `scripts/run_mobile_entity_playwright.sh`, `scripts/mobile_pw_gate_applies.sh` and `.github/workflows/ci.yml`; the script holds the
 authoritative list. `build_context.py` is not on it (it holds no mobile logic).

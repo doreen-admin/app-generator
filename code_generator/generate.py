@@ -95,9 +95,10 @@ from validate import (
     validate_direct_attachment_prerequisite,
     validate_direct_attachment_reverse_fields,
     validate_write_once_stub_asymmetry,
-    validate_generator_config, mobile_generation_enabled, audit_log_storage_enabled,
+    validate_generator_config, mobile_generation_enabled, audit_log_storage_enabled, mobile_settings,
     SchemaValidationError,
 )
+import mobile_release
 from generators_doc import build_doc_entity_context, build_doc_index_context, convert_md_to_mdx
 from generators_openapi import build_entity_openapi, assemble_openapi_document
 from generators_test import (
@@ -608,6 +609,14 @@ def _write(path: Path, content: str) -> None:
     print(f'  Wrote {path}')
 
 
+def _write_bytes(path: Path, content: bytes) -> None:
+    """_write for a binary file (an image copied into the generated tree)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    _manifest.record_bytes(path, content, 'overwrite')
+    print(f'  Wrote {path}')
+
+
 _VERCEL_JSON_DEFAULTS = {
     '$schema': 'https://openapi.vercel.sh/vercel.json',
     'framework': 'nextjs',
@@ -1063,6 +1072,8 @@ def _validate_x_approval_combinations(
 _MOBILE_STATIC_TEMPLATES = [
     ('package.json.jinja2', 'package.json'),
     ('app.json.jinja2', 'app.json'),
+    ('app.config.js.jinja2', 'app.config.js'),
+    ('eas.json.jinja2', 'eas.json'),
     ('tsconfig.json.jinja2', 'tsconfig.json'),
     ('babel.config.js.jinja2', 'babel.config.js'),
     ('env.d.ts.jinja2', 'env.d.ts'),
@@ -1376,7 +1387,8 @@ def generate_mobile_target(
     mobile_specs: list | None = None, has_mention: bool = False, search_entity_types: list | None = None,
 ) -> None:
     """Render the Expo Router mobile/ project (footer tabs + drill-down)."""
-    app_name = 'Generated App'
+    release = mobile_settings(schema)
+    app_name = mobile_release.DEFAULT_APP_NAME
     messages = _read_messages(output_dir)
     has_scheduled_tasks = schema_declares_scheduled_tasks(schema)
     nav = build_mobile_nav(
@@ -1389,7 +1401,11 @@ def generate_mobile_target(
         locales = ['en'] + [loc for loc in locales if loc != 'en']
     ctx = {
         'app_name': app_name,
-        'app_slug': re.sub(r'[^a-z0-9]+', '-', app_name.lower()).strip('-'),
+        'app_slug': mobile_release.mobile_slug(release),
+        # Release settings of x-generator.mobile (Issue #987); see mobile_release.py.
+        'app_json': mobile_release.dump(mobile_release.build_app_json(release)).rstrip('\n'),
+        'eas_json': mobile_release.dump(mobile_release.build_eas_json(release)).rstrip('\n'),
+        **mobile_release.mobile_dependency_flags(release),
         'app_title_json': json.dumps(app_name),
         'tabs_json': json.dumps(nav['tabs'], indent=2, ensure_ascii=False),
         'search_tab_json': json.dumps(nav['search_tab'], indent=2, ensure_ascii=False) if has_search else 'null',
@@ -1432,6 +1448,21 @@ def generate_mobile_target(
             target.unlink()
     for tmpl_name, rel_out in _MOBILE_STATIC_TEMPLATES:
         _write(mobile_dir / rel_out, _render(env, f'mobile/{tmpl_name}', ctx))
+    # Icon and splash images: copied from the repository path x-generator.mobile names, else removed.
+    splash = release.get('splash') or {}
+    for source, rel_out in ((release.get('icon'), mobile_release.ICON_ASSET),
+                            (splash.get('image'), mobile_release.SPLASH_ASSET)):
+        target = mobile_dir / rel_out
+        if source:
+            src = output_dir / source
+            if not src.is_file():
+                raise SchemaValidationError(
+                    f"x-generator.mobile names the image {source!r}, but {src} does not exist "
+                    "(paths are relative to the repository root)."
+                )
+            _write_bytes(target, src.read_bytes())
+        elif target.exists():
+            target.unlink()
     # The list panel's state and query logic is the Web's own module, copied unchanged so the
     # Web and Expo lists cannot disagree on what a sort, a filter or the search box means.
     _write(mobile_dir / 'lib' / '_list_query.ts',
