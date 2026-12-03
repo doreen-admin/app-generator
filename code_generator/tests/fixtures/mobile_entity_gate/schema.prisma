@@ -78,6 +78,12 @@ model mobile_note {
   @@index([title])
   @@index([status])
   @@index([priority])
+  // Every column kind stays searchable in the list panel (Issue #901: a list
+  // sorts and filters only by an indexed column, or an enum / boolean one).
+  @@index([details])
+  @@index([reference])
+  @@index([amount])
+  @@index([due_on])
   @@index([creator_id])
   @@index([updater_id])
 }

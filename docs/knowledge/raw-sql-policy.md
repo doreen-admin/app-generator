@@ -55,6 +55,10 @@ A handful of statements have no Prisma query-builder equivalent at all:
   (`lib/<entity>/service_scheduled.ts`, from `service_scheduled.ts.jinja2`'s
   scheduled-task claim path) — `pg_advisory_xact_lock(...)`, with the row id bound via
   `${row.id}`.
+- **A transaction-local setting** (`lib/_list_query_timeout.ts`, Issue #901) —
+  `set_config('statement_timeout', ${value}, true)` before a list query that
+  filters or sorts by an unindexed enum / boolean column; the timeout is bound
+  via `${}`.
 
 Each of these is a tagged-template call, listed with a reason in
 `code_generator/check_generated_allowlist.yaml` (the scheduled-task lock is

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { router } from 'expo-router';
 import { View, Text, TextInput, Pressable, StyleSheet } from 'react-native';
 import { setTokens } from '@/lib/token-storage';
+import { APP_TITLE } from '@/lib/nav';
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL ?? '';
 
@@ -64,7 +65,7 @@ export default function LoginScreen() {
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>{{ app_name }}</Text>
+      <Text style={styles.title}>{APP_TITLE}</Text>
       <Text style={styles.label}>Email</Text>
       <TextInput
         style={styles.input}

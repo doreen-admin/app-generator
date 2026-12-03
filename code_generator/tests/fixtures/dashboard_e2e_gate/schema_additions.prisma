@@ -70,6 +70,11 @@ model dg_ticket {
   updater         user           @relation("DgTicketUpdater", fields: [updater_id], references: [id])
   @@index([title])
   @@index([status])
+  // A column of every filter kind stays filterable: since Issue #901 a list (and
+  // a dashboard widget filter) searches only indexed columns, or enum / boolean ones.
+  @@index([points])
+  @@index([amount])
+  @@index([due_on])
   @@index([project_id])
   @@index([milestone_id])
   @@index([organization_id])

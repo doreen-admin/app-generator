@@ -199,6 +199,7 @@ Every model that has any of the following columns **must** declare a matching `@
 | `organization_id` | Filters on this column scope rows to organizations the user belongs to. |
 | every FK column (auto-detected from `@relation(..., fields: [col], ...)`) | Every foreign key is essentially always a join/filter target — bridge/relation columns are covered automatically, not just the three hardcoded hot columns above. |
 | every column exposed for filtering/sorting in generated UI (`x-display.table`, or `x-filter-values`), except an enum- or boolean-typed one | Issue #726: a `WHERE`/`ORDER BY` on a column shown in a generated list view, or referenced by an `x-filter-values` row restriction, has the same full-table-scan risk as an unindexed FK. Enum and boolean columns are exempt from this requirement — a demo-simplicity choice, not a claim that these columns can't benefit from an index — but declaring one anyway is still allowed. See below. |
+| the **target** labelField column of a relation another entity reads through, except an enum- or boolean-typed one or `id` | Issue #900: a list filters and sorts a relation column shown in its `x-display.table` (many-to-one or one-to-one selector) by the related row's labelField (`RELATION_FILTER_FIELDS`), and a many-to-many picker (`x-outputType: list`) shows it. That query runs on the *target* table, so the target column needs its own index even when the target's own list does not show it. See "Relation label indexing" below. |
 
 Postgres does not auto-index foreign-key columns, and it never auto-indexes a plain scalar/enum column regardless of how the application queries it. The code generator runs `validate_prisma_indexes()` before generation and will refuse to proceed if any required index is missing — this fails fast rather than silently shipping a slow query.
 
@@ -223,6 +224,31 @@ Three exclusions, all automatic:
 - **Enum and boolean columns.** A column whose Prisma type is a native enum (`_prisma_native_enum_type` on the JSON-schema property) or `Boolean` is excluded from the required set (`_index_exempt_column()`) — a demo-simplicity decision, not a technical claim that these columns never benefit from an index. Load-test measurement found that actual selectivity of the filtered value, not the column's type, determines whether an index helps, and that an enum or boolean column can still see a substantial win (e.g. filtering a minority value); a schema author who wants that benefit may still declare `@@index([col])` on such a column (e.g. as the leftmost column of a composite index) — the exclusion only relaxes the *requirement*, and existing indexes on enum/boolean columns are unaffected.
 
 `derive_ui_exposed_index_columns()` (and, by extension, `validate_prisma_indexes()`'s UI-derived half and `add_required_indexes.py`'s UI-derived additions) requires the **expanded intermediate schema** (`code_generator/.generated/json_schema.yaml`, the same input `generate.py` itself consumes), not the hand-authored `code_generator/json_schema.yaml` source directly. The hand-authored form declares a many-to-one relationship as a bare property (e.g. `role: {$ref: '#/definitions/role'}`); `build_user_schema.py` expands that into the real FK scalar column (`role_id`) the relation-exclusion logic above depends on. Feeding the hand-authored form in would misidentify a relation-display column as a plain scalar column and try to index a Prisma relation *field* — not a valid index.
+
+### Relation label indexing (Issue #900)
+
+`derive_fk_label_index_columns()` (`code_generator/validate.py`) adds, per
+target model, the labelField column of:
+
+- every many-to-one or one-to-one (selector) relation column an entity's
+  `x-display.table` shows (`project`, backed by `project_id`) — the list
+  filters and sorts it by `project.<labelField>`;
+- every many-to-many relation (`x-relationships`, `type: many-to-many`) whose
+  array property is drawn as a picker (`x-outputType: list`). No filter reads
+  this one yet; indexing ahead of one costs nothing.
+
+Only a single, undotted labelField counts (`name`, not `approver_role.name`
+or `[entity_name, approver_role.name]`); a relation without `labelField`
+means `name`. The column is skipped when it is `id`, enum- or boolean-typed on
+the target, or not a column of the target model (a virtual label). Like the
+Issue #726 rule, it reads the expanded intermediate schema. A missing index
+fails `generate-code` with a message naming Issue #900;
+`python3 scripts/add_required_indexes.py` adds it. An app that adopts this
+version writes the migration for the indexes the script adds, at its next
+scheduled deploy.
+
+An index of its own also decides whether a list may search a column at all
+(Issue #901): see `docs/knowledge/list-filter-sort-column-type-dispatch.md`.
 
 ### Relationship to Issue #742 (composite indexes)
 

@@ -92,14 +92,63 @@ display formatting), because `generate.py` snapshots the render context
 `getters.ts.jinja2` uses before `page_list_context()` ever runs for a
 given entity; a value added there would never reach `getters.ts`.
 
-## What is explicitly out of scope
+## Which columns a list may search (Issue #901)
 
-- A relation column's labelField index: today, the relation *target's*
-  labelField column (e.g. `approval_flow.entity_name`) is indexed only if
-  it happens to also be independently UI-exposed on the target's own list
-  page (the existing UI-exposed-index rule) — nothing derives an index
-  specifically because a *different* entity's relation-filter now queries
-  through it. A relation-filter query against a target column with no
-  independent index falls back to a sequential scan on the target table
-  under load; this is a correctness-unaffected, performance-only gap, not
-  covered by this change.
+`FILTERABLE_FIELDS` / `SORTABLE_FIELDS` used to hold every scalar column of
+the entity, so `GET /api/{entity}?f.<column>=` could filter, and `sort=`
+order, by a column with no index and no UI control. Both now hold only the
+columns the database can search through an index, decided at generate time by
+`_searchable_columns()` (`code_generator/build_context.py`):
+
+1. **Enum and boolean columns** stay searchable with or without an index (the
+   Issue #726 exemption, unchanged). The statement timeout below bounds a scan
+   on one.
+2. **Relation label columns** another entity reads through are indexed by the
+   Issue #900 rule (`docs/knowledge/prisma-schema-conventions.md`, "Relation
+   label indexing"); generation fails without the index, so rule 3 covers them.
+3. **Every other column** only when `prisma/schema.prisma` gives it an index
+   of its own: `@id`, a field-level `@unique`, or the leftmost column of an
+   `@@unique([...])` or a B-tree `@@index([...])`. A trailing column of a
+   composite index does not count, and neither does a `type: Gin` / `Gist` /
+   `Hash` / `Brin` index. `created_at` and `updated_at` follow this rule too.
+
+The index facts come from the parsed Prisma schema
+(`PrismaModel.indexed_columns()` in `code_generator/schema_deriver.py`,
+registered with `set_prisma_models()`). No schema key is involved: to make a
+column searchable, write `@@index([column])`.
+
+The narrowed set is the one source for everything that sorts or filters a
+list: the REST route and the Server Action (`buildFilter` / `buildOrderBy`
+drop any other field), the Web list panel (`listQuery`), the mobile list panel,
+the dashboard widget filter (`dashboard_filter_spec`) and the OpenAPI
+`sort` / `f.<field>` parameters. Relation display columns
+(`RELATION_FILTER_FIELDS`) and the trigram search box are unaffected.
+
+`generate-code` prints, after the entity loop, every entity's columns that are
+not searchable for want of an index (`List search: ...`), so a review can see
+what a schema change removes from search. For this repository's default schema
+the list is `created_at` and `updated_at` on `user`, `setting`, `role`,
+`organization`, `permission`, `approval_flow`, `dashboard` and `app_setting`,
+plus `app_setting.scheduled_task_stuck_after_minutes` and
+`app_setting.scheduled_task_recheck_minutes`. Consumer apps lose search on the
+same kind of column; the list is in their own `generate-code` output.
+
+### The statement timeout (query-side safeguard)
+
+An enum or boolean column with no index is still searchable (rule 1), so a
+filter on a rare value or a sort by it can scan the whole table. For such a
+request the generated `get{Entity}Page()` runs its two queries (rows and
+count) one after the other in a transaction whose `statement_timeout` is
+`UNINDEXED_SEARCH_TIMEOUT_MS` (5 s), set with `set_config(..., true)` so it
+ends with the transaction (`lib/_list_query_timeout.ts`). A cancelled query
+answers `400` ("The search took too long ..."), an `ApiError`. The entity's
+unindexed enum / boolean columns are `UNINDEXED_SEARCH_FIELDS` in its
+`getters_internal.ts`; an entity with none (or a request that touches none)
+keeps the two independent queries described in
+`docs/knowledge/performance-improvements.md`, outside any transaction. A filter
+with an empty value does not count as touching the column, matching
+`buildFilter`, which drops it.
+
+No row cap beyond `MAX_PAGE_SIZE` and no "first filter required" rule were
+added: the timeout is what bounds the exempt columns, and a required filter
+would break the unfiltered list every screen opens with.

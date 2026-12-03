@@ -2,7 +2,9 @@
    pinned together because the entity screens call hooks that Web shares and that need React 19
    (lib/<entity>/use_entity_form.ts starts an async transition, which React 18 types reject);
    Expo SDK 51 shipped React 18.2. Bump the whole set with `npx expo install --fix`, never one
-   package alone. @playwright/test is not part of the SDK and is pinned for mobile/e2e. #}
+   package alone. expo-dev-client, expo-splash-screen and expo-updates are added only when
+   x-generator.mobile asks for them (mobile_release.mobile_dependency_flags, Issue #987).
+   @playwright/test is not part of the SDK and is pinned for mobile/e2e. #}
 {
   "name": "{{ app_slug }}-mobile",
   "version": "1.0.0",
@@ -22,6 +24,9 @@
     "@expo/vector-icons": "^15.0.2",
     "expo": "~58.0.16",
     "expo-constants": "~58.0.12",
+{% if has_dev_client %}
+    "expo-dev-client": "~58.0.21",
+{% endif %}
 {% if has_attachment or has_bridge_attachment %}
     "expo-document-picker": "~58.0.4",
 {% endif %}
@@ -30,7 +35,13 @@
     "expo-local-authentication": "~58.0.2",
     "expo-router": "~58.0.24",
     "expo-secure-store": "~58.0.2",
+{% if has_splash %}
+    "expo-splash-screen": "~58.0.14",
+{% endif %}
     "expo-status-bar": "~58.0.3",
+{% if has_updates %}
+    "expo-updates": "~58.0.22",
+{% endif %}
 {% if has_payment %}
     "expo-web-browser": "~58.0.6",
 {% endif %}

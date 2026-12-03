@@ -232,6 +232,10 @@ ALLOWLIST: list[tuple[str, str, str]] = [
     (r'lib/approval_request/actions\.ts', r'(?:approve|reject|withdraw)ApprovalRequest',
      'Thin wrappers over actions_core.ts, which resolves the session user and asserts approver role / '
      'order / requestor ownership and organization before any write.'),
+    (r'app/\[locale\]/scheduled_task_run/actions\.ts', r'(?:rerunScheduledTask|resolveScheduledTaskRun|skipScheduledTask)',
+     'Thin wrappers over the module-private run(), which calls getScheduledTaskOperatorId() (session user holding '
+     'the ScheduledTaskRunner role) and returns FORBIDDEN before performOperatorAction writes anything. Reached by '
+     'the scan through the payment_gate fixture, which declares the reserved payment_reconciliation task.'),
     (r'app/\[locale\]/search/actions\.ts', r'searchEntities',
      'Session actor; buildSearchQuery re-derives that actor\'s per-entity read permission rows.'),
     (r'lib/dashboard/aggregate\.ts', r'aggregateForWidget',

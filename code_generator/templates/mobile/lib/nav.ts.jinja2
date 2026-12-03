@@ -1,6 +1,8 @@
 // Generated from the same navigation source as the desktop sidebar
 // (x-nav / x-nav-groups). Do not edit by hand.
 
+import Constants from 'expo-constants';
+
 export type IconRef = {
   family: 'MaterialIcons' | 'MaterialCommunityIcons';
   name: string;
@@ -38,7 +40,8 @@ export type SearchTab = {
   icon: IconRef;
 };
 
-export const APP_TITLE = {{ app_title_json }};
+/** The app's display name: app.config.js sets it from NEXT_PUBLIC_APP_TITLE, else app.json's name. */
+export const APP_TITLE: string = Constants.expoConfig?.name || {{ app_title_json }};
 
 /** Footer tabs: the desktop sidebar's root level, in the same order. */
 export const NAV_TABS: NavNode[] = {{ tabs_json }};

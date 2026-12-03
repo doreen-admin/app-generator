@@ -95,9 +95,10 @@ from validate import (
     validate_direct_attachment_prerequisite,
     validate_direct_attachment_reverse_fields,
     validate_write_once_stub_asymmetry,
-    validate_generator_config, mobile_generation_enabled, audit_log_storage_enabled,
+    validate_generator_config, mobile_generation_enabled, audit_log_storage_enabled, mobile_settings,
     SchemaValidationError,
 )
+import mobile_release
 from generators_doc import build_doc_entity_context, build_doc_index_context, convert_md_to_mdx
 from generators_openapi import build_entity_openapi, assemble_openapi_document
 from generators_test import (
@@ -333,7 +334,10 @@ _PAYABLE_PRISMA = """// x-payment record lifecycle (generated when any entity de
 // permanent payment record). A record that is never paid is deleted together
 // with its row here. entity_name/record_id point at the paying entity's row by
 // value, deliberately without a foreign key, because the table serves every
-// x-payment entity at once. See lib/payment/.
+// x-payment entity at once. expires_at is when the Checkout Session stops
+// being payable (null until a session is attached); the reserved
+// `payment_reconciliation` scheduled task settles pending rows past it whose
+// webhook never arrived. See lib/payment/.
 enum PayableStatus {
   pending
   paid
@@ -349,11 +353,20 @@ model payable {
   currency                   String        @default("usd")
   created_at                 DateTime      @default(now()) @db.Timestamptz(0)
   paid_at                    DateTime?     @db.Timestamptz(0)
+  expires_at                 DateTime?     @db.Timestamptz(0)
 
   @@unique([entity_name, record_id])
-  @@index([status])
+  @@index([status, expires_at])
 }
 """
+
+# The region inject_payable_into_schema() owns: from the header comment (or,
+# in a schema that dropped the comment, the enum) through the end of the
+# `model payable` block.
+_PAYABLE_REGION = re.compile(
+    r'(?:// x-payment record lifecycle[^\n]*\n(?://[^\n]*\n)*)?'
+    r'enum PayableStatus \{[^}]*\}\s*model payable \{[^}]*\}\n?',
+)
 
 
 def inject_payable_into_schema(schema_prisma_path: Path) -> None:
@@ -369,6 +382,21 @@ def inject_payable_into_schema(schema_prisma_path: Path) -> None:
         return
     content = schema_prisma_path.read_text()
     if 'model payable {' in content:
+        # A schema.prisma written by an earlier generator carries an older
+        # payable model (before Issue #789 it had no expires_at). Replace the
+        # generated region so the column and index reach existing apps; the
+        # consumer writes the migration, as for the first injection.
+        if _PAYABLE_PRISMA in content:
+            return
+        updated, count = _PAYABLE_REGION.subn(lambda _m: _PAYABLE_PRISMA, content, count=1)
+        if count == 0:
+            raise SystemExit(
+                'prisma/schema.prisma declares `model payable` in a shape generate.py does not '
+                'recognise (it expects the generated PayableStatus enum followed by the model). '
+                'Remove the hand-written payable model and enum and re-run generate-code.'
+            )
+        schema_prisma_path.write_text(updated)
+        print('  Updated payable model → prisma/schema.prisma')
         return
     schema_prisma_path.write_text(content.rstrip('\n') + '\n\n' + _PAYABLE_PRISMA)
     print('  Injected payable model → prisma/schema.prisma')
@@ -605,6 +633,14 @@ def _write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding='utf-8')
     _manifest.record(path, content, 'overwrite')
+    print(f'  Wrote {path}')
+
+
+def _write_bytes(path: Path, content: bytes) -> None:
+    """_write for a binary file (an image copied into the generated tree)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    _manifest.record_bytes(path, content, 'overwrite')
     print(f'  Wrote {path}')
 
 
@@ -1063,6 +1099,8 @@ def _validate_x_approval_combinations(
 _MOBILE_STATIC_TEMPLATES = [
     ('package.json.jinja2', 'package.json'),
     ('app.json.jinja2', 'app.json'),
+    ('app.config.js.jinja2', 'app.config.js'),
+    ('eas.json.jinja2', 'eas.json'),
     ('tsconfig.json.jinja2', 'tsconfig.json'),
     ('babel.config.js.jinja2', 'babel.config.js'),
     ('env.d.ts.jinja2', 'env.d.ts'),
@@ -1376,7 +1414,8 @@ def generate_mobile_target(
     mobile_specs: list | None = None, has_mention: bool = False, search_entity_types: list | None = None,
 ) -> None:
     """Render the Expo Router mobile/ project (footer tabs + drill-down)."""
-    app_name = 'Generated App'
+    release = mobile_settings(schema)
+    app_name = mobile_release.DEFAULT_APP_NAME
     messages = _read_messages(output_dir)
     has_scheduled_tasks = schema_declares_scheduled_tasks(schema)
     nav = build_mobile_nav(
@@ -1389,7 +1428,11 @@ def generate_mobile_target(
         locales = ['en'] + [loc for loc in locales if loc != 'en']
     ctx = {
         'app_name': app_name,
-        'app_slug': re.sub(r'[^a-z0-9]+', '-', app_name.lower()).strip('-'),
+        'app_slug': mobile_release.mobile_slug(release),
+        # Release settings of x-generator.mobile (Issue #987); see mobile_release.py.
+        'app_json': mobile_release.dump(mobile_release.build_app_json(release)).rstrip('\n'),
+        'eas_json': mobile_release.dump(mobile_release.build_eas_json(release)).rstrip('\n'),
+        **mobile_release.mobile_dependency_flags(release),
         'app_title_json': json.dumps(app_name),
         'tabs_json': json.dumps(nav['tabs'], indent=2, ensure_ascii=False),
         'search_tab_json': json.dumps(nav['search_tab'], indent=2, ensure_ascii=False) if has_search else 'null',
@@ -1432,6 +1475,21 @@ def generate_mobile_target(
             target.unlink()
     for tmpl_name, rel_out in _MOBILE_STATIC_TEMPLATES:
         _write(mobile_dir / rel_out, _render(env, f'mobile/{tmpl_name}', ctx))
+    # Icon and splash images: copied from the repository path x-generator.mobile names, else removed.
+    splash = release.get('splash') or {}
+    for source, rel_out in ((release.get('icon'), mobile_release.ICON_ASSET),
+                            (splash.get('image'), mobile_release.SPLASH_ASSET)):
+        target = mobile_dir / rel_out
+        if source:
+            src = output_dir / source
+            if not src.is_file():
+                raise SchemaValidationError(
+                    f"x-generator.mobile names the image {source!r}, but {src} does not exist "
+                    "(paths are relative to the repository root)."
+                )
+            _write_bytes(target, src.read_bytes())
+        elif target.exists():
+            target.unlink()
     # The list panel's state and query logic is the Web's own module, copied unchanged so the
     # Web and Expo lists cannot disagree on what a sort, a filter or the search box means.
     _write(mobile_dir / 'lib' / '_list_query.ts',
@@ -1676,6 +1734,9 @@ def generate(schema_path: str, output_dir: str) -> None:
 
     # Per-entity record lookups for the mention candidate search (lib/mention/record_org.ts).
     mention_record_resolvers: list[str] = []
+    # Issue #901: per entity, the scalar columns its list no longer sorts or
+    # filters by because they have no index; reported after the loop.
+    unsearchable_columns: list[tuple[str, list[str]]] = []
 
     doc_dir = out / 'docs' / 'generated'
     entity_doc_summaries: list[dict] = []
@@ -1763,6 +1824,8 @@ def generate(schema_path: str, output_dir: str) -> None:
 
         # Base context for all other generators
         ctx = build_context(entity, schema, has_reactions=bool(named_constants))
+        if ctx.get('sort_filter_unindexed_fields'):
+            unsearchable_columns.append((parent, list(ctx['sort_filter_unindexed_fields'])))
         if ctx.get('mention_record_resolver'):
             mention_record_resolvers.append(ctx['mention_record_resolver'])
         # List panel search box: the entity's search trigram columns (a search target)
@@ -2938,6 +3001,10 @@ def generate(schema_path: str, output_dir: str) -> None:
             ('payment_stripe_client.ts.jinja2', 'stripe_client.ts'),
             ('payment_fake_stripe.ts.jinja2', 'fake_stripe.ts'),
             ('payment_webhook_dispatch.ts.jinja2', 'payment_webhook_dispatch.ts'),
+            # Issue #789: what the reserved `payment_reconciliation` scheduled
+            # task runs. Emitted with the rest of the lifecycle whether or not
+            # the task is declared, so the module always type-checks.
+            ('payment_reconcile.ts.jinja2', 'reconcile.ts'),
         ):
             _write(out / 'lib' / 'payment' / _pay_out, _render(env, _pay_tpl, _payment_ctx))
         print(f'  Payment lifecycle → lib/payment/ ({len(payment_entities)} entities)')
@@ -4061,6 +4128,16 @@ def generate(schema_path: str, output_dir: str) -> None:
     # touched by update_i18n_and_config above are intentionally not listed.
     manifest_path = _manifest.write(out, schema_path)
     print(f'\nWrote manifest: {manifest_path} ({len(_manifest)} files)')
+
+    if unsearchable_columns:
+        # Issue #901: a list sorts and filters only by a column with an index of
+        # its own (or an enum / boolean column). Printed every run so a schema
+        # change that drops a column from search shows up in the gate log.
+        print('\nList search: columns without an index are not sortable or filterable '
+              '(add @@index([col]) to schema.prisma to make one searchable; '
+              'docs/knowledge/list-filter-sort-column-type-dispatch.md):')
+        for _entity_name, _cols in unsearchable_columns:
+            print(f"  {_entity_name}: {', '.join(_cols)}")
 
     if _handwritten_notices:
         bar = '=' * 72

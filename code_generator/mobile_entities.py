@@ -741,10 +741,16 @@ def build_mobile_entity_spec(ctx: dict, validation_ctx: dict, title, api_entitie
     # the relation name (`room_type`, not `room_type_id`). Those columns are list-only entries that
     # the form never draws, and they take the same text control the Web list panel gives them.
     # Internal bridge FK columns (`approvable_id`, `attachable_id`, ...) stay out of the panel, as on the Web.
+    # Only what the REST allow-list accepts (`sort_filter_fields`): since Issue #901 a column with no
+    # index of its own (other than an enum or boolean one) is not sortable or filterable.
     panel_excluded = set(ctx.get('sort_filter_panel_excluded') or [])
-    sort_keys = [k for k in scalar_keys if k not in panel_excluded]
+    # (A hand-built context without the key, in a unit test, narrows nothing.)
+    _allowed = ctx.get('sort_filter_fields')
+    searchable = None if _allowed is None else set(_allowed)
+    sort_keys = [k for k in scalar_keys if k not in panel_excluded and (searchable is None or k in searchable)]
     filter_keys = [f['key'] for f in fields
-                   if f['kind'] in _FILTERABLE_KINDS and not f.get('write_only') and f['key'] not in panel_excluded]
+                   if f['kind'] in _FILTERABLE_KINDS and not f.get('write_only') and f['key'] not in panel_excluded
+                   and (searchable is None or f['key'] in searchable)]
     fk_names = {f['key'] for f in fields if f['kind'] == KIND_RELATION}
     relation_columns = []
     for relation, _label_column in ctx.get('sort_filter_relation_fields') or []:

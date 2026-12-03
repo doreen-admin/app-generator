@@ -313,6 +313,41 @@ def _is_date_field(defn: dict) -> bool:
     return _get_actual_type(defn) == 'string' and defn.get('format') in ('date', 'date-time', 'time')
 
 
+def _prisma_indexed_columns(model_name: str) -> set | None:
+    """Columns of `model_name` an index serves on their own (PrismaModel.
+    indexed_columns(): `@id`, `@unique`, leftmost of `@@unique`/`@@index`),
+    or None when no Prisma model is registered for it (a unit test that calls
+    build_context() without set_prisma_models(); generate.py always
+    registers the parsed schema.prisma first)."""
+    pm = _prisma_models.get(model_name)
+    return pm.indexed_columns() if pm is not None else None
+
+
+def _searchable_columns(model_name: str, columns: list, props: dict) -> list:
+    """Issue #901 (design Rules 1-3): the columns of `columns` the list may
+    sort and filter by.
+
+      1. an enum- or boolean-typed column, indexed or not (the Issue #726
+         exemption; the list query's statement timeout bounds a scan on one);
+      2. a relation label column another entity reads through (Issue #900) --
+         validate_prisma_indexes() already refused generation unless it has an
+         index, so rule 3 covers it;
+      3. any other column only when schema.prisma gives it an index of its own
+         (`@id`, `@unique`, or the leftmost column of an `@@unique` / B-tree
+         `@@index`).
+
+    `created_at` / `updated_at` are DateTime columns and follow rule 3.
+    Without a registered Prisma model nothing is narrowed (see
+    _prisma_indexed_columns)."""
+    indexed = _prisma_indexed_columns(model_name)
+    if indexed is None:
+        return list(columns)
+    return [
+        c for c in columns
+        if c in indexed or _column_filter_kind(props.get(c, {})) in ('enum', 'boolean')
+    ]
+
+
 def _column_filter_kind(prop: dict) -> str:
     """Prisma clause-shape kind for buildFilter/buildOrderBy's runtime dispatch
     (app-generator#753): a plain 'contains' filter crashes against a native
@@ -401,6 +436,10 @@ def select_filter_sort_representatives(entities: list, schema: dict) -> dict:
                 continue
             kind = _column_filter_kind(defn)
             if kind in selected:
+                continue
+            # Issue #901: a column the list may not search would only show its
+            # filter being dropped; pick one the allow-list accepts.
+            if not _searchable_columns(model, [prop], filtered_props):
                 continue
             selected[kind] = {
                 'entity': parent,
@@ -3316,6 +3355,19 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
             _scalar_props.append(_extra)
     if has_assignee_id and 'assignee_id' not in _scalar_props:
         _scalar_props.append('assignee_id')
+    # Issue #901: only a column the database can search through an index is
+    # sortable/filterable -- in the REST allow-list and therefore in every
+    # panel built from it (Web, mobile, dashboard filters, OpenAPI). See
+    # _searchable_columns().
+    _all_scalar_props = list(_scalar_props)
+    _scalar_props = _searchable_columns(model, _scalar_props, filtered_props)
+    sort_filter_unindexed_fields = [c for c in _all_scalar_props if c not in _scalar_props]
+    # Index-exempt (enum / boolean) columns searched without an index: the list
+    # query runs under a statement timeout when a request filters or sorts by
+    # one (getters_internal.ts.jinja2, UNINDEXED_SEARCH_FIELDS).
+    _indexed_here = _prisma_indexed_columns(model)
+    unindexed_search_fields = [c for c in _scalar_props if _indexed_here is not None and c not in _indexed_here]
+    unindexed_search_fields_quoted = ', '.join(f"'{c}'" for c in unindexed_search_fields)
     sortable_fields_quoted = ', '.join(f"'{c}'" for c in _scalar_props)
     filterable_fields_quoted = sortable_fields_quoted
 
@@ -5133,6 +5185,11 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
         # SAME source getters.ts.jinja2 renders from, instead of a second,
         # independently-derived guess that could drift out of sync with it.
         sort_filter_fields=_scalar_props,
+        # Issue #901: scalar columns left out of the allow-list for want of an
+        # index (generate.py prints them after the entity loop), and the exempt
+        # enum/boolean columns searched without one.
+        sort_filter_unindexed_fields=sort_filter_unindexed_fields,
+        unindexed_search_fields_quoted=unindexed_search_fields_quoted,
         sort_filter_field_kinds=_field_kinds,
         sort_filter_relation_fields=_relation_filter_fields,
         sort_filter_enum_members=_enum_members,

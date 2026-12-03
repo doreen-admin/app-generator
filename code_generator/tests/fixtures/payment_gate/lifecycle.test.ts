@@ -13,6 +13,7 @@ import { stripe as paymentStripe } from '../lib/payment/stripe_client';
 import { fakeStripe } from '../lib/payment/fake_stripe';
 import { startPaymentCheckout, expirePendingCheckout, retrievePaidSession, cancelToken } from '../lib/payment/checkout';
 import { dispatchPaymentEvent, removeUnpaidPayable, confirmPaidSession } from '../lib/payment/payment_webhook_dispatch';
+import { reconcilePendingPayments, RECONCILE_BATCH_SIZE } from '../lib/payment/reconcile';
 
 // The generated paid_widget quantity hook is write-once and defaults to 1; a
 // consumer edits it. This wrapper runs the real generated default unless a
@@ -593,5 +594,131 @@ describe('choosing the Stripe client (PAYMENT_FAKE_STRIPE)', () => {
     vi.stubEnv('VERCEL_ENV', 'preview');
     vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_abc');
     expect(realCreate()).toBe(fakeStripe.checkout.sessions.create);
+  });
+});
+
+describe('reconciling records whose webhook never arrived (Issue #789)', () => {
+  const AFTER_EXPIRY = () => new Date(Date.now() + 40 * 60 * 1000);
+
+  it('stores when the session stops being payable', async () => {
+    await createProvisional('paid_widget', 'w1');
+    await startPaymentCheckout('paid_widget', 'w1');
+    const expiresAt = db.payable[0].expires_at as Date;
+    expect(expiresAt.getTime() / 1000).toBe(stripeState.created[0].expires_at);
+  });
+
+  it('leaves a session that has not expired yet alone', async () => {
+    await createProvisional('paid_widget', 'w1');
+    await startPaymentCheckout('paid_widget', 'w1');
+    const summary = await reconcilePendingPayments();
+    expect(summary.scanned).toBe(0);
+    expect(db.payable[0].status).toBe('pending');
+    expect(db.paid_widget).toHaveLength(1);
+  });
+
+  it('removes the record of a session Stripe reports expired, through the entity delete function', async () => {
+    await createProvisional('paid_widget', 'w1');
+    await startPaymentCheckout('paid_widget', 'w1');
+    stripeState.sessions.get('cs_test_1')!.status = 'expired';
+
+    const summary = await reconcilePendingPayments(AFTER_EXPIRY());
+    expect(summary).toEqual({ scanned: 1, confirmed: 0, removed: 1, left: 0, failed: 0 });
+    expect(afterDeleteRan).toEqual(['paid_widget:w1']);
+    expect(db.paid_widget).toHaveLength(0);
+    expect(db.payable).toHaveLength(0);
+  });
+
+  it('confirms a paid session whose completed webhook was lost, and keeps the record', async () => {
+    await createProvisional('paid_widget', 'w1');
+    await startPaymentCheckout('paid_widget', 'w1');
+    stripePays('cs_test_1');
+
+    const summary = await reconcilePendingPayments(AFTER_EXPIRY());
+    expect(summary.confirmed).toBe(1);
+    expect(db.payable[0].status).toBe('paid');
+    expect(db.paid_widget).toHaveLength(1);
+    expect(afterDeleteRan).toEqual([]);
+  });
+
+  it('expires a session Stripe still reports open after its expiry, then removes the record', async () => {
+    await createProvisional('paid_widget', 'w1');
+    await startPaymentCheckout('paid_widget', 'w1');
+
+    const summary = await reconcilePendingPayments(AFTER_EXPIRY());
+    expect(summary.removed).toBe(1);
+    expect(stripeState.expired).toEqual(['cs_test_1']);
+    expect(db.paid_widget).toHaveLength(0);
+  });
+
+  it('leaves a record when Stripe does not close the open session', async () => {
+    await createProvisional('paid_widget', 'w1');
+    await startPaymentCheckout('paid_widget', 'w1');
+    stripeState.expireLeavesOpen = true;
+
+    const summary = await reconcilePendingPayments(AFTER_EXPIRY());
+    expect(summary.left).toBe(1);
+    expect(db.payable[0].status).toBe('pending');
+    expect(db.paid_widget).toHaveLength(1);
+  });
+
+  it('leaves a completed session whose delayed payment is still processing', async () => {
+    await createProvisional('paid_widget', 'w1');
+    await startPaymentCheckout('paid_widget', 'w1');
+    Object.assign(stripeState.sessions.get('cs_test_1')!, { status: 'complete', payment_status: 'unpaid' });
+
+    const summary = await reconcilePendingPayments(AFTER_EXPIRY());
+    expect(summary.left).toBe(1);
+    expect(db.payable[0].status).toBe('pending');
+    expect(db.paid_widget).toHaveLength(1);
+  });
+
+  it('logs and counts a session Stripe does not know, deleting nothing', async () => {
+    await createProvisional('paid_widget', 'w1');
+    await startPaymentCheckout('paid_widget', 'w1');
+    stripeState.sessions.delete('cs_test_1');
+
+    const summary = await reconcilePendingPayments(AFTER_EXPIRY());
+    expect(summary.failed).toBe(1);
+    expect(db.payable).toHaveLength(1);
+    expect(db.paid_widget).toHaveLength(1);
+  });
+
+  it('releases a record whose Checkout was never created, once a whole session lifetime has passed', async () => {
+    await createProvisional('paid_widget', 'w1'); // placeholder session id, no expires_at
+    expect((await reconcilePendingPayments()).scanned).toBe(0); // a create may still be in flight
+
+    const summary = await reconcilePendingPayments(AFTER_EXPIRY());
+    expect(summary.removed).toBe(1);
+    expect(stripeState.created).toHaveLength(0);
+    expect(db.paid_widget).toHaveLength(0);
+  });
+
+  it('never touches a paid row, however old', async () => {
+    await createProvisional('paid_widget', 'w1');
+    await startPaymentCheckout('paid_widget', 'w1');
+    await dispatchPaymentEvent(paid('cs_test_1'));
+
+    const summary = await reconcilePendingPayments(AFTER_EXPIRY());
+    expect(summary.scanned).toBe(0);
+    expect(db.payable[0].status).toBe('paid');
+  });
+
+  it('does nothing more when the webhook settles the record afterwards', async () => {
+    await createProvisional('paid_widget', 'w1');
+    await startPaymentCheckout('paid_widget', 'w1');
+    stripeState.sessions.get('cs_test_1')!.status = 'expired';
+    await reconcilePendingPayments(AFTER_EXPIRY());
+    await dispatchPaymentEvent(expired('cs_test_1'));
+    expect(afterDeleteRan).toEqual(['paid_widget:w1']);
+  });
+
+  it('works through more rows than one batch in a single run', async () => {
+    const count = RECONCILE_BATCH_SIZE + 3;
+    for (let i = 0; i < count; i += 1) {
+      await createProvisional('paid_gadget', `g${String(i).padStart(4, '0')}`);
+    }
+    const summary = await reconcilePendingPayments(AFTER_EXPIRY());
+    expect(summary).toEqual({ scanned: count, confirmed: 0, removed: count, left: 0, failed: 0 });
+    expect(db.payable).toHaveLength(0);
   });
 });
