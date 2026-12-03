@@ -89,6 +89,8 @@ def test_every_package_gate_script_has_a_kind():
     ('cypress/e2e/api/api_key_scope.cy.ts', gp.T),
     ('docs/knowledge/api-key-scope.md', gp.D),
     ('README_ja.md', gp.D),
+    ('code_generator/tests/test_gate_plan.py', gp.F),
+    ('code_generator/tests/fixtures/dashboard_e2e_gate/schema_additions.prisma', gp.F),
 ])
 def test_layers(path, layer):
     assert gp.layer_of(path) == layer
@@ -380,6 +382,63 @@ def test_run_still_runs_a_not_applicable_fixture_e2e_gate(fixture_repo):
     ran = []
     code = gp.run_step(fixture_repo, 'update-generator', '14h', executor=lambda cmd: ran.append(cmd) or 0)
     assert code == 0 and ran == ['npm run test:dashboard-e2e-gate']
+
+
+# --------------------------------------------------------------------------- the generator's tests and fixtures
+
+GATE_SCRIPTS = {
+    'test:decimal-gate': ('check_decimal_gate_fixture.sh', 'decimal_gate'),
+    'test:dashboard-e2e-gate': ('check_dashboard_e2e_gate_fixture.sh', 'dashboard_e2e_gate'),
+    'test:e2e:mobile:pw': ('run_mobile_entity_playwright.sh', 'mobile_entity_e2e_gate'),
+}
+
+
+@pytest.fixture
+def tests_repo(repo: Path) -> Path:
+    package = json.loads((repo / 'package.json').read_text())
+    for script, (file, fixture) in GATE_SCRIPTS.items():
+        package['scripts'][script] = f'bash scripts/{file}'
+        (repo / 'scripts').mkdir(exist_ok=True)
+        (repo / 'scripts' / file).write_text(f'FIXTURE_DIR="code_generator/tests/fixtures/{fixture}"\n')
+        (repo / 'code_generator' / 'tests' / 'fixtures' / fixture).mkdir(parents=True)
+        (repo / 'code_generator' / 'tests' / 'fixtures' / fixture / 'schema.prisma').write_text('1\n')
+    (repo / 'package.json').write_text(json.dumps(package))
+    (repo / 'code_generator' / 'tests' / 'test_a.py').write_text('1\n')
+    _git(repo, 'add', '.')
+    _git(repo, 'commit', '-q', '-m', 'gate scripts')
+    pass_all(repo, 'update-generator')
+    return repo
+
+
+def test_fixture_scripts_name_their_directories(tests_repo):
+    assert gp.fixture_dirs(tests_repo, 'npm run test:decimal-gate') == {'code_generator/tests/fixtures/decimal_gate/'}
+    assert gp.fixture_dirs(tests_repo, 'npm run test:no-such-gate') is None  # unknown: every fixture
+
+
+def test_a_fixture_change_reruns_its_gate_and_the_whole_file_scanners_only(tests_repo):
+    (tests_repo / 'code_generator' / 'tests' / 'fixtures' / 'dashboard_e2e_gate' / 'schema.prisma').write_text('2\n')
+    acts = actions(tests_repo, 'update-generator')
+    for command in ('npm run test:dashboard-e2e-gate', 'npm run test:pytest', gp.LINT, 'npm run test:vitest',
+                    'bash scripts/semgrep_scan.sh'):
+        assert acts[command] == 'run', command
+    for command in ('npm run test:decimal-gate', 'npm run test:e2e:mobile:pw', gp.BUILD, 'npm run test:e2e:cy:api',
+                    'npm run test:e2e:cy:ui', 'npm run check:generated'):
+        assert acts[command] == 'carry', command
+    # A gate whose script names no fixture directory (here: no script at all) reads every one (fail closed).
+    assert acts['npm run test:mention-gate'] == 'run'
+
+
+def test_a_fixture_the_mobile_suite_names_reruns_it(tests_repo):
+    (tests_repo / 'code_generator' / 'tests' / 'fixtures' / 'mobile_entity_e2e_gate' / 'schema.prisma').write_text('2\n')
+    assert actions(tests_repo, 'update-generator')['npm run test:e2e:mobile:pw'] == 'run'
+
+
+def test_a_pytest_module_change_reruns_no_build_and_no_fixture_gate(tests_repo):
+    (tests_repo / 'code_generator' / 'tests' / 'test_a.py').write_text('2\n')
+    acts = actions(tests_repo, 'update-generator')
+    assert acts['npm run test:pytest'] == 'run'
+    assert acts[gp.BUILD] == 'carry' and acts['npm run test:e2e:cy:ui'] == 'carry'
+    assert acts['npm run test:dashboard-e2e-gate'] == 'carry' and acts['npm run test:decimal-gate'] == 'carry'
 
 
 # --------------------------------------------------------------------------- Stop hook

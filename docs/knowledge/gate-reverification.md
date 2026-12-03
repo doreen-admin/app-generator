@@ -85,16 +85,24 @@ recorded pass always runs, so steps a stopped gate never reached run too.
 | cypress-spec | `cypress/e2e/**` |
 | cypress-support | the rest of `cypress/**`, `cypress.config.ts` |
 | code | `lib/`, `components/`, `app/`, `messages/`, `i18n/`, `public/`, `content/`, `test/`, `prisma/sql/`, `auth*.ts`, `proxy.ts`, `instrumentation.ts`, `mdx-components.tsx`, `.claude/`, `.codex/`, `AGENTS.md`, `docs/consumer-commands/` |
+| generator-tests | `code_generator/tests/**`: the pytest modules and the fixtures (nothing outside pytest imports a module from here; the gate scripts read a fixture directory by name) |
 | generator | everything else: `code_generator/`, `prisma/schema.prisma`, `scripts/`, `package*.json`, `requirements*.txt`, `.github/`, `mobile/`, configuration, **and any path not listed** |
 
 | Step | Layers it reads |
 |---|---|
-| lint, Semgrep, `check:security-matrix`, `test:e2e:cy:api`, named specs | generator, code, cypress-support, cypress-spec |
+| lint, Semgrep | generator, code, cypress-support, cypress-spec, generator-tests |
+| `check:security-matrix`, `test:e2e:cy:api`, named specs | generator, code, cypress-support, cypress-spec |
 | pytest, readme-sync, `check:docs-only` | all |
-| vitest, `test:e2e:build`, `check:generated`, `check:handwritten-routes`, npm audit | generator, code |
+| vitest | generator, code, generator-tests |
+| `test:e2e:build`, `check:generated`, `check:handwritten-routes`, npm audit | generator, code |
 | `test:e2e:cy:ui` | generator, cypress-support, cypress-spec |
-| fixture E2E gates (`test:*-e2e-gate`, `test:leak-canary-gate`) | generator, cypress-support (each copies the work tree and runs Cypress with its support files) |
-| tsc fixture gates, pip-audit, mobile Playwright | generator |
+| fixture E2E gates (`test:*-e2e-gate`, `test:leak-canary-gate`) | generator, cypress-support (each copies the work tree and runs Cypress with its support files), its own fixture directories |
+| tsc fixture gates, mobile Playwright | generator, its own fixture directories |
+| pip-audit | generator |
+
+"Its own fixture directories" are the `code_generator/tests/fixtures/<name>/` paths the step's script names
+(`fixture_dirs()`: the `scripts/*.sh|py|js` that the npm script runs, read for that path). A script that names
+none, such as one that builds the path from a variable, counts as reading every file of the layer.
 
 The table lives in `scripts/gate_plan.py` (`LAYERS`, `STEP_KINDS`). A command the table does not know makes
 `plan` fail, and `code_generator/tests/test_gate_plan.py` parses every command file, so a new gate step needs an
@@ -109,6 +117,10 @@ Consequences:
   readme-sync and that spec. Lint's `cleanup` removes generated output, so `test:e2e:build` runs again before the
   spec ("prerequisite" in the plan).
 - **A change in `cypress/support/`** re-runs every step that runs Cypress, including the fixture E2E gates.
+- **A change to one fixture** (say `dashboard_e2e_gate/schema_additions.prisma`) re-runs lint, Semgrep, vitest,
+  pytest, readme-sync and the gates that name that fixture; the build, `check:generated`, both Cypress suites,
+  mobile Playwright and the other fixture gates carry over. A change to a pytest module re-runs only the
+  whole-tree steps. Before this layer existed, either change re-ran the whole gate.
 - **A generator change, or a path the table does not know**, re-runs everything.
 
 ### Why this does not break the unconditional-step rule

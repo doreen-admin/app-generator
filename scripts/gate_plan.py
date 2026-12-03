@@ -47,7 +47,10 @@ TASK_TYPES = ('generate-schema', 'update-generator', 'add-component', 'update-co
 # --------------------------------------------------------------------------- layers
 
 G, C, S, T, D = 'generator', 'code', 'cypress-support', 'cypress-spec', 'docs'
-ALL_LAYERS = frozenset({G, C, S, T, D})
+# The generator's own tests and their fixtures: read by pytest and the tools that scan every file, and, a
+# fixture directory at a time, by the fixture gates and the mobile suite that name it (fixture_dirs()).
+F = 'generator-tests'
+ALL_LAYERS = frozenset({G, C, S, T, D, F})
 
 # First match wins. A path that matches nothing is in the generator layer (fail closed).
 LAYERS: list[tuple[str, str]] = [
@@ -59,6 +62,8 @@ LAYERS: list[tuple[str, str]] = [
     ('CHANGELOG.md', D),
     ('CLAUDE.md', D),
     ('LICENSE', D),
+    # Nothing outside pytest imports a module from here; the gate scripts read a fixture directory by name.
+    ('code_generator/tests/**', F),
     # Hand-written Cypress specs, and what every Cypress run loads.
     ('cypress/e2e/**', T),
     ('cypress/**', S),
@@ -101,9 +106,12 @@ class Kind:
     """What a gate command reads (layers), what it needs, and how its failure is treated."""
 
     def __init__(self, name: str, layers, *, needs_build: bool = False, generator_class: bool = False,
-                 suite: str | None = None, conditional: str | None = None):
+                 suite: str | None = None, conditional: str | None = None, fixtures: str | None = None):
         self.name = name
-        self.layers = frozenset(layers)
+        # fixtures: 'all' = reads every file under code_generator/tests/ (layer F); 'named' = only the fixture
+        # directories its script names (fixture_dirs(); every file when it names none); None = none of them.
+        self.fixtures = fixtures
+        self.layers = frozenset(layers) | ({F} if fixtures else frozenset())
         self.needs_build = needs_build
         # A failure here most likely leads to a generator fix, which invalidates every later step.
         self.generator_class = generator_class
@@ -117,23 +125,23 @@ LINT = 'npm run lint'
 SPEC_STEP = 'npm run test:e2e:cy:spec -- <spec> [<spec> ...]'
 
 STEP_KINDS: dict[str, Kind] = {
-    LINT: Kind('lint', {G, C, S, T}),
-    'npm run test:pytest': Kind('pytest', ALL_LAYERS, generator_class=True),
-    'npm run test:vitest': Kind('vitest', {G, C}),
+    LINT: Kind('lint', {G, C, S, T}, fixtures='all'),  # eslint covers code_generator/**
+    'npm run test:pytest': Kind('pytest', ALL_LAYERS, generator_class=True, fixtures='all'),
+    'npm run test:vitest': Kind('vitest', {G, C}, fixtures='all'),  # default include: every *.test.ts
     BUILD: Kind('build', {G, C}, generator_class=True),
     'npm run check:generated': Kind('check:generated', {G, C}, needs_build=True, generator_class=True),
     'npm run check:security-matrix': Kind('check:security-matrix', {G, C, S, T}, needs_build=True),
     'npm run check:handwritten-routes': Kind('check:handwritten-routes', {G, C}),
-    'bash scripts/semgrep_scan.sh': Kind('semgrep', {G, C, S, T}),
+    'bash scripts/semgrep_scan.sh': Kind('semgrep', {G, C, S, T}, fixtures='all'),
     'npm audit --omit=dev --audit-level=high': Kind('npm audit', {G, C}),
     'pip-audit -r requirements.txt': Kind('pip-audit', {G}),
-    'npm run check:readme-sync': Kind('readme-sync', ALL_LAYERS),
-    'npm run check:docs-only': Kind('docs-only', ALL_LAYERS),
+    'npm run check:readme-sync': Kind('readme-sync', ALL_LAYERS, fixtures='all'),
+    'npm run check:docs-only': Kind('docs-only', ALL_LAYERS, fixtures='all'),
     'npm run test:e2e:cy:api': Kind('cypress api', {G, C, S, T}, needs_build=True, suite='test:e2e:cy:api'),
     # D3 of the design: a fix in hand-written code only re-runs the update-code gate; CI runs the UI suite.
     'npm run test:e2e:cy:ui': Kind('cypress ui', {G, S, T}, needs_build=True, suite='test:e2e:cy:ui'),
     SPEC_STEP: Kind('named specs', {G, C, S, T}, needs_build=True, conditional='named-specs'),
-    'npm run test:e2e:mobile:pw': Kind('mobile playwright', {G}, conditional='mobile'),
+    'npm run test:e2e:mobile:pw': Kind('mobile playwright', {G}, conditional='mobile', fixtures='named'),
 }
 
 TSC_FIXTURE_RE = re.compile(r'^npm run test:[a-z-]+-gate(?:-[a-z-]+)?$')
@@ -146,10 +154,48 @@ def kind_of(command: str) -> Kind:
     if E2E_FIXTURE_RE.match(command):
         # Builds its own app from a copy of the work tree and runs Cypress with cypress/support from it.
         # Path-triggered: n/a unless the change touches its paths (scripts/fixture_e2e_gate_applies.py).
-        return Kind('fixture e2e gate', {G, S}, conditional='fixture-e2e')
+        return Kind('fixture e2e gate', {G, S}, conditional='fixture-e2e', fixtures='named')
     if TSC_FIXTURE_RE.match(command):
-        return Kind('fixture tsc gate', {G}, generator_class=True)
+        return Kind('fixture tsc gate', {G}, generator_class=True, fixtures='named')
     raise KeyError(f'unknown gate command {command!r}: add it to STEP_KINDS in scripts/gate_plan.py')
+
+
+FIXTURE_REF_RE = re.compile(r'code_generator/tests/fixtures/([A-Za-z0-9_-]+)')
+SCRIPT_REF_RE = re.compile(r'\bscripts/[\w./-]+\.(?:sh|py|js|mjs)\b')
+
+
+def fixture_dirs(root: Path, command: str) -> set[str] | None:
+    """Fixture directories (`code_generator/tests/fixtures/<name>/`) the scripts behind `command` name.
+
+    None (= every file of layer F) when the command is not an npm script that runs a script file naming a
+    fixture directory: a directory the script builds from a variable would otherwise be missed.
+    """
+    if not command.startswith('npm run '):
+        return None
+    try:
+        scripts = json.loads((root / 'package.json').read_text(encoding='utf-8')).get('scripts', {})
+    except (OSError, ValueError):
+        return None
+    found: set[str] = set()
+    for ref in SCRIPT_REF_RE.findall(scripts.get(command.removeprefix('npm run ').split()[0], '')):
+        try:
+            text = (root / ref).read_text(encoding='utf-8')
+        except OSError:
+            continue
+        found.update(f'code_generator/tests/fixtures/{name}/' for name in FIXTURE_REF_RE.findall(text))
+    return found or None
+
+
+def step_reads(root: Path, command: str, path: str, kind: Kind | None = None) -> bool:
+    """Whether a change of `path` can change the outcome of the gate step `command`."""
+    kind = kind or kind_of(command)
+    layer = layer_of(path)
+    if layer not in kind.layers:
+        return False
+    if layer == F and kind.fixtures == 'named':
+        dirs = fixture_dirs(root, command)
+        return dirs is None or path.startswith(tuple(dirs))
+    return True
 
 
 class Step:
@@ -410,7 +456,7 @@ def plan(root: Path, task_type: str, specs: list[str] | None = None, *, check_pa
         relevant, spec_only = [], []
         for path in paths:
             layer = layer_of(path)
-            if layer not in kind.layers:
+            if not step_reads(root, step.command, path, kind):
                 continue
             if layer == T and kind.suite:
                 if any(glob_match(path, g) for g in globs):
