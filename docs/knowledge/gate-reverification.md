@@ -9,6 +9,7 @@ including steps the fix could not affect. Three rules cut that, without dropping
 | Cheap checks run first, and all of them run even after one fails | `### Run order` block of each `.claude/commands/<type>.md` Completion gate |
 | After a fix, only the steps that read a changed file run again; the rest carry over their pass | `scripts/gate_plan.py` (the ledger), Stop hook `gate-verify` |
 | A failure stops only the steps that depend on it | `.claude/agents/gate-runner.md` §4, the plan's `needs` / `stops later phases` columns |
+| One gate run at a time, in run order; a fix ends the run and starts the next from the top | `scripts/gate_plan.py run` / `stop`, PreToolUse hook `guard-gate-run` ("A gate run and a fix") |
 
 The design record, with the measurements and the options not taken, is `planning/gate-runtime-reduction-design.md`
 in app-generator-project-docs.
@@ -32,7 +33,8 @@ Semgrep can run in phase 0 because `scripts/semgrep_scan.sh` generates the app i
 
 `python3 scripts/gate_plan.py run <type> <step>` runs a step's command as the command file writes it. When the
 command passes, it records the work tree the step ran on in `<git dir>/claude-hooks/gate-ledger.json`
-(per worktree, never tracked).
+(per worktree, never tracked). When it fails, it records the failure on that tree until the step next passes;
+the run order check below reads it.
 
 - **The work tree id** is `git write-tree` of every tracked and untracked file that is not ignored, built in a
   temporary copy of the index; the real index is not touched. The copy keeps tracked files that match
@@ -151,7 +153,33 @@ gate-runner (§4) applies these rules with the plan's columns:
   the fix touches is re-run from the ledger, and the rest carries over.
 
 This is only an efficiency rule. Whether a step's result can be reused is decided by the ledger, never by these
-rules, so a wrong guess here costs time and never correctness.
+rules, so a wrong guess here costs time and never correctness. `run` enforces the part that concerns order:
+after a failure the steps above may run on the same tree, after a fix the run starts again from the top
+("A gate run and a fix").
+
+## A gate run and a fix
+
+A step reads the work tree while it runs, for many minutes in phase 2. A fix made meanwhile leaves it testing
+old code, or a mix of old and new, and after the fix the steps the old run had queued would run on the new tree
+before the cheap checks have seen it. Two runs at once share ports and docker projects and fail each other
+(it happened: two `test:e2e:cy:ui` runs collided on port 22155, two mobile runs on their copied tree, and both
+failures were first mistaken for environmental ones). `scripts/gate_plan.py` therefore enforces:
+
+| Rule | How |
+|---|---|
+| One step at a time | `run` holds `<git dir>/claude-hooks/gate-run.lock` (an `flock` the kernel drops with the process) and writes what runs to `gate-run.json`. A second `run` is refused with exit 75. |
+| A fix stops the run first | PreToolUse hook `guard-gate-run` blocks an Edit/Write of a file the running step reads (`step_reads()`, the layer tables above) and names `gate_plan.py stop`. A file the step does not read (docs, a fixture it does not name) stays editable, and the step's result stays valid. |
+| `stop` | `python3 scripts/gate_plan.py stop` ends the running step with its whole process group (`run` starts each command in a session of its own, so servers, Cypress and the fixture gates' docker cleanup traps go with it), records nothing for it, and refuses every further `run` (exit 75) until the work tree changes. A loop that goes on to the next step therefore stops there too. `stop --clear` lifts it without a change. |
+| A new tree starts at the top | `run` refuses (exit 75) a step while an earlier step of the run order has no result on the current tree: no pass that carries over, no failure recorded on this tree, not `n/a`, not blocked by a build that failed on this tree. A failure on this tree counts as a result, so after a failure the rest of the phase keeps running (the rules below); after a fix the tree is new, so the next run starts from the first step that must run. A step whose last result is a failure may always run on its own: that is how its fix is checked (for example the one fixture gate that failed) before the run from the top. A step in a later phase is refused after a `stops later phases` step failed on this tree. |
+| A changed input records nothing | When files the step reads changed between its start and end (an edit through the shell, which the hook does not see), `run` records neither pass nor failure and exits 75. For `test:e2e:build`, what generate-code writes (the manifest's files, `lib/site-config.ts`, `app/[locale]/@sidebar/page.tsx`, `cypress/support/generated-tasks.ts`, `messages/`) does not count. |
+
+Exit 75 means "nothing ran, or nothing was recorded" for one of these reasons, never a test failure. The way
+out is always the same: make the fix (if any), then run the steps `python3 scripts/gate_plan.py plan <type>`
+lists, in run order.
+
+While investigating a failure, nothing needs stopping: the remaining steps keep running, which saves a run
+later. Stop when the first edit to a file a running step reads is about to happen; the hook enforces it for
+the Edit and Write tools.
 
 ## The Stop hook
 

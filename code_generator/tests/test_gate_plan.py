@@ -8,6 +8,8 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -280,10 +282,23 @@ def test_run_records_only_a_pass_and_cleans_before_lint(repo):
     assert actions(repo, 'update-code')['npm run lint'] == 'carry'
 
 
+def _build_writes_output(repo: Path):
+    def run(command):
+        if command == gp.BUILD:
+            (repo / '.generated-manifest.json').write_text('{}')
+        return 0
+    return run
+
+
 def test_run_of_a_suite_with_only_spec_changes_runs_those_specs(repo):
     pass_all(repo, 'update-code')
     (repo / 'cypress' / 'e2e' / 'api' / 'a.cy.ts').write_text('2\n')
     ran = []
+    # Steps before 5 that read the spec (lint, the scanners) run first: the run order is kept.
+    for step in gp.gate_steps(repo, 'update-code'):
+        if step.id == '5':
+            break
+        gp.run_step(repo, 'update-code', step.id, executor=_build_writes_output(repo))
     assert gp.run_step(repo, 'update-code', '5', executor=lambda c: ran.append(c) or 0) == 0
     assert ran == ['npm run test:e2e:cy:spec -- cypress/e2e/api/a.cy.ts']
     assert actions(repo, 'update-code')['npm run test:e2e:cy:api'] == 'carry'
@@ -379,6 +394,7 @@ def test_plan_runs_every_fixture_e2e_gate_without_a_base(fixture_repo):
 
 
 def test_run_still_runs_a_not_applicable_fixture_e2e_gate(fixture_repo):
+    pass_all(fixture_repo, 'update-generator')  # the steps before it in the run order have a result
     ran = []
     code = gp.run_step(fixture_repo, 'update-generator', '14h', executor=lambda cmd: ran.append(cmd) or 0)
     assert code == 0 and ran == ['npm run test:dashboard-e2e-gate']
@@ -441,6 +457,121 @@ def test_a_pytest_module_change_reruns_no_build_and_no_fixture_gate(tests_repo):
     assert acts['npm run test:dashboard-e2e-gate'] == 'carry' and acts['npm run test:decimal-gate'] == 'carry'
 
 
+# --------------------------------------------------------------------------- one gate run at a time, in run order
+
+def test_a_step_is_refused_while_another_runs(repo):
+    inner = []
+
+    def executor(command):
+        inner.append(gp.run_step(repo, 'update-code', '1', executor=lambda c: 0))
+        return 0
+
+    assert gp.run_step(repo, 'update-code', '1', executor=executor) == 0
+    assert inner == [gp.NOT_RUN]
+    assert gp.running_step(repo) is None
+
+
+def test_a_later_step_waits_for_the_earlier_ones_on_this_tree(repo):
+    ran = []
+    assert gp.run_step(repo, 'update-code', '3', executor=lambda c: ran.append(c) or 0) == gp.NOT_RUN
+    assert ran == []
+    # Failed on this tree counts as a result: the rest of the phase may go on.
+    assert gp.run_step(repo, 'update-code', '1', executor=lambda c: 1) == 1
+    second = gp.gate_steps(repo, 'update-code')[1].id
+    assert gp.run_step(repo, 'update-code', second, executor=lambda c: ran.append(c) or 0) == 0
+    # After a fix the tree is new: the gate starts again from its first step ...
+    (repo / 'lib' / 'a.ts').write_text('fix\n')
+    third = gp.gate_steps(repo, 'update-code')[2].id
+    assert gp.run_step(repo, 'update-code', third, executor=lambda c: 0) == gp.NOT_RUN
+    # ... except that the step that failed may be checked on its own.
+    assert gp.run_step(repo, 'update-code', '1', executor=lambda c: 0) == 0
+
+
+def test_a_failed_step_that_stops_later_phases_refuses_them(repo):
+    tree = gp.work_tree_id(repo)
+    for entry in gp.plan(repo, 'update-generator', check_paths=False):
+        if entry['phase'] == 0:
+            record = gp.record_failure if entry['command'] == 'npm run test:decimal-gate' else gp.record_pass
+            record(repo, entry['key'], tree)
+    pytest_step = next(s.id for s in gp.gate_steps(repo, 'update-generator') if s.command == 'npm run test:pytest')
+    problem = gp.run_order_problem(repo, 'update-generator', pytest_step)
+    assert problem and 'stops later phases' in problem
+
+
+def test_files_changed_while_a_step_ran_record_nothing(repo):
+    def edit(command):
+        (repo / 'lib' / 'a.ts').write_text('edited meanwhile\n')
+        return 0
+
+    assert gp.run_step(repo, 'update-code', '1', executor=edit) == gp.NOT_RUN
+    ledger = gp.read_ledger(repo)
+    assert gp.LINT not in ledger['passes'] and gp.LINT not in ledger['failures']
+
+
+def test_a_change_the_step_does_not_read_still_records(repo):
+    def edit_docs(command):
+        (repo / 'docs' / 'knowledge' / 'x.md').write_text('report\n')
+        return 0
+
+    assert gp.run_step(repo, 'update-code', '1', executor=edit_docs) == 0
+    assert gp.LINT in gp.read_ledger(repo)['passes']
+
+
+def test_what_the_build_writes_is_not_a_change_of_its_inputs(repo):
+    pass_all(repo, 'update-code')
+    (repo / 'lib' / 'site-config.ts').write_text('before\n')
+    _git(repo, 'add', '.')
+    (repo / 'lib' / 'a.ts').write_text('change\n')
+    gp.run_step(repo, 'update-code', '1', executor=lambda c: 0)
+    build = next(s.id for s in gp.gate_steps(repo, 'update-code') if s.command == gp.BUILD)
+    for step in gp.gate_steps(repo, 'update-code'):
+        if step.id == build:
+            break
+        if step.id != '1':
+            assert gp.run_step(repo, 'update-code', step.id, executor=lambda c: 0) == 0
+
+    def generate(command):
+        (repo / 'lib' / 'site-config.ts').write_text('regenerated\n')
+        (repo / 'lib' / 'gen.ts').write_text('generated\n')
+        (repo / '.generated-manifest.json').write_text(json.dumps({'files': [{'path': 'lib/gen.ts'}]}))
+        return 0
+
+    assert gp.run_step(repo, 'update-code', build, executor=generate) == 0
+
+
+def test_stop_ends_the_running_step_and_waits_for_the_fix(repo):
+    holder = subprocess.Popen([sys.executable, '-c', f"""
+import importlib.util, subprocess, sys
+spec = importlib.util.spec_from_file_location('gp', {str(SCRIPT)!r})
+gp = importlib.util.module_from_spec(spec); spec.loader.exec_module(gp)
+from pathlib import Path
+root = Path({str(repo)!r})
+def run(command):
+    proc = subprocess.Popen(['sleep', '60'], start_new_session=True)
+    info = gp._read_json(gp._hooks_dir(root) / 'gate-run.json')
+    gp._write_running(root, {{**info, 'pgid': proc.pid}})
+    print('started', flush=True)
+    return proc.wait()
+sys.exit(gp.run_step(root, 'update-code', '1', executor=run))
+"""], stdout=subprocess.PIPE, text=True)
+    while holder.stdout.readline().strip() != 'started':
+        pass
+    assert gp.running_step(repo)['step'] == '1'
+    assert gp.stop_run(repo, grace=5) == 0
+    assert holder.wait(timeout=20) == gp.NOT_RUN
+    assert gp.running_step(repo) is None
+    assert gp.run_step(repo, 'update-code', '1', executor=lambda c: 0) == gp.NOT_RUN  # no change yet
+    (repo / 'lib' / 'a.ts').write_text('fix\n')
+    assert gp.run_step(repo, 'update-code', '1', executor=lambda c: 0) == 0
+
+
+def test_stop_clear_allows_runs_without_a_change(repo):
+    gp.stop_run(repo)
+    assert gp.run_step(repo, 'update-code', '1', executor=lambda c: 0) == gp.NOT_RUN
+    gp.stop_run(repo, clear=True)
+    assert gp.run_step(repo, 'update-code', '1', executor=lambda c: 0) == 0
+
+
 # --------------------------------------------------------------------------- Stop hook
 
 def hook(repo: Path, command: str, payload: dict):
@@ -470,6 +601,24 @@ def test_gate_verify_passes_when_the_ledger_covers_the_tree(hook_repo):
     hook(hook_repo, 'gate-task', {'session_id': 's', 'prompt': 'This is an **update-docs** task.'})
     pass_all(hook_repo, 'update-docs')
     assert hook(hook_repo, 'gate-verify', {'session_id': 's'}).stdout == ''
+
+
+def _edit(repo: Path, rel: str) -> dict:
+    return {'tool_name': 'Edit', 'tool_input': {'file_path': str(repo / rel)}}
+
+
+def test_guard_gate_run_blocks_an_edit_of_what_the_running_step_reads(hook_repo):
+    results = {}
+
+    def executor(command):
+        results['code'] = hook(hook_repo, 'guard-gate-run', _edit(hook_repo, 'code_generator/gen.py'))
+        results['docs'] = hook(hook_repo, 'guard-gate-run', _edit(hook_repo, 'docs/knowledge/x.md'))
+        return 0
+
+    assert gp.run_step(hook_repo, 'update-code', '1', executor=executor) == 0
+    assert results['code'].returncode == 2 and 'gate_plan.py stop' in results['code'].stderr
+    assert results['docs'].returncode == 0  # lint does not read docs
+    assert hook(hook_repo, 'guard-gate-run', _edit(hook_repo, 'code_generator/gen.py')).returncode == 0  # none runs
 
 
 def test_a_follow_up_prompt_ends_the_gate_check(hook_repo):

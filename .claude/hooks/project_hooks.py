@@ -170,6 +170,39 @@ def guard_generated(payload: dict) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- guard-gate-run
+
+def guard_gate_run(payload: dict) -> int:
+    """PreToolUse (Edit/Write/MultiEdit/NotebookEdit): no edit of a file the running gate step reads.
+
+    The step would go on testing the old code (or a mix of old and new), and its result would not count
+    (gate_plan.py records nothing for a step whose inputs changed while it ran). Stopping it first is what
+    makes the fix start a new gate run on the new tree (docs/knowledge/gate-reverification.md).
+    """
+    root = project_dir(payload)
+    rels = [rel for rel in (relative(root, raw) for raw in edited_paths(payload)) if rel]
+    if not rels:
+        return 0
+    gate_plan = load_gate_plan(root)
+    if gate_plan is None or not hasattr(gate_plan, 'running_step'):
+        return 0
+    info = gate_plan.running_step(root)
+    if not info or info.get('command', '?') == '?':
+        return 0
+    read = [rel for rel in rels if gate_plan.step_reads(root, info['command'], rel)]
+    if not read:
+        return 0
+    print(
+        f'Blocked: gate step {info.get("step")} (`{info["command"]}`) is running since {info.get("started")} and '
+        f'reads {read[0]}. Editing it now leaves that step testing the old code, and its result would not '
+        f'count. Stop the gate first: `python3 scripts/gate_plan.py stop` (ends the step; further runs wait '
+        f'for the fix). After the fix, run the steps `python3 scripts/gate_plan.py plan <type>` lists, in run '
+        f'order. Files the step does not read (docs, another fixture) can be edited while it runs.',
+        file=sys.stderr,
+    )
+    return 2
+
+
 # --------------------------------------------------------------------------- check-written-file
 
 def intent_to_add(root: Path, rel: str) -> bool:
@@ -382,6 +415,7 @@ def gate_verify(payload: dict) -> int:
 COMMANDS = {
     'session-env': session_env,
     'guard-generated': guard_generated,
+    'guard-gate-run': guard_gate_run,
     'check-written-file': check_written_file,
     'investigate-snapshot': investigate_snapshot,
     'investigate-verify': investigate_verify,

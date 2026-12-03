@@ -96,6 +96,12 @@ exactly one of them.
   failed or was skipped (report it as blocked), and keep running the others. After a failure of a step that
   the plan marks "stops later phases", run no step of a later phase. Stop at once on an environmental failure.
   `.claude/agents/gate-runner.md` §4 has the rule.
+- **A fix ends the run**: one step runs at a time, and a step whose inputs change while it runs counts for
+  nothing. Before the first edit of a fix, end a running gate with `python3 scripts/gate_plan.py stop` (the
+  `guard-gate-run` hook blocks editing a file the running step reads), then run the steps
+  `python3 scripts/gate_plan.py plan update-generator` lists, in run order: `run` refuses (exit 75) a step while an earlier
+  one has no result on the new tree, except the step that failed, which may be re-checked on its own first.
+  See `docs/knowledge/gate-reverification.md` "A gate run and a fix".
 
 **Specs named by the task (for example UI specs that failed in CI)**: steps 17 and 18 already run every
 Cypress spec, so they need no gate step of their own here. While fixing, re-run just those specs after
