@@ -22,6 +22,31 @@ export async function {{ handler }}(systemActorId: string): Promise<void> {
     logger.warn(`attachment_orphan_cleanup: ${objectsNotRemoved.length} stored object(s) could not be removed`);
   }
 }
+{% elif task_id == 'payment_reconciliation' %}
+
+import { logger } from '@/lib/logger';
+import { reconcilePendingPayments } from '@/lib/payment/reconcile';
+
+/**
+ * Settles x-payment records whose Checkout Session is over but whose Stripe webhook never arrived:
+ * a paid session marks the record paid, an expired one removes the unpaid record.
+ * `payment_reconciliation` is a reserved task id: declare it under `x-scheduled-tasks` (with an
+ * `interval`, for example daily) and this handler does the work. A run that leaves a row unsettled
+ * fails, so the next call the same day retries it.
+ * See docs/knowledge/stripe-payment-integration.md.
+ *
+ * @param systemActorId - the scheduled-task service account's user id
+ */
+export async function {{ handler }}(systemActorId: string): Promise<void> {
+  void systemActorId;
+  const { scanned, confirmed, removed, left, failed } = await reconcilePendingPayments();
+  logger.info(
+    `payment_reconciliation: scanned ${scanned}, confirmed ${confirmed}, removed ${removed}, left ${left}, failed ${failed}`,
+  );
+  if (failed > 0) {
+    throw new Error(`payment_reconciliation: ${failed} payable row(s) could not be settled; they are retried on the next run`);
+  }
+}
 {% else %}
 
 /**

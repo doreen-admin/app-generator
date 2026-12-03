@@ -43,6 +43,7 @@
   "include": [
     "lib/stripe.ts",
     "lib/payment/*.ts",
+    "lib/scheduled-tasks/payment_reconciliation/service_scheduled_handler.ts",
     "app/api/webhooks/stripe/route.ts",
     "app/[locale]/payment/success/page.tsx",
     "app/[locale]/payment/cancel/page.tsx"

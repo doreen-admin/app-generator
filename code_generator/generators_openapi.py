@@ -185,11 +185,11 @@ def _param_schema_for_field(field: str, record_properties: dict) -> dict:
     reuses the SAME cleaned field schema the record schema itself carries
     (cmd_1198 gap 1), so a filter param's declared type can never drift
     from the field's own declared type. `id`/`created_at`/`updated_at`/
-    `creator_id`/`assignee_id` are always sort/filterable
-    (build_context.py's `_scalar_props`) even though the first four are
-    never actual json_schema.yaml properties (they're pure Prisma-level
-    base fields) -- `record_properties` won't have an entry for them, so
-    a small, explicit fallback covers exactly that gap.
+    `creator_id`/`assignee_id` are added to build_context.py's
+    `_scalar_props` (and kept when indexed, Issue #901) even though the
+    first four are never actual json_schema.yaml properties (they're pure
+    Prisma-level base fields) -- `record_properties` won't have an entry for
+    them, so a small, explicit fallback covers exactly that gap.
     """
     if field in record_properties:
         # readOnly (gap 2) is a response/record-schema concept -- stripped

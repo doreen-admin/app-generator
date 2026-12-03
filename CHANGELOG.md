@@ -18,6 +18,23 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   each existing key becomes an unrestricted key named `Default` with the same hash and expiry, so every key keeps
   working with the same permissions. Code of your own that reads the old columns uses `api_key`. See
   `docs/knowledge/api-key-scope.md` ("Consumer migration").
+- **A list sorts and filters only by indexed columns** (Issue #901). `GET /api/{entity}`, the list Server Action and
+  every panel built from them (Web, mobile, dashboard widget filters, OpenAPI) accept a column only when
+  `schema.prisma` gives it an index of its own (`@id`, `@unique`, or the leftmost column of an `@@unique` or B-tree
+  `@@index`), or when it is enum- or boolean-typed. A request that filters or sorts by an unindexed enum / boolean
+  column runs under a 5-second statement timeout and answers 400 when it is cancelled. **Action:** `generate-code`
+  prints the columns each entity no longer searches (`List search: ...`; in this repository `created_at` and
+  `updated_at` on most built-in entities); add `@@index([column])` for any that must stay searchable. See
+  `docs/knowledge/list-filter-sort-column-type-dispatch.md`.
+- **The label column a relation is shown and filtered by needs an index** (Issue #900). When a list shows a
+  many-to-one or one-to-one relation column, or a form draws a many-to-many picker, the target's single-column
+  labelField must be indexed; `generate-code` fails otherwise. **Action:** run `python3 scripts/add_required_indexes.py`
+  and write the migration for the indexes it adds at the next deploy. See `docs/knowledge/prisma-schema-conventions.md`
+  ("Relation label indexing").
+- **`payable` gains `expires_at`** (Issue #789). `generate-code` replaces the generated `payable` model in
+  `prisma/schema.prisma`. **Action:** in an app with an `x-payment` entity, write the migration (a nullable
+  `expires_at timestamptz(0)`, and `@@index([status, expires_at])` replacing `@@index([status])`). See
+  `docs/knowledge/stripe-payment-integration.md` ("The `payable` model").
 - **Reading the audit log needs an `audit_log` permission row** (Issue #1124). Holding the `Administrator` role was
   enough before. `npm run db:seed-baseline` adds the Administrator's read row when it is missing; a deployment whose
   administrators use another role grants `audit_log` read to that role on the Permission screen.
@@ -34,6 +51,19 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   `code_generator/tests/test_optin_feature_fixture_coverage.py` (in `npm run test:pytest`) fails when a schema key the
   generator reads is declared in no schema a gate step builds, unless it is listed with a reason in
   `code_generator/optin_feature_coverage_allowlist.yaml`. See `docs/knowledge/optin-feature-gate-coverage.md`.
+- **`payment_reconciliation` scheduled task** (Issue #789). Declared under `x-scheduled-tasks`, its generated handler
+  settles `x-payment` records whose Stripe webhook never arrived: a paid session is confirmed, an expired one (or a
+  record that never got a session) is removed through the entity's own delete, from what Stripe reports for each
+  pending row past its session's expiry. It runs once per business date, like every scheduled task. See
+  `docs/knowledge/stripe-payment-integration.md` ("Reconciliation").
+- **Release settings for the Expo app** (Issue #987). `x-generator.mobile` takes optional `slug`, `version`,
+  `android_package`, `ios_bundle_identifier`, `icon`, `splash`, `eas` (`project_id`, `owner`), `updates.enabled`,
+  `development_client` and `api_base_url` per build profile. The generator writes them to `mobile/app.json`, writes a
+  new `mobile/eas.json` (`preview` APK and `production` profiles, plus `development` when the development client is
+  on; EAS numbers the builds with `appVersionSource: remote` and `autoIncrement`), and adds `expo-dev-client`,
+  `expo-updates` or `expo-splash-screen` only when a setting needs it. A new `mobile/app.config.js` takes the display
+  name from `NEXT_PUBLIC_APP_TITLE`. With `enabled: true` alone the app is generated as before. See
+  `docs/knowledge/mobile-executable.md` ("Release settings").
 - **A dashboard widget filters like the entity list** (Issue #907). The widget editor shows the list's own filter panel
   for the data source: any column the list filters (free text included), a reference by its label, and a From / To day
   range for a date. Conditions are checked and converted by the list's `buildFilter`, so a value that does not fit is

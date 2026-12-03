@@ -34,6 +34,9 @@ import { trigramPattern, TRIGRAM_ID_LIMIT } from '@/lib/_trigram_match';
 import { selectTrigramIds } from '@/lib/_trigram_query';
 {% endif %}
 import { filterListQuery } from '@/lib/{{ parent }}/list_filter';
+{% if unindexed_search_fields_quoted %}
+import { type ListQueryDb, searchesUnindexed, withListStatementTimeout } from '@/lib/_list_query_timeout';
+{% endif %}
 {% if export_uses_format_label_value %}
 import { formatLabelValue } from '@/lib/_format';
 {% endif %}
@@ -42,9 +45,16 @@ import { deepStringifyDecimals } from '@/lib/_decimal';
 {% endif %}
 
 // Allow-lists for sort/filter — anything not in here is silently dropped at
-// request time so external input cannot pick arbitrary columns.
+// request time so external input cannot pick arbitrary columns. Only a column
+// with an index of its own is listed, plus enum and boolean columns (Issue
+// #901, docs/knowledge/list-filter-sort-column-type-dispatch.md).
 const SORTABLE_FIELDS = new Set<string>([{{ sortable_fields_quoted }}]);
 const FILTERABLE_FIELDS = new Set<string>([{{ filterable_fields_quoted }}]);
+{% if unindexed_search_fields_quoted %}
+// The enum / boolean columns above that have no index: a request that filters
+// or sorts by one runs under a statement timeout (lib/_list_query_timeout.ts).
+const UNINDEXED_SEARCH_FIELDS = new Set<string>([{{ unindexed_search_fields_quoted }}]);
+{% endif %}
 // Per-column clause-shape kind + FK-relation labelField map (app-generator#753)
 // -- lets buildFilter/buildOrderBy pick the correct Prisma clause shape per
 // column instead of always emitting a string `contains`.
@@ -423,6 +433,30 @@ export async function get{{ parent_pascal }}Page(
   // real-scale load testing found non-transactional endpoints error-free
   // while this transactional pair alone produced P2028 (see
   // docs/knowledge/performance-improvements.md, "List Pagination" section).
+{% if unindexed_search_fields_quoted %}
+  // A filter or sort on an unindexed enum / boolean column runs both queries
+  // in one transaction under a statement timeout, one after the other on its
+  // connection (Issue #901). Any other request keeps the two independent
+  // queries described above.
+  const findPage = (db: ListQueryDb) => db.{{ model }}.findMany({
+      where,
+      orderBy,
+      skip,
+      take,
+{% if include_props_list %}
+      include: { {{ include_props_list }} },
+      // See the detail getter's relationLoadStrategy comment above.
+      relationLoadStrategy: 'join',
+{% endif %}
+  });
+  const countPage = (db: ListQueryDb) => db.{{ model }}.count({ where });
+  const [rowsRaw, total] = searchesUnindexed(opts, UNINDEXED_SEARCH_FIELDS)
+    ? await withListStatementTimeout(async (tx) => {
+        const timedRows = await findPage(tx);
+        return [timedRows, await countPage(tx)] as const;
+      })
+    : await Promise.all([findPage(prisma), countPage(prisma)]);
+{% else %}
   const [rowsRaw, total] = await Promise.all([
     prisma.{{ model }}.findMany({
       where,
@@ -437,6 +471,7 @@ export async function get{{ parent_pascal }}Page(
     }),
     prisma.{{ model }}.count({ where }),
   ]);
+{% endif %}
 
 {% if non_creator_virtual_columns %}
   let virtualData: Map<string, Record<string, string>>;

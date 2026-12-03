@@ -81,8 +81,8 @@ PROJECT="mobile_entity_pw_${HASH}"
 APP_PORT=$((29000 + SLOT))
 POSTGRES_PORT=$((30000 + SLOT))
 REDIS_PORT=$((31000 + SLOT))
-WEB_PORT=$((32000 + SLOT))
-PROXY_PORT=$((33000 + SLOT))
+WEB_PORT=$((26000 + SLOT))
+PROXY_PORT=$((27000 + SLOT))
 
 compose_down() {
   if [ -f "$BUILD_DIR/docker-compose.test.yml" ]; then

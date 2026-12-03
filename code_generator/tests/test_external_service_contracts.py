@@ -28,6 +28,7 @@ CONTRACT_ROW = {
     'Stripe': 'Stripe',
     'SMTP server (mail)': 'SMTP server (mail',
     'Have I Been Pwned (password breach check)': 'Have I Been Pwned password range API',
+    'EAS Update (mobile over-the-air updates)': 'EAS Update (mobile over-the-air updates',
 }
 
 

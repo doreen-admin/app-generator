@@ -83,6 +83,16 @@ exemptions:
     reason: >-
       Id lookup on the COALESCE expression the trigram GIN index is built on; the SQL is a
       generation-time literal and the search text is bound via Prisma.sql.
+  # List query safeguard (Issue #901): lib/_list_query_timeout.ts sets a
+  # transaction-local statement_timeout before a list query that filters or
+  # sorts by an unindexed enum / boolean column. The query builder cannot set
+  # a session setting; the timeout value is bound via ${}.
+  - path: lib/_list_query_timeout.ts
+    pattern: raw:queryRaw
+    substring: "tx.$queryRaw`SELECT set_config('statement_timeout'"
+    reason: >-
+      Transaction-local SET (set_config(..., true)) of the list query's statement timeout; not
+      expressible with the Prisma query builder, and the only value is a bound parameter.
   # lib/audit-log-ops/jobs.ts's ensurePartitions() asks the database to create
   # the current and next month's audit_log partitions. The statement is a fixed
   # tagged-template literal with no `${}` substitution: it calls the

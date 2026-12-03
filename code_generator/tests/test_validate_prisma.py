@@ -7,6 +7,7 @@ from validate import (
     SchemaValidationError,
     validate_prisma_indexes,
     derive_ui_exposed_index_columns,
+    derive_fk_label_index_columns,
     _iter_model_blocks,
     _leftmost_indexed_columns,
     _model_has_column,
@@ -464,3 +465,110 @@ model widget {
 """
     path = _write(tmp_path, text)
     validate_prisma_indexes(path, _UI_SCHEMA_ENUM)  # must not raise
+
+
+# ---------------------------------------------------------------------------
+# Issue #900: the target labelField column of a relation another entity's list
+# filters/sorts through, or a many-to-many picker shows, needs an index.
+# ---------------------------------------------------------------------------
+
+def _label_schema(target_props: dict, ticket_props: dict, ticket_extra: dict | None = None) -> dict:
+    ticket = {'allOf': [{'$ref': '#/definitions/__ticket'}]}
+    ticket.update(ticket_extra or {})
+    return {
+        'definitions': {
+            '__project': {'properties': target_props},
+            'project': {'allOf': [{'$ref': '#/definitions/__project'}]},
+            '__ticket': {'properties': ticket_props},
+            'ticket': ticket,
+        },
+    }
+
+
+def _fk(target: str, rel_type: str = 'many-to-one', label=None) -> dict:
+    rel = {'type': rel_type, 'target': target}
+    if label is not None:
+        rel['labelField'] = label
+    return {'type': 'string', 'x-relationship': rel}
+
+
+def test_derive_label_columns_from_a_displayed_many_to_one_relation():
+    schema = _label_schema(
+        {'title': {'type': 'string'}},
+        {'project_id': _fk('project', label='title')},
+        {'x-display': {'table': [{'project': {}}]}},
+    )
+    assert derive_fk_label_index_columns(schema) == {'project': {'title'}}
+
+
+def test_derive_label_columns_defaults_to_name_and_covers_one_to_one_selector():
+    schema = _label_schema(
+        {'name': {'type': 'string'}},
+        {'project_id': _fk('project', 'one-to-one')},
+        {'x-display': {'table': [{'project': {}}]}},
+    )
+    assert derive_fk_label_index_columns(schema) == {'project': {'name'}}
+
+
+def test_derive_label_columns_ignores_an_fk_not_shown_in_the_table():
+    schema = _label_schema({'name': {'type': 'string'}}, {'project_id': _fk('project')}, {'x-display': {'table': []}})
+    assert derive_fk_label_index_columns(schema) == {}
+
+
+@pytest.mark.parametrize('label', ['owner.name', ['name', 'code'], 'id'])
+def test_derive_label_columns_skips_dotted_composite_and_primary_key_labels(label):
+    schema = _label_schema(
+        {'name': {'type': 'string'}, 'code': {'type': 'string'}, 'owner_id': _fk('user')},
+        {'project_id': _fk('project', label=label)},
+        {'x-display': {'table': [{'project': {}}]}},
+    )
+    assert derive_fk_label_index_columns(schema) == {}
+
+
+@pytest.mark.parametrize('label_def', [{'type': 'boolean'}, {'type': 'string', '_prisma_native_enum_type': 'Kind'}])
+def test_derive_label_columns_exempts_enum_and_boolean_labels(label_def):
+    schema = _label_schema(
+        {'kind': label_def},
+        {'project_id': _fk('project', label='kind')},
+        {'x-display': {'table': [{'project': {}}]}},
+    )
+    assert derive_fk_label_index_columns(schema) == {}
+
+
+def test_derive_label_columns_from_a_many_to_many_list_picker_only():
+    picker = {'type': 'array', 'x-outputType': 'list', 'items': {'$ref': '#/definitions/project'}}
+    grid = {'type': 'array', 'items': {'$ref': '#/definitions/project'}}
+    rels = {'x-relationships': {'projects': {'type': 'many-to-many', 'target': 'project', 'labelField': 'title'}}}
+    with_picker = _label_schema({'title': {'type': 'string'}}, {'projects': picker}, rels)
+    assert derive_fk_label_index_columns(with_picker) == {'project': {'title'}}
+    without_picker = _label_schema({'title': {'type': 'string'}}, {'projects': grid}, rels)
+    assert derive_fk_label_index_columns(without_picker) == {}
+
+
+def test_validate_requires_the_label_index_on_the_target_model(tmp_path):
+    schema = _label_schema(
+        {'title': {'type': 'string'}},
+        {'project_id': _fk('project', label='title')},
+        {'x-display': {'table': [{'project': {}}]}},
+    )
+    missing = """
+model project {
+  id    String @id
+  title String
+}
+
+model ticket {
+  id         String @id
+  project_id String
+  project    project @relation(fields: [project_id], references: [id])
+  @@index([project_id])
+}
+"""
+    with pytest.raises(SchemaValidationError) as exc:
+        validate_prisma_indexes(_write(tmp_path, missing), schema)
+    msg = str(exc.value)
+    assert "model 'project': missing required @@index([title])" in msg
+    assert '900' in msg
+
+    validate_prisma_indexes(_write(tmp_path, missing.replace('  title String\n', '  title String\n  @@index([title])\n')), schema)
+    validate_prisma_indexes(_write(tmp_path, missing.replace('  title String\n', '  title String @unique\n')), schema)

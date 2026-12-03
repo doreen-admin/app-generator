@@ -93,6 +93,10 @@ class ManifestRecorder:
         if mode == 'stub':
             self._stub_history.setdefault(abs_path, set()).add(digest)
 
+    def record_bytes(self, path: Path, content: bytes, mode: str = 'overwrite') -> None:
+        """record() for a binary file; the hash is of the raw bytes, as sha256_file() computes it."""
+        self._entries[path.resolve()] = (hashlib.sha256(content).hexdigest(), mode)
+
     def is_stale_stub(self, path: Path, on_disk_sha256: str) -> bool:
         """True when `on_disk_sha256` matches a past pristine render of this
         write-once stub (this run's or an earlier run's) — i.e. the file was
