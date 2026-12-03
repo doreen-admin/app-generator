@@ -162,7 +162,7 @@ from helpers.schema_helpers import (
     is_write_only_prop,
     resolve_set_fields,
 )
-from helpers.bridge_direction import get_new_form_bridge
+from helpers.bridge_direction import bridge_names, iter_bridges
 from helpers.label_field import (
     build_label_expression, render_prisma_include, resolve_label_paths, relation_chain_targets,
     build_string_only_label_expression,
@@ -1232,44 +1232,19 @@ def get_internal_one_to_one_fks(model_name: str, schema: dict) -> list[dict]:
 
 
 def get_all_internal_fk_deps(model_name: str, schema: dict) -> list[dict]:
-    """Like get_internal_one_to_one_fks but also includes FK-on-parent bridge FKs.
-
-    For bridge-child entities (x-bridge on entity def): adds {bridge_name}_id.
-    For bridge-parent entities (entity appears in another entity's x-bridge.parents): adds {bridge_name}_id.
-    """
+    """Like get_internal_one_to_one_fks but also includes FK-on-parent bridge FKs:
+    an x-bridge parent (listed in some child's x-bridge.parents) needs a
+    `<bridge>_id` row, which the test helpers create empty."""
     deps = list(get_internal_one_to_one_fks(model_name, schema))
     existing_props = {d['prop_name'] for d in deps}
 
     entity_def = _raw_def(model_name, schema)
-    # Bridge-child: x-bridge on the entity itself
-    bridge = entity_def.get('x-bridge')
-    if isinstance(bridge, dict) and bridge.get('name'):
-        b_name = bridge['name']
-        b_prop = f'{b_name}_id'
-        if b_prop not in existing_props:
-            deps.append({'prop_name': b_prop, 'target': b_name,
-                         'var_name': to_camel_case(b_name), 'create_data': '{}',
+    for _child, _bridge in iter_bridges(schema):
+        if model_name in _bridge['parents'] and _bridge['fk'] not in existing_props:
+            deps.append({'prop_name': _bridge['fk'], 'target': _bridge['name'],
+                         'var_name': to_camel_case(_bridge['name']), 'create_data': '{}',
                          'prisma_include_str': ''})
-            existing_props.add(b_prop)
-
-    # Bridge-parent: entity appears in another entity's x-bridge.parents list
-    for _ename, _edef in schema.get('definitions', {}).items():
-        if not isinstance(_edef, dict):
-            continue
-        _bridge = _edef.get('x-bridge')
-        if not isinstance(_bridge, dict) or not _bridge.get('name'):
-            continue
-        _b_name = _bridge['name']
-        _b_prop = f'{_b_name}_id'
-        _is_parent = any(
-            (p.get('target') if isinstance(p, dict) else None) == model_name
-            for p in (_bridge.get('parents') or [])
-        )
-        if _is_parent and _b_prop not in existing_props:
-            deps.append({'prop_name': _b_prop, 'target': _b_name,
-                         'var_name': to_camel_case(_b_name), 'create_data': '{}',
-                         'prisma_include_str': ''})
-            existing_props.add(_b_prop)
+            existing_props.add(_bridge['fk'])
 
     # Inferred FK: required _id field with no x-relationship whose stripped target
     # is an internal-only entity (all x-generate flags false in the _detail definition).
@@ -2721,32 +2696,6 @@ def helper_context(
         _f['readonly'] = _f['prop_name'] in _readonly_props
     deps = resolve_dependencies(model_name, schema)
     entity_fk_deps = get_entity_fk_deps(model_name, schema, deps)
-
-    # Bridge-child entity: inject first bridge parent as synthetic dep so that
-    # populateXxxDependencies creates and returns a parent record (e.g. work).
-    # This is needed because API tests POST with selectedParentType/selectedParentId,
-    # and the helper must return the parent so the test can reference deps.<parent>.id.
-    _h_bridge = parent_def.get('x-bridge') if parent_def else None
-    if isinstance(_h_bridge, dict) and _h_bridge.get('name') and _h_bridge.get('parents'):
-        _h_bp_list = _h_bridge.get('parents') or []
-        _h_first_bp = _h_bp_list[0] if _h_bp_list else None
-        _h_bp_target = (_h_first_bp.get('target') if isinstance(_h_first_bp, dict) else _h_first_bp) or None
-        if _h_bp_target and not any(d['target'] == _h_bp_target for d in deps):
-            for _td in resolve_dependencies(_h_bp_target, schema):
-                if not any(d['target'] == _td['target'] for d in deps):
-                    deps.append(_td)
-            # Wire the parent's own required FKs (e.g. room.room_type_id) to the deps
-            # just created above, and seed its required scalars — otherwise the parent
-            # create in populateXxxDependencies omits mandatory columns.
-            _h_bp_def = _raw_def(_h_bp_target, schema)
-            _h_bp_fk_deps = [
-                {'prop_name': r['prop_name'], 'dep_var_name': to_camel_case(r['target'])}
-                for r in get_parent_relationships(_h_bp_def, schema)
-                if any(d['target'] == r['target'] for d in deps)
-            ]
-            deps.append({'target': _h_bp_target, 'var_name': to_camel_case(_h_bp_target),
-                         'fk_deps': _h_bp_fk_deps, 'title': to_title_case(_h_bp_target),
-                         'extra_required_fields': _get_dep_extra_required_fields(_h_bp_target, schema)})
 
     # Detect required selector one-to-one FK fields (e.g. pre_check.checkup_id).
     # These are reverse-parent FKs (FK in this model, parent in target) that must be created as deps
@@ -5110,7 +5059,6 @@ def spec_context(
         'has_approvable': any(d['target'] == 'approvable' for d in get_internal_one_to_one_fks(model_name, schema)),
         'flatten_test_rels': _compute_flatten_test_rels(parent, pascal, definition_key, schema),
         'seed_count': seed_count,
-        'bridge_child_ir': get_new_form_bridge(_raw_def(model_name, schema)),
         # The 7.1/7.2 Approval tests log in as setup.requestorUser/setup.noRoleUser
         # (not the default actor) before creating the record — when the primary
         # display FK is itself x-server-value:actor, the server overwrites it with
@@ -5305,7 +5253,7 @@ def api_spec_context(
     # cmd_421 N11-N13: import eligibility gate for the CSV import round-trip
     # tests. Mirrors build_context.py's "single place" gate (cmd_328 design decision)
     # exactly — is_primary_entity AND has_import_key AND import:true AND
-    # (new:true OR edit:true) AND not a new-form x-bridge child — since this
+    # (new:true OR edit:true) — since this
     # test context is built by a separate function and must re-derive the
     # flag rather than reuse it.
     # import_can_update alone (not import_eligible) gates N11-N13 because the
@@ -5321,7 +5269,6 @@ def api_spec_context(
     import_eligible = (
         _api_is_primary_entity and has_import_key and _api_import_flag
         and (_api_can_create or _api_can_update)
-        and not get_new_form_bridge(model_def)
     )
     import_can_update = import_eligible and _api_can_update
 
@@ -5519,17 +5466,7 @@ def api_spec_context(
         and r['prop_name'] not in ('creator_id', 'updater_id')
     ]
 
-    # Bridge-child entity: detect x-bridge so we can inject selectedParentType/Id
-    # into API test POST bodies. The first bridge parent is used as the dep.
-    _api_model_def_raw = _raw_def(model, schema)
-    _api_bridge_cfg = _api_model_def_raw.get('x-bridge')
-    _api_bridge_first_parent: str | None = None
-    if isinstance(_api_bridge_cfg, dict) and _api_bridge_cfg.get('parents'):
-        _bp = (_api_bridge_cfg.get('parents') or [None])[0]
-        _api_bridge_first_parent = (_bp.get('target') if isinstance(_bp, dict) else _bp) or None
-    _bridge_first_parent_var = to_camel_case(_api_bridge_first_parent) if _api_bridge_first_parent else None
-
-    has_deps = bool(entity_fk_deps) or bool(ua_fk_fields_for_api) or bool(_api_bridge_first_parent)
+    has_deps = bool(entity_fk_deps) or bool(ua_fk_fields_for_api)
 
     I = '        ' if has_deps else '      '
 
@@ -5655,9 +5592,6 @@ def api_spec_context(
         for ua in ua_fk_fields_for_api:
             if ua['prop_name'] != skip_field:
                 out.append(f"{indent}{ua['prop_name']}: deps.{ua['var_name']}.id,")
-        if _api_bridge_first_parent and _bridge_first_parent_var:
-            out.append(f"{indent}selectedParentType: '{_api_bridge_first_parent}',")
-            out.append(f"{indent}selectedParentId: deps.{_bridge_first_parent_var}.id,")
         for c in api_child_metas:
             out.append(f"{indent}{c['child']['property_name']}: [],")
         return out
@@ -6215,15 +6149,10 @@ def db_helpers_context(
     """
     defs = schema['definitions']
 
-    # Entities used as x-bridge.name targets are internal junction tables whose
-    # Prisma model is declared in a separate file (bridge_additions.prisma) that
-    # is NOT loaded by prisma.config.ts. Excluding them prevents
-    # prisma.<bridge>.deleteMany() calls that would fail at runtime.
-    xbridge_table_names: set[str] = set()
-    for defn in defs.values():
-        bridge_name = (defn.get('x-bridge') or {}).get('name')
-        if bridge_name:
-            xbridge_table_names.add(bridge_name)
+    # x-bridge bridge models (internal rows created with each parent) are not
+    # cleaned up on their own: deleting one under a live parent would break the
+    # parent's required `<bridge>_id`, and their child rows go with them by cascade.
+    xbridge_table_names: set[str] = bridge_names(schema)
 
     # --- Collect base entities ---
     # A "base" entity is anything that owns its 'id' property directly: a
@@ -6264,22 +6193,6 @@ def db_helpers_context(
         if name != 'user' and 'user' in base_entities:
             fk_targets.add('user')
         deps[name] = fk_targets
-
-    # --- Add synthetic FK deps from new-form x-bridge (FK-on-parent pattern) ---
-    # Each parent entity of a new-form bridge carries {bridge_name}_id (FK to bridge),
-    # but this FK is synthetic (not in json_schema.yaml properties). Add it to deps
-    # so the deletion order is correct: parents must be deleted before the bridge model.
-    for name, defn in base_entities.items():
-        bridge = defn.get('x-bridge')
-        if not isinstance(bridge, dict) or not bridge.get('name'):
-            continue
-        bridge_name = bridge['name']
-        if bridge_name not in base_entities:
-            continue
-        for parent_entry in (bridge.get('parents') or []):
-            parent_target = parent_entry.get('target') if isinstance(parent_entry, dict) else None
-            if parent_target and parent_target in base_entities and parent_target != name:
-                deps[parent_target].add(bridge_name)
 
     # --- Compute reverse deps: entity -> set of entities that depend on it ---
     reverse_deps: dict[str, set[str]] = {name: set() for name in base_entities}

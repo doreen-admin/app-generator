@@ -278,10 +278,10 @@ def test_prune_orphans_deletes_orphan_flat_cypress_specs(tmp_path: Path) -> None
 
 
 def test_prune_orphans_deletes_conditionally_generated_components(tmp_path: Path) -> None:
-    """SplitActionSection/ImportModal/InlineCreateDialog/BridgeGrid no longer keep the dir alive."""
+    """SplitActionSection/ImportModal/InlineCreateDialog no longer keep the dir alive."""
     files = _make_orphan_entity(tmp_path, 'booking')
     comp_dir = tmp_path / 'components' / 'booking'
-    extra = ['SplitActionSection.tsx', 'ImportModal.tsx', 'InlineCreateDialog.tsx', 'BookingBridgeGrid.tsx']
+    extra = ['SplitActionSection.tsx', 'ImportModal.tsx', 'InlineCreateDialog.tsx']
     for fname in extra:
         (comp_dir / fname).write_text("'use client';\n")
 
@@ -290,6 +290,21 @@ def test_prune_orphans_deletes_conditionally_generated_components(tmp_path: Path
     for fname in extra:
         assert not (comp_dir / fname).exists()
     assert not comp_dir.exists(), 'directory must be removed once all generated files are gone'
+
+
+def test_schema_driven_sweeps_generated_bridge_grid_of_old_x_bridge(tmp_path: Path) -> None:
+    """x-bridge children no longer have a BridgeGrid (Issue #1453): an untouched copy goes, a forked one stays."""
+    comp_dir = tmp_path / 'components' / 'memo'
+    comp_dir.mkdir(parents=True)
+    generated = comp_dir / 'MemoBridgeGrid.tsx'
+    generated.write_text("'use client';\n\n// AUTO-GENERATED - DO NOT EDIT\nexport default function MemoBridgeGrid() {}\n")
+    forked = comp_dir / 'NoteBridgeGrid.tsx'
+    forked.write_text("'use client';\nexport default function NoteBridgeGrid() {}\n")
+
+    cleanup._clean_schema_driven(tmp_path, [], [], keep_stubs=False)
+
+    assert not generated.exists()
+    assert forked.exists(), 'a copy without the generated header was forked by hand'
 
 
 def test_prune_orphans_keeps_component_dir_with_handwritten_file(tmp_path: Path) -> None:

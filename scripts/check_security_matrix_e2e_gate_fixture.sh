@@ -4,8 +4,8 @@
 # Builds and RUNS a whole app: the default schema plus a dedicated fixture schema
 # (code_generator/tests/fixtures/security_matrix_e2e_gate/) with organization-scoped entities that
 # refer to each other by foreign key, carry an assignee, and use invalidation, approval, attachments,
-# comments, splitting, an `x-filter-values` view, a state machine, readonly fields and a server-filled
-# field. It is also the default home of every opt-in schema key no other gate-run schema declares
+# comments, splitting, an `x-filter-values` view, a state machine, readonly fields, a server-filled
+# field and an x-bridge child. It is also the default home of every opt-in schema key no other gate-run schema declares
 # (docs/knowledge/optin-feature-gate-coverage.md). The default schema has no entity that mixes
 # these, so the generated security tests (permission denied, cross-organization) otherwise never
 # ran against such an entity in the mandatory gate.
@@ -184,6 +184,10 @@ generated_marks = {
     "x-server-value": ("lib/sx_order/service.ts", "_serverValueOverrides['requester_id']"),
     "x-autocomplete-context": ("components/sx_task/FormUpsert.tsx", "formValues: { sx_account_id: "),
     "x-enum-namespace": ("messages/en.json", '"SxOrderState"'),
+    # x-bridge: the parent writes its children through its own bridge row, and a split part gets a
+    # fresh one.
+    "x-bridge": ("lib/sx_order/service.ts", "await tx.sx_memoable.update({"),
+    "x-bridge (split)": ("app/api/sx_split/[id]/actions/split/route.ts", "await tx.sx_memoable.create({ data: {} })"),
 }
 for key, (path, mark) in generated_marks.items():
     try:

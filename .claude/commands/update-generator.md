@@ -53,14 +53,14 @@ Steps (run them in the **Run order** below):
 12. `npm run test:direct-attachment-gate` — x-relationship type:direct FK fixture generate-code → tsc check (see below)
 13. `npm run test:uri-kind-gate` — x-uri-kind list-page/editable-child-DataGrid fixture generate-code → tsc check (see below)
 14. `npm run test:filter-sort-gate` — single entity carrying every ColumnFilterKind (enum/boolean/number/decimal/date/date-time/time/string) fixture generate-code → tsc check (see below)
-14a. `npm run test:child-datagrid-e2e-gate` — builds and RUNS a fixture app (default schema + the dedicated fixture schema) and runs its Cypress specs: embedded child DataGrid written from the parent screens (see below)
-14b. `npm run test:list-child-e2e-gate` — builds and RUNS a fixture app (default schema + the dedicated fixture schema) and runs its Cypress specs: a child embedded with `x-outputType: list` shown on the parent's screens, and association add / remove from the parent screen (see below)
-14c. `npm run test:comment-rest-e2e-gate` — builds and RUNS a fixture app (default schema + a commentable entity scoped by organization) and runs its Cypress specs: the REST routes for adding, editing and deleting a comment, the @-mention user search, and the attachments route for an `attachable` bridge owner (see below)
-14d. `npm run test:scheduled-task-e2e-gate` — builds and RUNS a fixture app (default schema + three scheduled tasks) and runs its Cypress API specs: the scheduled-task admin REST routes `/api/scheduled-task-runs` (see below)
-14e. `npm run test:version-of-e2e-gate` — builds and RUNS a fixture app (default schema + an `x-version-of` identity and version entity) and runs its Cypress API specs: version number at approval, one open draft per identity, `current_version_id`, deletion of settled non-approved drafts, the new version screen, the identity tombstone (see below)
-14f. `npm run test:security-matrix-e2e-gate` — builds and RUNS a fixture app (default schema + organization-scoped entities that refer to each other by foreign key, with an assignee, invalidation, approval, attachments, comments, splitting, an `x-filter-values` view, a state machine, readonly fields and a server-filled field), runs `check:security-matrix` on the merged schema, then the generated API specs of those entities (see below)
-14g. `npm run test:leak-canary-gate` — builds and RUNS a fixture app (default schema + a fixture entity with a write-only field), seeds a unique marker into every secret field and secret environment variable (`code_generator/leak_canary.yaml`), crawls every GET route behind a recording proxy and fails when a marker appears in a response, export, header, download name, redirect, the server output, the client bundle or a source map (see `docs/knowledge/leak-canary-test.md`)
-14h. `npm run test:dashboard-e2e-gate` — builds and RUNS a fixture app (default schema + a dashboard data source with a column of every filter kind and a foreign key labelled through a relation) and runs its Cypress specs: widget filter conditions through the aggregate route, the dashboard save routes and the widget editor's filter panel, and dotted-labelField foreign-key labels (see below)
+14a. `npm run test:child-datagrid-e2e-gate` — **path-triggered** (see "Steps 14a-14h" below): builds and RUNS a fixture app (default schema + the dedicated fixture schema) and runs its Cypress specs: embedded child DataGrid written from the parent screens (see below)
+14b. `npm run test:list-child-e2e-gate` — **path-triggered** (see "Steps 14a-14h" below): builds and RUNS a fixture app (default schema + the dedicated fixture schema) and runs its Cypress specs: a child embedded with `x-outputType: list` shown on the parent's screens, and association add / remove from the parent screen (see below)
+14c. `npm run test:comment-rest-e2e-gate` — **path-triggered** (see "Steps 14a-14h" below): builds and RUNS a fixture app (default schema + a commentable entity scoped by organization) and runs its Cypress specs: the REST routes for adding, editing and deleting a comment, the @-mention user search, and the attachments route for an `attachable` bridge owner (see below)
+14d. `npm run test:scheduled-task-e2e-gate` — **path-triggered** (see "Steps 14a-14h" below): builds and RUNS a fixture app (default schema + three scheduled tasks) and runs its Cypress API specs: the scheduled-task admin REST routes `/api/scheduled-task-runs` (see below)
+14e. `npm run test:version-of-e2e-gate` — **path-triggered** (see "Steps 14a-14h" below): builds and RUNS a fixture app (default schema + an `x-version-of` identity and version entity) and runs its Cypress API specs: version number at approval, one open draft per identity, `current_version_id`, deletion of settled non-approved drafts, the new version screen, the identity tombstone (see below)
+14f. `npm run test:security-matrix-e2e-gate` — **path-triggered** (see "Steps 14a-14h" below): builds and RUNS a fixture app (default schema + organization-scoped entities that refer to each other by foreign key, with an assignee, invalidation, approval, attachments, comments, splitting and an `x-filter-values` view), runs `check:security-matrix` on the merged schema, then the generated API specs of those entities (see below)
+14g. `npm run test:leak-canary-gate` — **path-triggered** (see "Steps 14a-14h" below): builds and RUNS a fixture app (default schema + a fixture entity with a write-only field), seeds a unique marker into every secret field and secret environment variable (`code_generator/leak_canary.yaml`), crawls every GET route behind a recording proxy and fails when a marker appears in a response, export, header, download name, redirect, the server output, the client bundle or a source map (see `docs/knowledge/leak-canary-test.md`)
+14h. `npm run test:dashboard-e2e-gate` — **path-triggered** (see "Steps 14a-14h" below): builds and RUNS a fixture app (default schema + a dashboard data source with a column of every filter kind and a foreign key labelled through a relation) and runs its Cypress specs: widget filter conditions through the aggregate route, the dashboard save routes and the widget editor's filter panel, and dotted-labelField foreign-key labels (see below)
 15. `npm run test:e2e:build`   — docker:up:test + generate-code + db:push + db:generate + db:seed-tenant + build
 16. `npm run check:generated`  — generated code matches templates/schema
 16a. `npm run check:security-matrix` — every cell of the security matrix (`code_generator/security_matrix.yaml`) has a test marker or an allowlist entry with a reason (see `docs/knowledge/security-test-matrix.md`); runs on the generated tree right after step 16
@@ -96,6 +96,12 @@ exactly one of them.
   failed or was skipped (report it as blocked), and keep running the others. After a failure of a step that
   the plan marks "stops later phases", run no step of a later phase. Stop at once on an environmental failure.
   `.claude/agents/gate-runner.md` §4 has the rule.
+- **A fix ends the run**: one step runs at a time, and a step whose inputs change while it runs counts for
+  nothing. Before the first edit of a fix, end a running gate with `python3 scripts/gate_plan.py stop` (the
+  `guard-gate-run` hook blocks editing a file the running step reads), then run the steps
+  `python3 scripts/gate_plan.py plan update-generator` lists, in run order: `run` refuses (exit 75) a step while an earlier
+  one has no result on the new tree, except the step that failed, which may be re-checked on its own first.
+  See `docs/knowledge/gate-reverification.md` "A gate run and a fix".
 
 **Specs named by the task (for example UI specs that failed in CI)**: steps 17 and 18 already run every
 Cypress spec, so they need no gate step of their own here. While fixing, re-run just those specs after
@@ -103,7 +109,29 @@ Cypress spec, so they need no gate step of their own here. While fixing, re-run 
 `docs/knowledge/testing-cypress.md` "Re-running named specs"), and name them in the report's step 17/18
 lines.
 
-**Step 22 (`test:e2e:mobile:pw`, path-triggered)**: unlike steps 2-14, this step runs only when the change
+**Steps 14a-14h (fixture E2E gates, path-triggered)**: each of these builds and runs a whole fixture app,
+several minutes apiece (step 14a about 8-10), so locally a gate runs only when the change touches a path it exercises. In
+phase 2, steps 17 and 18 (the repository's own app) are the Cypress runs that always happen. The decision is
+mechanical, not a judgment call: `python3 scripts/fixture_e2e_gate_applies.py <npm-script>` (for example
+`test:dashboard-e2e-gate`; default base `origin/develop`, pass `--base <ref>` if the branch forked
+elsewhere, `-v` for the reason, `--list` for every list) prints `yes` or `no` from the diff between the merge
+base and the work tree, untracked files included, and prints `yes` when it cannot resolve the base or does
+not know the gate. `python3 scripts/gate_plan.py plan update-generator` calls it and shows a gate whose answer
+is `no` as `n/a`; report it with that reason. The lists hold each gate's fixture directory, check script and
+shared machinery (`scripts/compose_child_datagrid_e2e_fixture.py`, `scripts/gate_run_lock.sh`,
+`scripts/run-e2e.js`, `cypress.config.ts`), plus the generator modules, templates, hand-written components and
+Cypress support files of the feature the fixture exists for; the script holds the authoritative lists. They
+are deliberately narrow: a change to the shared generator core (`build_context.py`, `generators.py`,
+`form_upsert.tsx.jinja2`, `service.ts.jinja2`, ...) triggers no fixture gate locally. Steps 17 and 18 cover
+such a change locally, and CI runs every fixture gate on every push that is not docs-only, so a regression
+the narrow lists miss is still caught before merge. When you know your change reaches a fixture's feature by
+a path its list lacks, run that gate anyway (`python3 scripts/gate_plan.py run update-generator <step>` runs
+an `n/a` step too) and add the path to its list. When a fixture E2E gate fails in CI on a change the script
+said `no` to, add the path that caused it to that gate's list in the same fix. A new fixture E2E gate needs an
+entry in `GATES`; `code_generator/tests/test_gate_plan.py` fails until it has one, and fails when a pattern no
+longer matches any tracked file.
+
+**Step 22 (`test:e2e:mobile:pw`, path-triggered)**: unlike steps 2-14, and like steps 14a-14h, this step runs only when the change
 touches a path the mobile suite exercises. The decision is mechanical, not a judgment call:
 `bash scripts/mobile_pw_gate_applies.sh` (default base `origin/develop`; pass another base ref if the
 branch forked elsewhere) prints `yes` or `no`, and prints `yes` when it cannot resolve the base. The paths
@@ -119,7 +147,7 @@ without CI. A `no` answer is a skip you may state in the report together with th
 bare `npm run test:e2e:mobile:pw:raw` is not a gate command: it refuses to run without a prepared stack. The
 same list drives the CI job `mobile-playwright` (`.github/workflows/ci.yml`), which is independent of the
 other jobs. The specs are bound to this repository's default and fixture schemas, so app-template does not
-run them (see `docs/knowledge/mobile-app.md`). The unconditional-step rule above covers steps 2-14 only.
+run them (see `docs/knowledge/mobile-app.md`). The unconditional-step rule above covers steps 2-14 only (not 14a-14h).
 
 **Step 1 (`npm run lint`) must run on a checkout where `generate-code` has
 not yet run** — that is what CI's `Lint` job actually checks (`npm ci && npm
@@ -404,7 +432,11 @@ all of them coexisting on one entity at once — the one shape a per-kind
 regression (e.g. an object-literal generation collision once every kind is
 emitted together, not just one at a time) could hide in. ~6-7s (measured:
 6.6s, in the same order of magnitude as `test:decimal-gate`'s ~6.4-6.6s and
-`test:mention-gate`'s ~7.8s baseline). See
+`test:mention-gate`'s ~7.8s baseline). Since Issue #901 a column the list
+does not search (no index of its own) drops out of `FIELD_KINDS` with `tsc`
+still green, so the script also asserts each column's kind in `FIELD_KINDS`
+and the decimal scale (see `docs/knowledge/list-filter-sort-column-type-dispatch.md`
+"Fixtures that cover every kind"). See
 `scripts/check_filter_sort_gate_fixture.sh`.
 
 **Step 14a (`test:child-datagrid-e2e-gate`)**: the one gate that builds and
@@ -429,7 +461,8 @@ removing the form props an editable child grid needs, and the `x-create-inline`
 dialog (create the referenced record in place at desktop and phone width,
 including a save for another organisation refused). ~8-10 min. CI runs it as
 `child-datagrid-e2e-gate-fixture`, skipped for a docs-only diff exactly like
-`e2e-tests`; locally it always runs. See
+`e2e-tests`; locally it runs only when
+its paths changed (see "Steps 14a-14h" above). See
 `scripts/check_child_datagrid_e2e_gate_fixture.sh`.
 
 **Step 14b (`test:list-child-e2e-gate`)**: same machinery as step 14a.
@@ -447,7 +480,8 @@ FK to that model), a many-to-many child and a self-referencing child, each shown
 on the parent's screens; and, from the parent screen, adding an existing child
 to the list and removing one from it without deleting the child record. CI runs
 it as `list-child-e2e-gate-fixture`, skipped for a docs-only diff exactly like
-`e2e-tests`; locally it always runs. See
+`e2e-tests`; locally it runs only when
+its paths changed (see "Steps 14a-14h" above). See
 `scripts/check_list_child_e2e_gate_fixture.sh`.
 
 **Step 14c (`test:comment-rest-e2e-gate`)**: same machinery as steps 14a and 14b.
@@ -466,7 +500,8 @@ holds `cr_asset`, an organization-scoped owner of the `attachable` bridge, so th
 same run exercises `PUT /api/<entity>/{id}/attachments` (replace semantics, the
 update-permission and organization checks, and the refusal of another record's
 attachment id). CI runs it as `comment-rest-e2e-gate-fixture`, skipped for a docs-only diff exactly like
-`e2e-tests`; locally it always runs. See
+`e2e-tests`; locally it runs only when
+its paths changed (see "Steps 14a-14h" above). See
 `scripts/check_comment_rest_e2e_gate_fixture.sh`.
 
 **Step 14d (`test:scheduled-task-e2e-gate`)**: same machinery as steps 14a and
@@ -484,7 +519,8 @@ the overview with each task's last-run status, the three actions by a user with
 the `ScheduledTaskRunner` role (API key and mobile access token), the refusal of
 a user without the role (and that nothing was written), refused input and the
 audit rows. CI runs it as `scheduled-task-e2e-gate-fixture`, skipped for a
-docs-only diff exactly like `e2e-tests`; locally it always runs. See
+docs-only diff exactly like `e2e-tests`; locally it runs only when
+its paths changed (see "Steps 14a-14h" above). See
 `scripts/check_scheduled_task_e2e_gate_fixture.sh`.
 
 **Step 14e (`test:version-of-e2e-gate`)**: same machinery as steps 14a-14d.
@@ -502,7 +538,8 @@ child rows and a one-to-one holder), and the identity tombstone (delete refused
 after an approved version, new draft refused for an invalidated identity). The
 specs are permanent. CI runs
 it as `version-of-e2e-gate-fixture`, skipped for a docs-only diff exactly like
-`e2e-tests`; locally it always runs.
+`e2e-tests`; locally it runs only when
+its paths changed (see "Steps 14a-14h" above).
 
 **Step 14f (`test:security-matrix-e2e-gate`)**: same machinery as steps 14a-14e.
 `scripts/check_security_matrix_e2e_gate_fixture.sh` copies the working tree into a
@@ -522,7 +559,8 @@ API specs `cypress/e2e/api/sx_*.cy.ts`. A cell the fixture surfaces without a te
 goes in the fixture's `allowlist.yaml` with a reason, or gets a test. See
 `docs/knowledge/security-test-matrix.md`. CI runs it as
 `security-matrix-e2e-gate-fixture`, skipped for a docs-only diff exactly like
-`e2e-tests`; locally it always runs.
+`e2e-tests`; locally it runs only when
+its paths changed (see "Steps 14a-14h" above).
 
 **Step 14h (`test:dashboard-e2e-gate`)**: same machinery as steps 14a-14f.
 `scripts/check_dashboard_e2e_gate_fixture.sh` copies the working tree into a
@@ -540,7 +578,8 @@ does not fit, the read permission and organization scope a filter never reaches 
 the widget editor's filter panel in the browser, and the labels of that foreign key as
 group-by and series (Issue #1450). See `docs/knowledge/dashboard-guide.md`. CI runs it
 as `dashboard-e2e-gate-fixture`, skipped for a docs-only diff exactly like `e2e-tests`;
-locally it always runs.
+locally it runs only when
+its paths changed (see "Steps 14a-14h" above).
 
 Step 21 only proves both README files were touched, not that their content
 actually agrees — if this task's diff includes a README.md change, bring

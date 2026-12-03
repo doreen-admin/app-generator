@@ -26,7 +26,9 @@ It prints one row per step, in run order, with `action`:
   passed is in those specs).
 - `carry`: an earlier pass carries over, because nothing the step reads changed since. Do not run it.
 - `n/a`: a conditional step whose condition does not hold (no named specs; the mobile gate's
-  `scripts/mobile_pw_gate_applies.sh` said `no`). Report it with the reason.
+  `scripts/mobile_pw_gate_applies.sh` said `no`; a fixture E2E gate (update-generator steps 14a-14h)
+  whose paths `scripts/fixture_e2e_gate_applies.py` found unchanged). Do not run it; report it with the
+  reason.
 
 The plan also shows `needs` (`build`: the step runs against the output of `test:e2e:build`) and
 `stops later phases`. Do not add, drop or reorder steps. Pass `--specs` with exactly the spec paths the
@@ -73,6 +75,11 @@ re-runs only what it touches, because the ledger carries over the rest.
   which every later step reads), finish the current phase and run no step of a later phase. Report those
   steps as `not run`.
 - **Environmental failure**: stop at once.
+- **Exit 75 from `gate_plan.py run`** is not a test failure: nothing ran or nothing was recorded, because
+  another step is running, the gate was stopped (`gate_plan.py stop`), the run order is not kept on the
+  current tree, or files the step reads changed while it ran. Stop the run and report the message; never
+  start a second run beside one that is running. The caller fixes, then runs the plan again from the top
+  (docs/knowledge/gate-reverification.md "A gate run and a fix").
 
 A skipped test counts as a failure (CLAUDE.md "Skip = fail") unless the caller says the user approved
 the skip.

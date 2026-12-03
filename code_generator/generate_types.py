@@ -22,6 +22,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from helpers.naming import to_pascal_case, to_camel_case
 from helpers.schema_helpers import get_entity_properties
+from helpers.bridge_direction import collect_parent_bridge_children
 from context import build_entity_context
 from validate import SchemaValidationError
 
@@ -155,6 +156,10 @@ def extract_entities(schema: dict) -> list[dict]:
         model_name = raw_key[2:] if raw_key else entity_name
 
         children = _extract_children(defn, schema)
+        # x-bridge children are shown and written as part of each listed
+        # parent (helpers/bridge_direction.py); the parent's own definition
+        # does not declare them.
+        children += collect_parent_bridge_children(model_name, schema)
 
         for child in children:
             all_children.add(child['name'])

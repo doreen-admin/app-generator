@@ -10,7 +10,9 @@ What this test checks, mechanically:
 * the gate-run schemas: the default `code_generator/json_schema.yaml` (built by `test:e2e:build`)
   plus every fixture directory that a fixture gate step of `.claude/commands/update-generator.md`
   names (read through `scripts/gate_plan.py`, `package.json` and the gate script). Steps the gate
-  runs only on a condition (the path-triggered mobile suite, named specs) do not count;
+  runs only on a condition (the path-triggered mobile suite, named specs) do not count. The fixture
+  E2E gates do: they are path-triggered only locally, and CI runs each of them on every push that is
+  not docs-only;
 * a key is covered when it appears as a mapping key anywhere in one of those schemas.
 
 A key with no coverage needs an entity in a gate-run fixture (preferably
@@ -77,7 +79,7 @@ def gate_run_schemas() -> dict[str, list[Path]]:
     npm_scripts = json.loads((REPO_ROOT / 'package.json').read_text(encoding='utf-8'))['scripts']
     result: dict[str, list[Path]] = {}
     for step in steps:
-        if step.kind.conditional:
+        if step.kind.conditional and step.kind.conditional != 'fixture-e2e':
             continue
         command = step.command
         if command == gate_plan.BUILD:

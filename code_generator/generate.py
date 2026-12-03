@@ -21,8 +21,6 @@ import yaml
 from jinja2 import Environment, FileSystemLoader
 
 from helpers.naming import to_pascal_case, to_camel_case
-from helpers.bridge_direction import get_new_form_bridge
-from helpers.bridge_prisma import emit_bridge_model, emit_parent_bridge_fk, emit_child_bridge_fk
 from helpers.schema_helpers import get_flatten_rels
 from generate_types import extract_entities, extract_named_constants
 from mobile_e2e import FLOW_DIR as MOBILE_E2E_FLOW_DIR, build_flows as build_mobile_e2e_flows
@@ -42,6 +40,7 @@ from helpers.schema_helpers import derive_text_fields as _derive_text_fields
 from helpers.schema_helpers import resolve_trigram_search_fields as _resolve_trigram_search_fields
 from helpers.schema_helpers import trigram_filter_true_fields as _trigram_filter_true_fields
 from helpers.schema_helpers import get_splittable_bridge_field
+from helpers.bridge_direction import collect_parent_bridge_fk_props
 from helpers.schema_helpers import resolve_ledger_domain
 from helpers.timezones import TIMEZONES, DEFAULT_MEMBER
 from helpers.schema_helpers import get_entity_properties
@@ -138,141 +137,6 @@ def _make_env() -> Environment:
     return env
 
 
-# ---------------------------------------------------------------------------
-# Bridge Prisma schema emission
-# ---------------------------------------------------------------------------
-
-def _collect_bridges(schema: dict) -> dict[str, dict]:
-    """Collect all new-form x-bridge object declarations from the schema."""
-    defs = schema.get('definitions', {})
-    bridges: dict[str, dict] = {}
-    for entity_name, entity_def in defs.items():
-        if not entity_name.startswith('__') or not isinstance(entity_def, dict):
-            continue
-        bridge = get_new_form_bridge(entity_def)
-        if bridge:
-            bridges[bridge['name']] = bridge
-    return bridges
-
-
-def build_bridge_prisma_additions(schema: dict) -> str:
-    """Generate Prisma model additions for all new-form FK-on-parent bridge models.
-
-    Returns a Prisma-compatible string block with bridge model blocks and FK comment
-    lines documenting required parent/child additions. Used as reference documentation
-    (bridge_additions.prisma). The actual injection into schema.prisma is done by
-    inject_bridge_into_schema().
-    """
-    bridges = _collect_bridges(schema)
-    if not bridges:
-        return ''
-
-    blocks: list[str] = []
-    for bridge_name, bridge in sorted(bridges.items()):
-        child = bridge['child']
-        parent_targets = bridge['parent_targets']
-
-        blocks.append(emit_bridge_model(bridge_name, child, parent_targets))
-
-        for parent in parent_targets:
-            scalar, relation = emit_parent_bridge_fk(bridge_name, parent)
-            blocks.append(f'// [parent:{parent}] {scalar.strip()}')
-            blocks.append(f'// [parent:{parent}] {relation.strip()}')
-
-        child_scalar, child_relation = emit_child_bridge_fk(bridge_name)
-        blocks.append(f'// [child:{child}] {child_scalar.strip()}')
-        blocks.append(f'// [child:{child}] {child_relation.strip()}')
-
-    return '\n\n'.join(blocks)
-
-
-def _inject_into_model_block(content: str, model_name: str,
-                              scalar_line: str, relation_line: str,
-                              fk_field_name: str) -> str:
-    """Inject FK scalar+relation lines into a Prisma model block (idempotent)."""
-    pat = re.compile(
-        rf'^(model {re.escape(model_name)} \{{)(.*?)(^\}})',
-        re.MULTILINE | re.DOTALL,
-    )
-    m = pat.search(content)
-    if not m:
-        return content
-
-    body = m.group(2)
-    if re.search(rf'^\s+{re.escape(fk_field_name)}\b', body, re.MULTILINE):
-        return content  # field already present — idempotent
-
-    lines = body.split('\n')
-    insert_before = len(lines)
-    for i, line in enumerate(lines):
-        if line.strip().startswith('@@'):
-            insert_before = i
-            break
-
-    new_body = '\n'.join(lines[:insert_before] + [scalar_line, relation_line, ''] + lines[insert_before:])
-    return content[:m.start(2)] + new_body + content[m.end(2):]
-
-
-def _inject_index_into_model_block(content: str, model_name: str, fk_col: str) -> str:
-    """Ensure `@@index([fk_col])` exists in a Prisma model block (idempotent).
-
-    Needed for the child-side bridge FK (e.g. `commentable_id` on `comment`),
-    which has no `@unique` (unlike the parent-side FK) and so gets no implicit
-    index from Prisma/Postgres — see docs/knowledge/prisma-schema-conventions.md.
-    """
-    pat = re.compile(
-        rf'^(model {re.escape(model_name)} \{{)(.*?)(^\}})',
-        re.MULTILINE | re.DOTALL,
-    )
-    m = pat.search(content)
-    if not m:
-        return content
-
-    body = m.group(2)
-    for decl in re.findall(r'@@index\(\s*\[([^\]]+)\]', body):
-        if decl.split(',', 1)[0].strip() == fk_col:
-            return content  # already indexed — idempotent
-
-    new_body = body.rstrip('\n') + f'\n  @@index([{fk_col}])\n'
-    return content[:m.start(2)] + new_body + content[m.end(2):]
-
-
-def inject_bridge_into_schema(schema_prisma_path: Path, bridges: dict) -> None:
-    """Inject bridge models and parent/child FK fields into schema.prisma (idempotent).
-
-    For each bridge:
-      1. Injects parent FK scalar + relation into each parent model
-      2. Injects child FK scalar + relation into the child model
-      3. Appends the bridge model block at the end if not already present
-    """
-    content = schema_prisma_path.read_text()
-    modified = content
-
-    for bridge_name, bridge in sorted(bridges.items()):
-        child = bridge['child']
-        parent_targets = bridge['parent_targets']
-
-        for parent_name in parent_targets:
-            scalar, relation = emit_parent_bridge_fk(bridge_name, parent_name)
-            modified = _inject_into_model_block(
-                modified, parent_name, scalar, relation, f'{bridge_name}_id'
-            )
-
-        child_scalar, child_relation = emit_child_bridge_fk(bridge_name)
-        modified = _inject_into_model_block(
-            modified, child, child_scalar, child_relation, f'{bridge_name}_id'
-        )
-        modified = _inject_index_into_model_block(modified, child, f'{bridge_name}_id')
-
-        if f'model {bridge_name} {{' not in modified:
-            bridge_block = emit_bridge_model(bridge_name, child, parent_targets)
-            modified = modified.rstrip('\n') + f'\n\n{bridge_block}\n'
-
-    if modified != content:
-        schema_prisma_path.write_text(modified)
-        print(f'  Injected bridge models/FKs → prisma/schema.prisma')
-
-
 # (template, output path) for the scheduled-task admin page; see nav_config.EXTRA_NAV_PARENT.
 _SCHEDULED_TASK_ADMIN_FILES = [
     ('scheduled_task_admin.ts.jinja2', 'lib/scheduled-tasks/admin.ts'),
@@ -312,7 +176,7 @@ model scheduled_task_run {
 
 def inject_scheduled_task_run_into_schema(schema_prisma_path: Path) -> None:
     """Append the `scheduled_task_run` completion-record model to schema.prisma
-    (idempotent), same injection pattern as `inject_bridge_into_schema`.
+    (idempotent).
 
     Emitted only when the schema declares at least one scheduled task, so a
     consumer with none gets no table. Generated rather than hand-written into
@@ -809,11 +673,28 @@ def _get_primary_display_field(entity_defs: list) -> str | None:
     return None
 
 
+def search_child_join_on(child: dict, model: str) -> str:
+    """SQL condition joining a searchable embedded child (alias `child`) to its
+    parent (alias `parent`) in the global search union.
+
+    An x-bridge child has no column naming the parent: it hangs off the
+    parent's bridge row, so both sides carry `<bridge>_id` (Issue #1453)."""
+    bv = child.get('bridge_via')
+    if bv:
+        return f"child.{bv['fk']} = parent.{bv['fk']}"
+    return f"child.{model}_id = parent.id"
+
+
 def _append_no_page_child(
-    lst: list, child_name: str, parent_id_field: str,
+    lst: list, child_name: str, join_on: str,
     text_fields: list, child_base_def: dict
 ) -> None:
     """Build no_page_child context dict and append to lst.
+
+    `join_on` is the SQL condition joining the `child` alias to `parent`:
+    `child.<parent>_id = parent.id` for a direct child, and
+    `child.<bridge>_id = parent.<bridge>_id` for an x-bridge child, which
+    reaches its parent only through the bridge row (Issue #1453).
 
     All field references are qualified with the `child.` alias — the child
     subquery JOINs "child" against "parent", and unqualified column names
@@ -848,7 +729,7 @@ def _append_no_page_child(
 
     lst.append({
         'child_name':                 child_name,
-        'parent_id_field':            parent_id_field,
+        'join_on':                    join_on,
         'text_fields':                text_fields,
         'snippet_field':              snippet,
         'ts_vector_fields_sql':       ts_parts,
@@ -1638,6 +1519,27 @@ def _security_fk_shape_flags(model: str, entity: dict, schema: dict, filters_by_
     return flags
 
 
+def split_fresh_bridges(model: str, props: dict, schema: dict, inventory_bridge_field: str | None) -> list[dict]:
+    """One-to-one bridge FKs a split part gets a fresh, empty bridge row for.
+
+    Every one-to-one bridge FK other than approvable_id (handled by the split
+    route's approval block) and the inventory transactionable bridge -- an
+    x-bridge `<bridge>_id` (synthesized by collect_parent_bridge_fk_props),
+    commentable_id, attachable_id -- is @unique, so a part never shares the
+    parent's row. The parent's comments, attachments and x-bridge children stay
+    with the parent; each part starts with none (Issue #1453).
+    """
+    out = []
+    for fk, prop in {**props, **collect_parent_bridge_fk_props(model, schema)}.items():
+        rel = (prop or {}).get('x-relationship') if isinstance(prop, dict) else None
+        if not rel or rel.get('type') != 'one-to-one_bridge' or not rel.get('target'):
+            continue
+        if fk in ('approvable_id', inventory_bridge_field):
+            continue
+        out.append({'fk': fk, 'target': rel['target'], 'var': f'_childBridge_{fk}'})
+    return out
+
+
 def generate(schema_path: str, output_dir: str) -> None:
     with open(schema_path) as f:
         schema = yaml.safe_load(f)
@@ -1707,17 +1609,8 @@ def generate(schema_path: str, output_dir: str) -> None:
     set_messages_namespaces(_merged_ns)
     set_entity_labels((_file_msgs or {}).get('EntityLabel'))
 
-    # --- Bridge Prisma schema emission ---
-    bridges = _collect_bridges(schema)
-    if bridges:
-        inject_bridge_into_schema(out / 'prisma' / 'schema.prisma', bridges)
-        bridge_additions = build_bridge_prisma_additions(schema)
-        _write(out / 'prisma' / 'bridge_additions.prisma', bridge_additions)
-        print(f'  Bridge Prisma additions (reference) → prisma/bridge_additions.prisma')
-
     # Prisma uniqueness facts (@unique / @@unique) for the Cypress populate
-    # helpers' find-or-create idempotency. Read after the bridge injection
-    # above so freshly injected bridge models are included. Uniqueness is not
+    # helpers' find-or-create idempotency. Uniqueness is not
     # part of the derived JSON schema (see schema_deriver.collect_unique_columns),
     # so it is threaded in here rather than through `schema`.
     _prisma_models = parse_prisma_schema(out / 'prisma' / 'schema.prisma')
@@ -2342,52 +2235,6 @@ def generate(schema_path: str, output_dir: str) -> None:
         elif mobile_enabled:
             mobile_ineligible.append((parent, mobile_ineligible_reason(ctx, api_entities)))
 
-        # --- <Child>BridgeGrid.tsx (parent-embedded DataGrid, cmd_167 §4) ---
-        # Emitted for bridge children (entities with new-form x-bridge); the
-        # component is embedded on each parent's FormView (see form_view_context).
-        _self_bridge = get_new_form_bridge(_raw_def(model, schema))
-        if _self_bridge:
-            _bg_cols = (_raw_def(model, schema).get('x-display') or {}).get('table') or []
-            _model_props = _raw_def(model, schema).get('properties', {}) or {}
-            _df_entries = []
-            for _col in _bg_cols:
-                for _fname, _fcfg in _col.items():
-                    _w = (_fcfg or {}).get('width')
-                    _prop_def = _model_props.get(_fname, {})
-                    _enum_vals = _prop_def.get('enum') if isinstance(_prop_def.get('enum'), list) and _prop_def.get('type') in ('integer', 'number') else None
-                    if _enum_vals:
-                        _enum_map = ', '.join(f"{i}: tf('{_fname}_{v}')" for i, v in enumerate(_enum_vals))
-                        _df_entries.append(
-                            "{ field: '%s', headerName: tf('%s')%s, enumLabels: { %s } }"
-                            % (_fname, _fname, f', width: {_w}' if _w else '', _enum_map)
-                        )
-                    else:
-                        from build_context import get_uri_kind
-                        _uri_kind_attr = ", uriKind: 'link'" if get_uri_kind(_prop_def) == 'link' else ''
-                        _df_entries.append(
-                            "{ field: '%s', headerName: tf('%s')%s%s }"
-                            % (_fname, _fname, f', width: {_w}' if _w else '', _uri_kind_attr)
-                        )
-            if not _df_entries:
-                _df_entries = ["{ field: 'id', headerName: 'id' }"]
-            # The child's own declared primary column (if any) is the link column;
-            # a child that declares none gets no link column (no implicit 'name').
-            _bg_primary = next(
-                (_fname for _col in _bg_cols for _fname, _fcfg in _col.items()
-                 if (_fcfg or {}).get('primary')),
-                '',
-            )
-            _write(
-                components_dir / f'{parent_pascal}BridgeGrid.tsx',
-                _render(env, 'bridge_grid.tsx.jinja2', {
-                    'child': parent,
-                    'child_pascal': parent_pascal,
-                    'bridge_fk': f"{_self_bridge['name']}_id",
-                    'display_fields': ', '.join(_df_entries),
-                    'primary_field': _bg_primary,
-                }),
-            )
-
         # --- Determine which pages to generate (x-display) ---
         xdisplay        = ctx.get('xdisplay')
         xdisplay_table  = ctx.get('xdisplay_table')
@@ -2409,12 +2256,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             print(f'  Chart → app/[locale]/{parent}/chart/')
 
         # --- page new ---
-        # AP-2=A: creation is parent-context only. Bridge children set new:false to
-        # suppress the *standalone* create path, but still need a new page driven by
-        # parent context from the URL (?parentType=&parentId=) supplied by the
-        # parent-embedded grid (cmd_167 §4); the form binds the parent implicitly
-        # and never shows a parent picker.
-        if can_new or ctx.get('bridge_child_ir'):
+        if can_new:
             _write(app_dir / 'new' / 'page.tsx', _render(
                 env, 'page_new.tsx.jinja2', {**ctx, 'version_of_new': version_of_for(parent, schema)},
             ))
@@ -2573,8 +2415,11 @@ def generate(schema_path: str, output_dir: str) -> None:
             else [f for f in _per_part_req if f in _entity_required]
         )
 
+        _split_fresh_bridges = split_fresh_bridges(_def_key, _split_entity_props, schema, _bridge_field)
+
         _always_exclude = {
             'id', 'status', 'approvable_id', _bridge_field,
+            *(b['fk'] for b in _split_fresh_bridges),
             *([_qty_field] if _qty_field else []),
             *([_parent_f] if _parent_f else []),
             *([_split_r_f] if _split_r_f else []),
@@ -2658,6 +2503,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             'parent_field': _parent_f,
             'split_result_field': _split_r_f,
             'inherited_fields': [f for f in _split_entity_props if f not in _always_exclude],
+            'fresh_bridges': _split_fresh_bridges,
             'has_inventory_bridge': _has_inventory_bridge,
             'split_reserves_inventory': _split_reserves_inventory,
             'split_item_field': _split_item_f,
@@ -3724,7 +3570,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             if not child_text_fields:
                 continue  # no searchable text
             _append_no_page_child(
-                no_page_children, child_name, f'{model}_id',
+                no_page_children, child_name, search_child_join_on(child, model),
                 child_text_fields, child_base_def
             )
 
@@ -3744,7 +3590,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             if not target_text_fields:
                 continue
             _append_no_page_child(
-                no_page_children, target, f'{model}_id',
+                no_page_children, target, f"child.{model}_id = parent.id",
                 target_text_fields, target_base_def
             )
 

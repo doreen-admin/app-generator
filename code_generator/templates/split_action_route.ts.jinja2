@@ -366,6 +366,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         const _childBridgeId = _childBridge.id;
         {% endif %}
         {% endif %}
+        {% for b in fresh_bridges %}
+        // Each part gets its own empty {{ b.target }} row ({{ b.fk }} is @unique).
+        const {{ b.var }} = await tx.{{ b.target }}.create({ data: {} });
+        {% endfor %}
         {% if has_approvable %}const _splitChild = {% endif %}await tx.{{ entity_name }}.create({
           data: {
             {% for field in inherited_fields %}
@@ -408,6 +412,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             {% if has_approvable %}
             approvable_id: childApprovable.id,
             {% endif %}
+            {% for b in fresh_bridges %}
+            {{ b.fk }}: {{ b.var }}.id,
+            {% endfor %}
             {% if has_inventory_bridge %}
             {{ bridge_fk_field }}: _childBridgeId,
             {% endif %}

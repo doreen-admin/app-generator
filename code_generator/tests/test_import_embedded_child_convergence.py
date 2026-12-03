@@ -13,16 +13,6 @@ rows, so "no children on import" -- the exact behavior the old raw-tx
 fallback already had -- is preserved, just reached through
 add/update{Parent} instead of a bare tx.model.create/update).
 
-cmd_1127: a new-form x-bridge parent-selection field
-(bridge_child_params_str) is excluded from import_eligible entirely (not
-merely kept unconverged) -- a bridge child's parent is selected via
-selectedParentType/selectedParentId at create time, never through a
-physical FK column, so CSV export never emits a column that could satisfy
-it on import. There is no remaining unconverged-import case: every entity
-that reaches import_eligible=True converges through add/update{Parent}.
-Regression-tested here too, so a future change can't silently make a
-bridge child import-eligible without a deliberate decision.
-
 Fixture: goods_receipt (app-template develop's real shape, trimmed) --
 the same schema test_validate_state_machine_precondition.py's
 TestRealSchemaShapes uses for Case E, reused here at the build_context()/
@@ -132,64 +122,6 @@ def _goods_receipt_entity() -> dict:
     }
 
 
-def _bridge_schema() -> dict:
-    """A new-form x-bridge parent-selection shape (out of this task's
-    scope) -- child_params_for_add/_for_update are irrelevant here since
-    the blocker is bridge_child_params_str, not an embedded child."""
-    return {
-        'definitions': {
-            'owner': {
-                'type': 'object',
-                'required': ['id', 'name'],
-                'properties': {
-                    'id': {'type': 'string', 'pattern': '^c[a-z0-9]{24,}$'},
-                    'name': {'type': 'string'},
-                },
-                'x-generate': {'list': True, 'view': True, 'new': True, 'edit': True, 'delete': True, 'api': True},
-            },
-            'widgetable': {
-                'type': 'object',
-                'required': ['id'],
-                'properties': {'id': {'type': 'string', 'pattern': '^c[a-z0-9]{24,}$'}},
-            },
-            '__widget': {
-                'type': 'object',
-                'required': ['id', 'code'],
-                'properties': {
-                    'id': {'type': 'string', 'pattern': '^c[a-z0-9]{24,}$'},
-                    'code': {'type': 'string'},
-                    'status': {'type': 'string', 'enum': ['draft', 'submitted', 'approved']},
-                },
-                'x-import-key': ['code'],
-                'x-bridge': {
-                    'name': 'widgetable',
-                    'child': 'widget',
-                    'parentCardinality': 'exactlyOne',
-                    'parents': [{'role': 'owner_hub', 'target': 'owner', 'labelField': 'name'}],
-                },
-            },
-            'widget': {
-                'allOf': [{'$ref': '#/definitions/__widget'}],
-                'x-generate': {'list': True, 'view': True, 'new': True, 'edit': True, 'delete': True, 'api': True},
-            },
-        },
-        'x-state-machines': {'widget.status': 'sm/widget_status.mmd'},
-    }
-
-
-def _widget_entity() -> dict:
-    return {
-        'parent': 'widget',
-        'model': 'widget',
-        'definition_key': 'widget',
-        'children': [],
-        'generate_config': {
-            'list': True, 'view': True, 'new': True, 'edit': True,
-            'delete': True, 'api': True, 'test': True, 'fields': None,
-        },
-    }
-
-
 def _render_import_route(ctx: dict) -> str:
     from generate import _make_env
     env = _make_env()
@@ -264,34 +196,3 @@ class TestEmbeddedChildImportConverges:
         ctx = build_context(_goods_receipt_entity(), _goods_receipt_schema())
         assert 'status' not in ctx['import_unimportable_columns']
         assert any(spec['name'] == 'status' for spec in ctx['import_field_specs'])
-
-
-class TestBridgeChildNeverImportEligible:
-    """cmd_1127: a new-form x-bridge child's parent is selected via
-    selectedParentType/selectedParentId at create time, never through a
-    physical FK column -- CSV export never emits a column identifying the
-    parent, so there is no information a CSV row could carry to satisfy it
-    on import. Such an entity is excluded from import_eligible entirely,
-    not merely kept on an unconverged fallback."""
-
-    def test_import_eligible_false_despite_import_key_and_create_edit(self):
-        ctx = build_context(_widget_entity(), _bridge_schema())
-        assert ctx['bridge_child_params_str'], (
-            'fixture sanity check: widget must actually carry a bridge '
-            'parent-selection param or this test proves nothing about the '
-            'bridge-exclusion case'
-        )
-        assert ctx['import_eligible'] is False
-        assert ctx['import_can_create'] is False
-        assert ctx['import_can_update'] is False
-
-    def test_rendered_route_returns_not_supported_stub(self):
-        ctx = build_context(_widget_entity(), _bridge_schema())
-        rendered = _render_import_route(ctx)
-        assert 'ENTITY_IMPORT_NOT_SUPPORTED' in rendered
-        assert 'selectedParentType' not in rendered
-        assert 'selectedParentId' not in rendered
-        assert 'await addWidget(' not in rendered
-        assert 'await updateWidget(' not in rendered
-        assert 'await tx.widget.create(' not in rendered
-        assert 'await tx.widget.update(' not in rendered

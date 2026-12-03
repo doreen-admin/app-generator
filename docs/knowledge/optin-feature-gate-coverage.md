@@ -4,8 +4,9 @@ An opt-in schema feature (`x-approval`, `x-splittable`, `x-state-machines`, `x-s
 the mandatory gate when a schema the gate builds declares it. The default schema declares few of them, so each feature
 needs an entity in a fixture that a gate step builds and runs. Before Issue #1120, several features had none: the gate
 passed although their generated code never compiled or ran. Adding them showed what that hid. A Stage-4 `x-bridge`
-child failed validation, and a bridge child's generated create path does not compile and does not check the chosen
-parent's organization (Issue #1453).
+child failed validation, and a bridge child's generated create path did not compile and did not check the chosen
+parent's organization. Issue #1453 rebuilt `x-bridge` with the child as part of its parents; the security fixture
+declares one (`sx_memo`).
 
 ## The rule
 
@@ -72,7 +73,6 @@ The allowlist states each one with its reason. As of Issue #1120 they are:
 
 - **Keys that are not written by a schema author.** `x-decimal-precision`, `x-decimal-scale` and `x-parent-fk` are
   derived by the schema pipeline. `x-leak-canary-actor` is an HTTP header name.
-- **`x-bridge`.** The generated code is broken (Issue #1453).
 - **`x-reservation`.** Only in the path-triggered mobile fixture.
 - **`x-scheduled-task`, the entity-level form.** Only in a pytest-only fixture.
 - **`x-approval-lines`, `x-ledger-entities` and `x-ledger-source`.** These are consumer-domain configuration.

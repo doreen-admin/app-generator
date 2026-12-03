@@ -3,6 +3,7 @@
 
     python3 scripts/gate_plan.py plan <type> [--specs <spec> ...] [--json]
     python3 scripts/gate_plan.py run <type> <step-id> [-- <spec> ...]
+    python3 scripts/gate_plan.py stop [--clear]
     python3 scripts/gate_plan.py tree
 
 `<type>` is a task type with a `## Completion gate` in `.claude/commands/<type>.md` (generate-schema,
@@ -17,9 +18,14 @@ docs/knowledge/gate-reverification.md):
   reads (LAYERS / STEP_KINDS below). An unknown path counts as the generator layer, which every step reads,
   so a path missing from the table makes everything run again, never less.
 * The columns `needs` and `stops later phases` that gate-runner uses to keep going after a failure.
+* One gate run at a time, in run order, on one work tree (docs/knowledge/gate-reverification.md "A gate run
+  and a fix"): `run` refuses (exit 75, nothing run) while another step runs, while the gate is stopped
+  (`stop`), and when an earlier step of the run order has no result on the current tree; a step whose
+  inputs changed while it ran records nothing. `stop` ends the running step so a fix can start.
 
 The ledger is `<git dir>/claude-hooks/gate-ledger.json`:
-{"passes": {command: {"tree": <tree id>, "at": <ISO time>}}, "aliases": {tree id: equivalent tree id}}.
+{"passes": {command: {"tree": <tree id>, "at": <ISO time>}}, "failures": {command: {"tree": .., "at": ..}},
+ "aliases": {tree id: equivalent tree id}}. A command's failure is kept until it next passes.
 Keys are the commands, so a pass is shared by every task type whose gate has the same command. A tree id is
 `git write-tree` of the work tree (tracked and untracked, not ignored files) built in a temporary index; the
 real index is never touched. An alias records that a successful `npm run cleanup` (before lint) or
@@ -37,9 +43,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 TASK_TYPES = ('generate-schema', 'update-generator', 'add-component', 'update-code', 'update-docs')
@@ -47,7 +55,10 @@ TASK_TYPES = ('generate-schema', 'update-generator', 'add-component', 'update-co
 # --------------------------------------------------------------------------- layers
 
 G, C, S, T, D = 'generator', 'code', 'cypress-support', 'cypress-spec', 'docs'
-ALL_LAYERS = frozenset({G, C, S, T, D})
+# The generator's own tests and their fixtures: read by pytest and the tools that scan every file, and, a
+# fixture directory at a time, by the fixture gates and the mobile suite that name it (fixture_dirs()).
+F = 'generator-tests'
+ALL_LAYERS = frozenset({G, C, S, T, D, F})
 
 # First match wins. A path that matches nothing is in the generator layer (fail closed).
 LAYERS: list[tuple[str, str]] = [
@@ -59,6 +70,8 @@ LAYERS: list[tuple[str, str]] = [
     ('CHANGELOG.md', D),
     ('CLAUDE.md', D),
     ('LICENSE', D),
+    # Nothing outside pytest imports a module from here; the gate scripts read a fixture directory by name.
+    ('code_generator/tests/**', F),
     # Hand-written Cypress specs, and what every Cypress run loads.
     ('cypress/e2e/**', T),
     ('cypress/**', S),
@@ -101,9 +114,12 @@ class Kind:
     """What a gate command reads (layers), what it needs, and how its failure is treated."""
 
     def __init__(self, name: str, layers, *, needs_build: bool = False, generator_class: bool = False,
-                 suite: str | None = None, conditional: str | None = None):
+                 suite: str | None = None, conditional: str | None = None, fixtures: str | None = None):
         self.name = name
-        self.layers = frozenset(layers)
+        # fixtures: 'all' = reads every file under code_generator/tests/ (layer F); 'named' = only the fixture
+        # directories its script names (fixture_dirs(); every file when it names none); None = none of them.
+        self.fixtures = fixtures
+        self.layers = frozenset(layers) | ({F} if fixtures else frozenset())
         self.needs_build = needs_build
         # A failure here most likely leads to a generator fix, which invalidates every later step.
         self.generator_class = generator_class
@@ -117,23 +133,23 @@ LINT = 'npm run lint'
 SPEC_STEP = 'npm run test:e2e:cy:spec -- <spec> [<spec> ...]'
 
 STEP_KINDS: dict[str, Kind] = {
-    LINT: Kind('lint', {G, C, S, T}),
-    'npm run test:pytest': Kind('pytest', ALL_LAYERS, generator_class=True),
-    'npm run test:vitest': Kind('vitest', {G, C}),
+    LINT: Kind('lint', {G, C, S, T}, fixtures='all'),  # eslint covers code_generator/**
+    'npm run test:pytest': Kind('pytest', ALL_LAYERS, generator_class=True, fixtures='all'),
+    'npm run test:vitest': Kind('vitest', {G, C}, fixtures='all'),  # default include: every *.test.ts
     BUILD: Kind('build', {G, C}, generator_class=True),
     'npm run check:generated': Kind('check:generated', {G, C}, needs_build=True, generator_class=True),
     'npm run check:security-matrix': Kind('check:security-matrix', {G, C, S, T}, needs_build=True),
     'npm run check:handwritten-routes': Kind('check:handwritten-routes', {G, C}),
-    'bash scripts/semgrep_scan.sh': Kind('semgrep', {G, C, S, T}),
+    'bash scripts/semgrep_scan.sh': Kind('semgrep', {G, C, S, T}, fixtures='all'),
     'npm audit --omit=dev --audit-level=high': Kind('npm audit', {G, C}),
     'pip-audit -r requirements.txt': Kind('pip-audit', {G}),
-    'npm run check:readme-sync': Kind('readme-sync', ALL_LAYERS),
-    'npm run check:docs-only': Kind('docs-only', ALL_LAYERS),
+    'npm run check:readme-sync': Kind('readme-sync', ALL_LAYERS, fixtures='all'),
+    'npm run check:docs-only': Kind('docs-only', ALL_LAYERS, fixtures='all'),
     'npm run test:e2e:cy:api': Kind('cypress api', {G, C, S, T}, needs_build=True, suite='test:e2e:cy:api'),
     # D3 of the design: a fix in hand-written code only re-runs the update-code gate; CI runs the UI suite.
     'npm run test:e2e:cy:ui': Kind('cypress ui', {G, S, T}, needs_build=True, suite='test:e2e:cy:ui'),
     SPEC_STEP: Kind('named specs', {G, C, S, T}, needs_build=True, conditional='named-specs'),
-    'npm run test:e2e:mobile:pw': Kind('mobile playwright', {G}, conditional='mobile'),
+    'npm run test:e2e:mobile:pw': Kind('mobile playwright', {G}, conditional='mobile', fixtures='named'),
 }
 
 TSC_FIXTURE_RE = re.compile(r'^npm run test:[a-z-]+-gate(?:-[a-z-]+)?$')
@@ -145,10 +161,49 @@ def kind_of(command: str) -> Kind:
         return STEP_KINDS[command]
     if E2E_FIXTURE_RE.match(command):
         # Builds its own app from a copy of the work tree and runs Cypress with cypress/support from it.
-        return Kind('fixture e2e gate', {G, S})
+        # Path-triggered: n/a unless the change touches its paths (scripts/fixture_e2e_gate_applies.py).
+        return Kind('fixture e2e gate', {G, S}, conditional='fixture-e2e', fixtures='named')
     if TSC_FIXTURE_RE.match(command):
-        return Kind('fixture tsc gate', {G}, generator_class=True)
+        return Kind('fixture tsc gate', {G}, generator_class=True, fixtures='named')
     raise KeyError(f'unknown gate command {command!r}: add it to STEP_KINDS in scripts/gate_plan.py')
+
+
+FIXTURE_REF_RE = re.compile(r'code_generator/tests/fixtures/([A-Za-z0-9_-]+)')
+SCRIPT_REF_RE = re.compile(r'\bscripts/[\w./-]+\.(?:sh|py|js|mjs)\b')
+
+
+def fixture_dirs(root: Path, command: str) -> set[str] | None:
+    """Fixture directories (`code_generator/tests/fixtures/<name>/`) the scripts behind `command` name.
+
+    None (= every file of layer F) when the command is not an npm script that runs a script file naming a
+    fixture directory: a directory the script builds from a variable would otherwise be missed.
+    """
+    if not command.startswith('npm run '):
+        return None
+    try:
+        scripts = json.loads((root / 'package.json').read_text(encoding='utf-8')).get('scripts', {})
+    except (OSError, ValueError):
+        return None
+    found: set[str] = set()
+    for ref in SCRIPT_REF_RE.findall(scripts.get(command.removeprefix('npm run ').split()[0], '')):
+        try:
+            text = (root / ref).read_text(encoding='utf-8')
+        except OSError:
+            continue
+        found.update(f'code_generator/tests/fixtures/{name}/' for name in FIXTURE_REF_RE.findall(text))
+    return found or None
+
+
+def step_reads(root: Path, command: str, path: str, kind: Kind | None = None) -> bool:
+    """Whether a change of `path` can change the outcome of the gate step `command`."""
+    kind = kind or kind_of(command)
+    layer = layer_of(path)
+    if layer not in kind.layers:
+        return False
+    if layer == F and kind.fixtures == 'named':
+        dirs = fixture_dirs(root, command)
+        return dirs is None or path.startswith(tuple(dirs))
+    return True
 
 
 class Step:
@@ -240,6 +295,7 @@ def read_ledger(root: Path) -> dict:
     except (OSError, ValueError):
         ledger = {}
     ledger.setdefault('passes', {})
+    ledger.setdefault('failures', {})
     ledger.setdefault('aliases', {})
     return ledger
 
@@ -259,10 +315,20 @@ def _updating(root: Path):
         tmp.replace(path)
 
 
+def _now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+
+
 def record_pass(root: Path, key: str, tree: str) -> None:
     with _updating(root) as ledger:
-        ledger['passes'][key] = {
-            'tree': tree, 'at': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}
+        ledger['passes'][key] = {'tree': tree, 'at': _now()}
+        ledger['failures'].pop(key, None)
+
+
+def record_failure(root: Path, key: str, tree: str) -> None:
+    """The step ran on `tree` and failed: later steps of the run order may run on that tree (run_order_problem)."""
+    with _updating(root) as ledger:
+        ledger['failures'][key] = {'tree': tree, 'at': _now()}
 
 
 def canonical(ledger: dict, tree: str) -> str:
@@ -331,15 +397,44 @@ def mobile_applies(root: Path) -> bool:
     return out.strip().splitlines()[-1:] != ['no']
 
 
-def plan(root: Path, task_type: str, specs: list[str] | None = None, *, check_mobile: bool = True) -> list[dict]:
+def _fixture_module(root: Path):
+    script = root / 'scripts' / 'fixture_e2e_gate_applies.py'
+    if not script.exists():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('fixture_e2e_gate_applies', script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _FixtureGates:
+    """Whether each fixture E2E gate applies (scripts/fixture_e2e_gate_applies.py); diffs once, fails closed."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.module = _fixture_module(root)
+        self.changed = self.module.changed_paths(root) if self.module else None
+
+    def applies(self, command: str) -> tuple[bool, str]:
+        if self.module is None:
+            return True, 'scripts/fixture_e2e_gate_applies.py missing (fail closed)'
+        if self.changed is None:
+            return True, f'cannot diff against {self.module.DEFAULT_BASE} (fail closed)'
+        return self.module.applies(self.root, command.removeprefix('npm run '), changed=self.changed)
+
+
+def plan(root: Path, task_type: str, specs: list[str] | None = None, *, check_paths: bool = True) -> list[dict]:
     """One entry per step: {id, phase, command, action, reason, needs, stops_later, key, specs}.
 
     action: run | specs (run only the listed specs of the suite) | carry | n/a.
+    check_paths=False treats the path-triggered steps (mobile, fixture E2E gates) as applying.
     """
     steps = gate_steps(root, task_type)
     ledger = read_ledger(root)
     tree = work_tree_id(root)
     diffs: dict[str, list[str] | None] = {}
+    fixture_gates: _FixtureGates | None = None
     entries = []
     for step in steps:
         kind = step.kind
@@ -353,9 +448,16 @@ def plan(root: Path, task_type: str, specs: list[str] | None = None, *, check_mo
                 continue
             entry['key'] = spec_key(specs)
             entry['specs'] = sorted(specs)
-        if kind.conditional == 'mobile' and check_mobile and not mobile_applies(root):
+        if kind.conditional == 'mobile' and check_paths and not mobile_applies(root):
             entry.update(action='n/a', reason='scripts/mobile_pw_gate_applies.sh: no')
             continue
+        if kind.conditional == 'fixture-e2e' and check_paths:
+            if fixture_gates is None:
+                fixture_gates = _FixtureGates(root)
+            ok, why = fixture_gates.applies(step.command)
+            if not ok:
+                entry.update(action='n/a', reason=f'scripts/fixture_e2e_gate_applies.py: no ({why})')
+                continue
         record = ledger['passes'].get(entry['key'])
         if not record:
             entry.update(action='run', reason='no recorded pass')
@@ -373,7 +475,7 @@ def plan(root: Path, task_type: str, specs: list[str] | None = None, *, check_mo
         relevant, spec_only = [], []
         for path in paths:
             layer = layer_of(path)
-            if layer not in kind.layers:
+            if not step_reads(root, step.command, path, kind):
                 continue
             if layer == T and kind.suite:
                 if any(glob_match(path, g) for g in globs):
@@ -418,13 +520,188 @@ def command_for(entry: dict) -> str:
     return entry['command']
 
 
+# Exit code of `run` when it ran nothing or recorded nothing for a reason other than a failing command:
+# another step is running, the gate is stopped, the run order is not kept, or the inputs changed meanwhile.
+NOT_RUN = 75
+
+# Tracked files generate-code rewrites without listing them in .generated-manifest.json (cleanup.py restores
+# them); with the manifest, what a successful build may change in the work tree.
+GENERATOR_REWRITTEN = ('lib/site-config.ts', 'app/[locale]/@sidebar/page.tsx', 'cypress/support/generated-tasks.ts')
+
+
+def _hooks_dir(root: Path) -> Path:
+    path = git_dir(root) / 'claude-hooks'
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def running_step(root: Path) -> dict | None:
+    """The step a `run` is executing now ({pid, pgid, type, step, command, tree, started}), or None."""
+    import fcntl
+    hooks = _hooks_dir(root)
+    with open(hooks / 'gate-run.lock', 'a') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return _read_json(hooks / 'gate-run.json') or {'step': '?', 'command': '?'}
+        fcntl.flock(handle, fcntl.LOCK_UN)
+    return None
+
+
+@contextlib.contextmanager
+def _run_lock(root: Path):
+    """Exclusive for the whole `run`: yields False when another run holds it. The kernel drops the lock with
+    the process, so a killed run leaves none behind."""
+    import fcntl
+    hooks = _hooks_dir(root)
+    with open(hooks / 'gate-run.lock', 'a') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            (hooks / 'gate-run.json').unlink(missing_ok=True)
+
+
+def _write_running(root: Path, info: dict) -> None:
+    (_hooks_dir(root) / 'gate-run.json').write_text(json.dumps(info), encoding='utf-8')
+
+
+def halt_path(root: Path) -> Path:
+    return _hooks_dir(root) / 'gate-halt.json'
+
+
+def stop_run(root: Path, *, clear: bool = False, grace: float = 10.0) -> int:
+    """Stop the gate: end the running step (its whole process group) and refuse further `run`s until the work
+    tree changes (the fix) or `stop --clear`."""
+    if clear:
+        halt_path(root).unlink(missing_ok=True)
+        print('gate_plan: gate no longer stopped')
+        return 0
+    ledger = read_ledger(root)
+    halt_path(root).write_text(json.dumps({'tree': canonical(ledger, work_tree_id(root)), 'at': _now()}),
+                               encoding='utf-8')
+    info = running_step(root)
+    if info and info.get('pgid'):
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(info['pgid'], sig)
+            deadline = time.monotonic() + grace
+            while running_step(root) and time.monotonic() < deadline:
+                time.sleep(0.2)
+            if not running_step(root):
+                break
+        print(f'gate_plan: stopped step {info.get("step")} ({info.get("command")})')
+    elif info:
+        print(f'gate_plan: step {info.get("step")} is running without a process group to signal (pid '
+              f'{info.get("pid")}); stop it by hand', file=sys.stderr)
+    else:
+        print('gate_plan: no step was running')
+    print('gate_plan: further runs are refused until the work tree changes (the fix) or `stop --clear`; '
+          'then run the steps `plan` lists, in run order')
+    return 0
+
+
+def _halted(root: Path, tree: str) -> str | None:
+    halt = _read_json(halt_path(root))
+    if not halt:
+        return None
+    if halt.get('tree') == canonical(read_ledger(root), tree):
+        return halt.get('at', '?')
+    halt_path(root).unlink(missing_ok=True)  # the tree changed since: the fix is in, the run order applies
+    return None
+
+
+def run_order_problem(root: Path, task_type: str, step_id: str, specs: list[str] | None = None) -> str | None:
+    """Why `step_id` may not run now, or None.
+
+    A step may run when every step before it in the run order has a result on the current tree: carried over,
+    n/a, failed on this tree, or blocked by a failed build. After a fix the tree is new, so the gate starts
+    again from its first step instead of going on with the steps the old run had queued. A step whose last
+    result is a failure may always run again: that is how a fix of that step is checked. A step of a later
+    phase may not run after a step marked `stops later phases` failed on this tree.
+    """
+    entries = plan(root, task_type, specs)
+    ledger = read_ledger(root)
+    tree = canonical(ledger, work_tree_id(root))
+    target = next(e for e in entries if e['id'] == step_id)
+    if target['key'] in ledger['failures']:
+        return None
+
+    def failed_here(entry: dict) -> bool:
+        record = ledger['failures'].get(entry['key'])
+        return bool(record) and canonical(ledger, record['tree']) == tree
+
+    build_failed = any(e['command'] == BUILD and failed_here(e) for e in entries)
+    missing, stopped = [], []
+    for entry in entries[:entries.index(target)]:
+        if entry['action'] not in ('run', 'specs'):
+            continue
+        if failed_here(entry):
+            if entry['stops_later'] and entry['phase'] < target['phase']:
+                stopped.append(entry['id'])
+            continue
+        if entry['needs'] == 'build' and build_failed:
+            continue
+        missing.append(entry['id'])
+    if stopped:
+        return (f'step {", ".join(stopped)} failed on this work tree and stops later phases; fix it, then run '
+                f'the steps `python3 scripts/gate_plan.py plan {task_type}` lists, in run order')
+    if missing:
+        return (f'steps before {step_id} in the run order have no result on this work tree: '
+                f'{", ".join(missing[:10])}{" ..." if len(missing) > 10 else ""}. After a change the gate starts '
+                f'again from its first step: run them first (`python3 scripts/gate_plan.py plan {task_type}`)')
+    return None
+
+
+def _changed_inputs(root: Path, command: str, before: str, after: str) -> list[str]:
+    """Paths `command` reads that changed while it ran (what a build writes excepted)."""
+    if before == after:
+        return []
+    paths = changed_paths(root, before, after) or []
+    if command == BUILD:
+        manifest = _read_json(root / '.generated-manifest.json') or {}
+        written = {f.get('path') for f in manifest.get('files', [])} | set(GENERATOR_REWRITTEN)
+        paths = [p for p in paths if p not in written and not p.startswith('messages/')]
+    return [p for p in paths if step_reads(root, command, p)]
+
+
 def _default_executor(root: Path):
-    return lambda cmd: subprocess.run(cmd, shell=True, cwd=root, check=False).returncode
+    def execute(command: str) -> int:
+        # Its own session, so `stop` can end the step with everything it started (servers, Cypress, docker).
+        proc = subprocess.Popen(command, shell=True, cwd=root, start_new_session=True)
+        info = _read_json(_hooks_dir(root) / 'gate-run.json')
+        if info is not None:
+            _write_running(root, {**info, 'pgid': proc.pid})
+        return proc.wait()
+    return execute
 
 
 def run_step(root: Path, task_type: str, step_id: str, specs: list[str] | None = None, *, executor=None) -> int:
-    """Run one step as the plan says (the whole step, or only the changed specs of a suite) and record a pass."""
-    entries = plan(root, task_type, specs, check_mobile=False)
+    """Run one step as the plan says (the whole step, or only the changed specs of a suite) and record the
+    result. Refuses with NOT_RUN as described in run_order_problem(), _halted() and _run_lock()."""
+    with _run_lock(root) as locked:
+        if not locked:
+            info = running_step(root) or {}
+            print(f'gate_plan: refused: step {info.get("step", "?")} ({info.get("command", "?")}) is running '
+                  f'since {info.get("started", "?")}; one gate step at a time (`python3 scripts/gate_plan.py '
+                  f'stop` ends it)', file=sys.stderr)
+            return NOT_RUN
+        return _run_step_locked(root, task_type, step_id, specs, executor)
+
+
+def _run_step_locked(root, task_type, step_id, specs, executor) -> int:
+    entries = plan(root, task_type, specs, check_paths=False)
     entry = next((e for e in entries if e['id'] == step_id), None)
     if entry is None:
         print(f'gate_plan: {task_type} has no step {step_id}', file=sys.stderr)
@@ -432,6 +709,16 @@ def run_step(root: Path, task_type: str, step_id: str, specs: list[str] | None =
     if entry['kind'] == 'named specs' and not specs:
         print('gate_plan: the named-specs step needs the specs: run <type> <id> <spec> ...', file=sys.stderr)
         return 2
+    halted_at = _halted(root, work_tree_id(root))
+    if halted_at:
+        print(f'gate_plan: refused: the gate was stopped at {halted_at} and the work tree has not changed since. '
+              f'Make the fix, then run the steps `python3 scripts/gate_plan.py plan {task_type}` lists in run '
+              f'order; `python3 scripts/gate_plan.py stop --clear` continues without a change', file=sys.stderr)
+        return NOT_RUN
+    problem = run_order_problem(root, task_type, step_id, specs)
+    if problem:
+        print(f'gate_plan: refused: {problem}', file=sys.stderr)
+        return NOT_RUN
     if entry['action'] != 'specs' and entry['kind'] != 'named specs':
         entry['specs'] = []
     execute = executor or _default_executor(root)
@@ -444,14 +731,29 @@ def run_step(root: Path, task_type: str, step_id: str, specs: list[str] | None =
         record_alias(root, before, work_tree_id(root))
     tree = work_tree_id(root)
     command = command_for(entry)
+    _write_running(root, {'pid': os.getpid(), 'type': task_type, 'step': step_id, 'command': entry['command'],
+                          'tree': tree, 'started': _now()})
     print(f'gate_plan: step {step_id}: {command}', flush=True)
     code = execute(command)
+    if _read_json(halt_path(root)):
+        print(f'gate_plan: step {step_id} stopped by `gate_plan.py stop` (exit {code}); nothing recorded',
+              flush=True)
+        return NOT_RUN
+    after = work_tree_id(root)
+    changed = _changed_inputs(root, entry['command'], tree, after)
+    if changed:
+        shown = ', '.join(changed[:5]) + (f' (+{len(changed) - 5})' if len(changed) > 5 else '')
+        print(f'gate_plan: step {step_id} (exit {code}): files it reads changed while it ran ({shown}); '
+              f'nothing recorded. Run the steps `python3 scripts/gate_plan.py plan {task_type}` lists, in run '
+              f'order', flush=True)
+        return NOT_RUN
     if code != 0:
-        print(f'gate_plan: step {step_id} FAILED (exit {code}); nothing recorded', flush=True)
+        record_failure(root, entry['key'], tree)
+        print(f'gate_plan: step {step_id} FAILED (exit {code}); recorded as failed on tree {tree[:12]}', flush=True)
         return code
     record_pass(root, entry['key'], tree)
     if entry['command'] == BUILD:
-        record_alias(root, tree, work_tree_id(root))
+        record_alias(root, tree, after)
     print(f'gate_plan: step {step_id} passed; recorded on tree {tree[:12]}', flush=True)
     return 0
 
@@ -483,9 +785,13 @@ def main(argv: list[str]) -> int:
     p_run.add_argument('type')
     p_run.add_argument('step')
     p_run.add_argument('specs', nargs='*')
+    p_stop = sub.add_parser('stop', help='end the running step and refuse runs until the work tree changes')
+    p_stop.add_argument('--clear', action='store_true', help='allow runs again without a change')
     sub.add_parser('tree')
     args = parser.parse_args(argv)
     root = Path(args.root).resolve() if args.root else Path(git(Path.cwd(), 'rev-parse', '--show-toplevel').strip())
+    if args.cmd == 'stop':
+        return stop_run(root, clear=args.clear)
     if args.cmd == 'tree':
         print(work_tree_id(root))
         return 0

@@ -221,7 +221,7 @@ export async function buildSearchQuery(opts: SearchOpts): Promise<SearchPage> {
     subQueries.push(Prisma.sql`
           SELECT
             '{{ entity.entity_type }}'::text AS entity_type,
-            child.{{ child.parent_id_field }}::text AS id,
+            parent.id::text AS id,
             CASE
               WHEN to_tsvector('simple', COALESCE({{ child.ts_vector_fields_sql }}, '')) @@
                    plainto_tsquery('simple', ${ q })
@@ -244,7 +244,7 @@ export async function buildSearchQuery(opts: SearchOpts): Promise<SearchPage> {
               + GREATEST({{ child.bigm_similarity_fields_sql }}) * 0.5
             )::float8 AS rank
           FROM "{{ child.child_name }}" child
-          JOIN "{{ entity.model }}" parent ON child.{{ child.parent_id_field }} = parent.id
+          JOIN "{{ entity.model }}" parent ON {{ child.join_on }}
           WHERE
             (
               to_tsvector('simple', COALESCE({{ child.ts_vector_fields_sql }}, '')) @@

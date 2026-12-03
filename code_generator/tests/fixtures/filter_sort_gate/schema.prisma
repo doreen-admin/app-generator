@@ -59,6 +59,14 @@ model filter_sort_gate_item {
   updater_id String
   updater    user                 @relation("FilterSortGateItemUpdater", fields: [updater_id], references: [id])
   @@index([name])
+  // Since Issue #901 a list sorts and filters only by an indexed column (enum
+  // and boolean need none): without these the kinds below drop out of
+  // FIELD_KINDS and tsc still passes, so the check script asserts each kind.
+  @@index([priority])
+  @@index([amount])
+  @@index([valid_on])
+  @@index([started_at])
+  @@index([daily_time])
   @@index([creator_id])
   @@index([updater_id])
 }

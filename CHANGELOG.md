@@ -5,6 +5,18 @@ and this project adheres to Semantic Versioning (https://semver.org/).
 
 ## [Unreleased]
 ### Breaking
+- **An `x-bridge` child is part of its parents** (Issue #1453). The child has no screens, routes or
+  organization of its own: each parent in `x-bridge.parents` shows its children as an embedded DataGrid and writes
+  them through its own create/update (Server Action, REST, bulk); the parent's permission and organization checks
+  cover them. The declaration becomes `x-bridge: {name: <bridge>, parents: [<entity>, ...]}`; `child`,
+  `parentCardinality`, `{role, target, labelField}` parent entries and the array form are refused. `generate-code`
+  no longer writes the bridge model or its columns, and no longer emits `<Child>BridgeGrid.tsx`, the child's pages or
+  `prisma/bridge_additions.prisma`. A split part now gets a fresh, empty bridge row for every one-to-one bridge FK
+  (x-bridge, `commentable_id`, `attachable_id`): the parent's children, comments and attachments stay with the parent.
+  **Action:** declare the bridge definition with an array property of the child (the `commentable.comments` shape),
+  write the bridge model and the `<bridge>_id` columns in `prisma/schema.prisma`, remove the child's `x-generate`,
+  `organization_id` and `x-display`, and migrate the declaration. See `docs/knowledge/schema-yaml-configuration.md`
+  §7.6 and `docs/knowledge/bridge-interface-design.md`.
 - **Dashboard widgets filter with a list of conditions** (Issue #907). `dashboard_widget.filter_field` and
   `filter_value` are replaced by `filter_conditions` (`Json @default("[]")`), and `POST /api/dashboard/aggregate` takes
   `filter_conditions` instead of `filter` and `conditions`, which now return 400. **Action:** write the migration from

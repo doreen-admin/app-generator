@@ -33,7 +33,6 @@ from helpers.schema_helpers import (
 from keys import x_approval as approval_key
 from version_of import version_of_for, version_of_identity_for
 from build_context import get_uri_kind, _exclusive_parent_all_columns
-from helpers.bridge_direction import get_new_form_bridge
 
 
 def _raw_def(entity_name: str, schema: dict) -> dict:
@@ -1060,9 +1059,8 @@ def page_list_context(ctx: dict, schema: dict | None = None) -> dict:
 
             fmt = model_props[field_name].get('format') if field_name in model_props else None
             format_attr = f", format: '{fmt}'" if fmt in ('date-time', 'date', 'time') else ''
-            # x-uri-kind: link fields render as a clickable external link,
-            # mirroring BridgeGrid's own uriKind wiring (generate.py) so the
-            # two ResponsiveListClient-based grids agree (cmd_792). image-kind
+            # x-uri-kind: link fields render as a clickable external link
+            # (cmd_792). image-kind
             # uri fields are deliberately left as plain text here — this repo
             # draws uri images nowhere inside a grid cell (cmd_792 ruling).
             uri_kind_attr = ", uriKind: 'link'" if get_uri_kind(model_props.get(field_name, {})) == 'link' else ''
@@ -5405,14 +5403,6 @@ def form_upsert_context(ctx: dict, schema: dict) -> dict:
     link_uri_refs = '\n'.join(f"  const {p}Ref = useRef<HTMLInputElement>(null);" for p in link_uri_props)
     parent_refs = '\n'.join(filter(None, [text_refs, number_refs, decimal_refs, link_uri_refs]))
 
-    _bridge_child_ir = ctx.get('bridge_child_ir')
-    if _bridge_child_ir:
-        _bridge_refs = (
-            "  const selectedParentTypeRef = useRef<HTMLInputElement>(null);\n"
-            "  const selectedParentIdRef = useRef<HTMLInputElement>(null);"
-        )
-        parent_refs = '\n'.join(filter(None, [parent_refs, _bridge_refs]))
-
     def _setter(var_name: str) -> str:
         return to_pascal_case_from_var(var_name)
 
@@ -6213,27 +6203,6 @@ def form_upsert_context(ctx: dict, schema: dict) -> dict:
         f"      />"
         for i in inline_create_used.values()
     )
-
-    if _bridge_child_ir:
-        # Stage 2: bridge parent UI.
-        # Edit mode: parent type and label displayed read-only so the user sees context.
-        # New mode:  hidden inputs carry selectedParentType/Id (populated by parent-embedded create).
-        _bc_bridge_name = _bridge_child_ir['name']
-        _bridge_jsx = (
-            f"      {{/* bridge-parent: {_bc_bridge_name} — set by parent-embedded create, not switchable */}}\n"
-            f"      {{isEdit ? (\n"
-            f"        <>\n"
-            f"          <AppFieldText label={{tf('parentType')}} value={{src.parent_type ?? ''}} readOnly />\n"
-            f"          <AppFieldText label={{tf('parentLabel')}} value={{src.parent_label ?? ''}} readOnly />\n"
-            f"        </>\n"
-            f"      ) : (\n"
-            f"        <>\n"
-            f"          <input type=\"hidden\" ref={{selectedParentTypeRef}} defaultValue={{initialParentType ?? ''}} />\n"
-            f"          <input type=\"hidden\" ref={{selectedParentIdRef}} defaultValue={{initialParentId ?? ''}} />\n"
-            f"        </>\n"
-            f"      )}}"
-        )
-        all_parent_fields_jsx = '\n'.join(filter(None, [_bridge_jsx, all_parent_fields_jsx]))
 
     # ---- FormData sets ----
     text_ds  = '\n'.join(f"    formData.set('{p}', {p}Ref.current?.value || '');" for p in text_props)
@@ -7237,10 +7206,6 @@ def form_upsert_context(ctx: dict, schema: dict) -> dict:
     extra_default_props = ', '.join(_initial_props + _denied_props + _search_props)
     entity_edit_components = ctx.get('entity_edit_components') or []
     has_current_user_role_ids = bool(entity_edit_components)
-    # Bridge children receive parent context (set on the create form by the
-    # parent-embedded grid via /new?parentType=&parentId=).
-    _is_bridge_child = bool(_bridge_child_ir)
-    _bridge_params = ', initialParentType, initialParentId' if _is_bridge_child else ''
     # `permissions` is read by the `canDelete` line (itself gated on
     # can_delete/can_invalidate, cmd_529), the entity_edit_components JSX
     # below, and the comment_jsx_parts block further down (every
@@ -7258,14 +7223,13 @@ def form_upsert_context(ctx: dict, schema: dict) -> dict:
     # exact branch, mention-unrelated).
     _permissions_used = bool(can_delete) or bool(ctx.get('can_invalidate')) or has_current_user_role_ids or has_comment_children or can_save_and_continue(ctx)
     _permissions_binding = 'permissions' if _permissions_used else 'permissions: _permissions'
-    if extra_default_props or has_comment_children or has_current_user_role_ids or _is_bridge_child:
+    if extra_default_props or has_comment_children or has_current_user_role_ids:
         form_upsert_params = (
             f"{{ src, isEdit, {_permissions_binding}"
             + (', currentUserId' if has_comment_children or has_current_user_role_ids else '')
             + (', canViewUserProfile, mentionUserContext' if comment_has_mention_fu else '')
             + (', currentUserRoleIds' if has_current_user_role_ids else '')
             + (f', {extra_default_props}' if extra_default_props else '')
-            + _bridge_params
             + " }: FormUpsertProps"
         )
     else:
@@ -7650,12 +7614,6 @@ def form_upsert_context(ctx: dict, schema: dict) -> dict:
     all_states_merged = '\n'.join(filter(None, [all_states, _flatten_states_str]))
     _flatten_fds_str = '\n'.join(flatten_edit_form_data_sets_blocks)
     parent_form_data_sets_merged = '\n'.join(filter(None, [parent_form_data_sets, _flatten_fds_str]))
-    if _bridge_child_ir:
-        _bridge_fds = (
-            "    formData.set('selectedParentType', selectedParentTypeRef.current?.value || '');\n"
-            "    formData.set('selectedParentId', selectedParentIdRef.current?.value || '');"
-        )
-        parent_form_data_sets_merged = '\n'.join(filter(None, [parent_form_data_sets_merged, _bridge_fds]))
     _all_enum_ns_hooks = '\n'.join(enum_ns_hooks + flatten_enum_ns_hooks_upsert)
     _all_enum_opt_setups = '\n'.join(enum_opt_setups + entity_select_opt_setups + flatten_enum_opt_setups_upsert)
     _flatten_validation_code = '\n\n'.join(flatten_validation_parts)
@@ -7944,8 +7902,7 @@ def _seed_entity_grant_flags(bare_key: str, defs: dict, is_primary: bool) -> dic
                                      build_context.py ~line 1966-1977:
                                      primary entity AND x-import-key AND
                                      x-generate.import AND (can_create OR
-                                     can_update) AND not a new-form
-                                     x-bridge child; `is_primary` is this
+                                     can_update); `is_primary` is this
                                      candidate's own has_direct_id/
                                      is_proxy_view classification from the
                                      caller, the same distinction that
@@ -7964,16 +7921,8 @@ def _seed_entity_grant_flags(bare_key: str, defs: dict, is_primary: bool) -> dic
         defs.get(bare_key, {}).get('x-import-key')
         or defs.get(f'__{bare_key}', {}).get('x-import-key')
     )
-    # New-form x-bridge child: excluded from import eligibility the same way
-    # build_context.py's own "single place" formula is (see its comment) --
-    # export never emits a column identifying the bridge parent, so there is
-    # nothing a CSV row could supply to satisfy it.
-    _is_bridge_child = bool(get_new_form_bridge(
-        defs.get(f'__{bare_key}', {}) or defs.get(bare_key, {})
-    ))
     import_eligible = (
         is_primary and has_import_key and import_flag and (can_create or can_update)
-        and not _is_bridge_child
     )
 
     return {
@@ -8022,21 +7971,14 @@ def seed_entities_context(schema: dict) -> dict:
        — the latter is what makes setting1/setting2-shaped
        demo fixtures newly eligible; a raw '__'-prefixed entity is never
        itself treated as a proxy view (it IS the id-bearing side).
-    3. It is not an x-bridge junction table target (defn.x-bridge.name).
-    4. It is not an internal-only marker/bridge-target entity (see
+    3. It is not an internal-only marker/bridge-target entity (see
        _seed_entity_is_internal_only above).
-    5. It does not declare `x-self-only: {admin_bypass: true}` (see
+    4. It does not declare `x-self-only: {admin_bypass: true}` (see
        _seed_entity_is_self_only_admin_bypass above) — 'setting' is the
        only entity this currently excludes; a proxy view without that
        declaration (setting1-8 in the proj_c demo fixtures) is included.
     """
     defs = schema['definitions']
-
-    xbridge_table_names: set[str] = set()
-    for defn in defs.values():
-        bridge_name = (defn.get('x-bridge') or {}).get('name')
-        if bridge_name:
-            xbridge_table_names.add(bridge_name)
 
     candidates: set[str] = set()
     is_primary_by_name: dict[str, bool] = {}
@@ -8044,8 +7986,6 @@ def seed_entities_context(schema: dict) -> dict:
         if key.endswith('_input'):
             continue
         bare_key = key[2:] if key.startswith('__') else key
-        if bare_key in xbridge_table_names:
-            continue
 
         has_direct_id = defn.get('type') == 'object' and 'id' in defn.get('properties', {})
         is_proxy_view = not has_direct_id and not key.startswith('__') and 'allOf' in defn

@@ -81,4 +81,27 @@ if [ "$tsc_status" -ne 0 ]; then
   exit "$tsc_status"
 fi
 
+# A green tsc does not prove a kind was emitted: a column the list does not
+# search (Issue #901: no index of its own) silently drops out of FIELD_KINDS.
+# Every column below must stay in it with its kind (the date, date-time and
+# time formats share the 'date' clause shape, build_context._column_filter_kind).
+getters="$OUT_DIR/lib/filter_sort_gate_item/getters_internal.ts"
+field_kinds=$(grep -m1 '^const FIELD_KINDS' "$getters" || true)
+missing=()
+for pair in name:string status:enum is_active:boolean priority:number amount:decimal \
+            valid_on:date started_at:date daily_time:date; do
+  col=${pair%%:*}; kind=${pair#*:}
+  grep -q "'$col': '$kind'" <<<"$field_kinds" || missing+=("$col ($kind)")
+done
+grep -q "'amount': 2" <(grep -m1 '^const DECIMAL_SCALES' "$getters") || missing+=("DECIMAL_SCALES amount")
+if [ ${#missing[@]} -ne 0 ]; then
+  echo "filter-sort-gate fixture check FAILED -- these columns are no longer" >&2
+  echo "searchable, so the gate no longer covers their kind: ${missing[*]}." >&2
+  echo "A list sorts and filters only by an indexed column (or an enum /" >&2
+  echo "boolean one): give each an @@index in $FIXTURE_DIR/schema.prisma." >&2
+  echo "See docs/knowledge/list-filter-sort-column-type-dispatch.md." >&2
+  exit 1
+fi
+echo "== filter-sort-gate fixture check: every ColumnFilterKind is searchable =="
+
 exit 0

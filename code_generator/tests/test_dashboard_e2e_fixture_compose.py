@@ -71,14 +71,21 @@ def test_composed_schema_gives_the_catalog_and_filter_spec_the_specs_read(app_co
     assert _compose(app_copy).returncode == 0
     schema = _derived_schema(app_copy)
     sys.path.insert(0, str(REPO_ROOT / 'code_generator'))
-    from build_context import build_context
+    from build_context import build_context, set_prisma_models
     from generate_types import extract_entities
     from generators import build_dashboard_catalog, dashboard_filter_spec
+    from schema_deriver import parse_prisma_schema
     from validate import validate_schema
 
     validate_schema(schema)
     entity = next(e for e in extract_entities(schema) if e['model'] == 'dg_ticket')
-    spec = dashboard_filter_spec(build_context(entity, schema))
+    # As generate.py does: without the parsed schema.prisma, build_context() narrows nothing, and a column the
+    # fixture forgot to index (Issue #901) would pass here and fail only in the browser gate.
+    set_prisma_models(parse_prisma_schema(app_copy / 'prisma' / 'schema.prisma'))
+    try:
+        spec = dashboard_filter_spec(build_context(entity, schema))
+    finally:
+        set_prisma_models({})
     catalog = build_dashboard_catalog(schema, {'dg_ticket': spec})
     assert [e['name'] for e in catalog] == ['dg_ticket']
     fields = {f['name']: f for f in catalog[0]['groupable_fields']}

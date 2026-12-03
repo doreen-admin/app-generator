@@ -310,22 +310,13 @@ export async function get{{ parent_pascal }}Detail(id: string{% if should_filter
     {{ drel.key }}: {{ parent_camel }}.{{ drel.source }} ? deepStringifyDecimals({{ parent_camel }}.{{ drel.source }}) : {{ parent_camel }}.{{ drel.source }},
 {% endif %}
 {% endfor %}
-{% if bridge_child_ir and bridge_parent_options %}
-    parent_type: (() => {
-{% for bpo in bridge_parent_options %}
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      if ((({{ parent_camel }} as any).{{ bridge_child_ir.name }})?.{{ bpo.target }}) return '{{ bpo.target }}';
+{% for bcr in bridge_child_reads %}
+    // x-bridge child: stored under the bridge row, returned at the top level.
+    {{ bcr.key }}: {{ parent_camel }}.{{ bcr.source }} ?? [],
 {% endfor %}
-      return null;
-    })(),
-    parent_label: (() => {
-{% for bpo in bridge_parent_options %}
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      if ((({{ parent_camel }} as any).{{ bridge_child_ir.name }})?.{{ bpo.target }}) return String((({{ parent_camel }} as any).{{ bridge_child_ir.name }})?.{{ bpo.target }}.{{ bpo.label_field }} ?? '');
+{% for brel in bridge_rel_reads %}
+    {{ brel }}: {{ parent_camel }}.{{ brel }} ? { id: {{ parent_camel }}.{{ brel }}.id } : null,
 {% endfor %}
-      return null;
-    })(),
-{% endif %}
   };
 }
 
