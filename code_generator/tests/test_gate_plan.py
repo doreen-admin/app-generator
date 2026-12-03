@@ -122,11 +122,11 @@ def repo(tmp_path: Path) -> Path:
 
 def actions(root: Path, task_type: str, **kw) -> dict[str, str]:
     return {e['command'] if not e['specs'] else gp.command_for(e): e['action']
-            for e in gp.plan(root, task_type, check_mobile=False, **kw)}
+            for e in gp.plan(root, task_type, check_paths=False, **kw)}
 
 
 def pass_all(root: Path, task_type: str, specs=None):
-    for entry in gp.plan(root, task_type, specs, check_mobile=False):
+    for entry in gp.plan(root, task_type, specs, check_paths=False):
         if entry['action'] != 'n/a':
             gp.record_pass(root, entry['key'], gp.work_tree_id(root))
 
@@ -292,6 +292,94 @@ def test_cli_plan_prints_the_table(repo):
                             capture_output=True, text=True, check=True)
     assert '| 1 | 0 | `npm run check:docs-only` | run |' in result.stdout
     assert '3 step(s) to run: 1, 3, 2' in result.stdout
+
+
+# --------------------------------------------------------------------------- path-triggered fixture E2E gates
+
+FIXTURE_SCRIPT = REPO_ROOT / 'scripts' / 'fixture_e2e_gate_applies.py'
+fx = _load(FIXTURE_SCRIPT, 'fixture_e2e_gate_applies_under_test')
+
+
+def _fixture_e2e_commands() -> list[str]:
+    return [s.command for s in gp.gate_steps(REPO_ROOT, 'update-generator') if s.kind.conditional == 'fixture-e2e']
+
+
+def test_every_fixture_e2e_gate_step_has_a_path_list():
+    commands = _fixture_e2e_commands()
+    assert len(commands) >= 8
+    assert sorted(c.removeprefix('npm run ') for c in commands) == sorted(fx.GATES)
+
+
+def test_only_cypress_suites_17_and_18_run_unconditionally_in_phase_2():
+    steps = gp.gate_steps(REPO_ROOT, 'update-generator')
+    unconditional = {s.id for s in steps if s.phase == 2 and s.kind.conditional is None}
+    assert unconditional == {'17', '18'}
+
+
+def test_every_trigger_pattern_matches_a_tracked_file():
+    # A renamed template or fixture must not silently drop out of a gate's trigger list.
+    tracked = _git(REPO_ROOT, 'ls-files').splitlines()
+    for gate in fx.GATES:
+        for pattern in fx.paths_of(gate):
+            assert any(fx.matches(p, pattern) for p in tracked), f'{gate}: {pattern} matches no tracked file'
+
+
+@pytest.mark.parametrize('changed,expected', [
+    (['lib/dashboard/aggregate.ts'], True),
+    (['code_generator/templates/dashboard_catalog.ts.jinja2'], True),
+    (['code_generator/tests/fixtures/dashboard_e2e_gate/json_schema.yaml'], True),
+    (['scripts/run-e2e.js'], True),                     # common machinery
+    (['code_generator/templates/scheduled_task_route.ts.jinja2'], False),
+    (['lib/dashboardish.ts'], False),                   # a directory prefix is not a string prefix
+    ([], False),
+])
+def test_applies_matches_the_gate_paths(changed, expected):
+    ok, _ = fx.applies(REPO_ROOT, 'test:dashboard-e2e-gate', changed=changed)
+    assert ok is expected
+
+
+def test_unknown_gate_fails_closed():
+    assert fx.applies(REPO_ROOT, 'test:brand-new-e2e-gate', changed=[])[0] is True
+
+
+@pytest.fixture
+def fixture_repo(repo: Path) -> Path:
+    (repo / 'scripts').mkdir(exist_ok=True)
+    shutil.copy(FIXTURE_SCRIPT, repo / 'scripts' / 'fixture_e2e_gate_applies.py')
+    _git(repo, 'add', '.')
+    _git(repo, 'commit', '-q', '-m', 'trigger lists')
+    _git(repo, 'update-ref', 'refs/remotes/origin/develop', 'HEAD')
+    return repo
+
+
+def test_plan_marks_untouched_fixture_e2e_gates_not_applicable(fixture_repo):
+    entries = {e['command']: e for e in gp.plan(fixture_repo, 'update-generator')}
+    for command in _fixture_e2e_commands():
+        assert entries[command]['action'] == 'n/a', command
+        assert 'fixture_e2e_gate_applies.py: no' in entries[command]['reason']
+    assert entries['npm run test:e2e:cy:api']['action'] == 'run'
+    assert entries['npm run test:e2e:cy:ui']['action'] == 'run'
+
+
+def test_plan_runs_the_fixture_e2e_gate_whose_paths_changed(fixture_repo):
+    (fixture_repo / 'lib' / 'dashboard').mkdir()
+    (fixture_repo / 'lib' / 'dashboard' / 'new.ts').write_text('untracked\n')
+    acts = {e['command']: e['action'] for e in gp.plan(fixture_repo, 'update-generator')}
+    assert acts['npm run test:dashboard-e2e-gate'] == 'run'
+    assert acts['npm run test:child-datagrid-e2e-gate'] == 'n/a'
+
+
+def test_plan_runs_every_fixture_e2e_gate_without_a_base(fixture_repo):
+    _git(fixture_repo, 'update-ref', '-d', 'refs/remotes/origin/develop')
+    acts = {e['command']: e['action'] for e in gp.plan(fixture_repo, 'update-generator')}
+    for command in _fixture_e2e_commands():
+        assert acts[command] == 'run', command
+
+
+def test_run_still_runs_a_not_applicable_fixture_e2e_gate(fixture_repo):
+    ran = []
+    code = gp.run_step(fixture_repo, 'update-generator', '14h', executor=lambda cmd: ran.append(cmd) or 0)
+    assert code == 0 and ran == ['npm run test:dashboard-e2e-gate']
 
 
 # --------------------------------------------------------------------------- Stop hook

@@ -105,7 +105,7 @@ The canonical gate of each task type is the `## Completion gate` section of
 | Task type        | lint | pytest | vitest | build + checks | e2e API | e2e UI | audit | readme-sync | other |
 |------------------|:----:|:------:|:------:|:--------------:|:-------:|:------:|:-----:|:-----------:|-------|
 | generate-schema  | ✓    | ✓      | ✓      | ✓              | ✓       | named  | npm   | ✓           |       |
-| update-generator | ✓    | ✓      | ✓      | ✓              | ✓       | ✓      | npm + pip | ✓       | fixture gates, Semgrep, mobile Playwright (path-triggered) |
+| update-generator | ✓    | ✓      | ✓      | ✓              | ✓       | ✓      | npm + pip | ✓       | tsc fixture gates, Semgrep; fixture E2E gates and mobile Playwright (path-triggered) |
 | add-component    | ✓    | ✓      | ✓      | ✓              | ✓       | named  | npm   | ✓           |       |
 | update-code      | ✓    | ✓      | ✓      | ✓              | ✓       | named  | npm   | ✓           |       |
 | update-docs      | -    | ✓      | -      | -              | -       | -      | -     | ✓           | docs-only scope check (first) |

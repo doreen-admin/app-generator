@@ -23,7 +23,7 @@ phases:
 |---|---|---|
 | 0 | Lint first (it needs a tree `generate-code` has not touched, `lint-gate-must-match-ci-precondition.md`), then checks of a minute or less: `check:handwritten-routes`, Semgrep, vitest, the audits, readme-sync, the tsc fixture gates. All of them run even after one fails. | about 4 min |
 | 1 | pytest, `test:e2e:build`, the checks that read the build output | about 10 min |
-| 2 | Cypress, the fixture E2E gates, mobile Playwright | about 1 h 40 min |
+| 2 | Cypress (`test:e2e:cy:api`, `test:e2e:cy:ui`: always), the fixture E2E gates and mobile Playwright (path-triggered) | about 1 h 40 min when every path-triggered step applies; the fixture E2E gates were most of it |
 
 Semgrep can run in phase 0 because `scripts/semgrep_scan.sh` generates the app it scans in a scratch copy.
 `check:generated` and `check:security-matrix` read the output of `test:e2e:build` and stay in phase 1.
@@ -55,6 +55,23 @@ command passes, it records the work tree the step ran on in `<git dir>/claude-ho
 
 `python3 scripts/gate_plan.py plan <type> [--specs <spec> ...]` prints the plan: one row per step, in run order,
 with `run`, `specs`, `carry` or `n/a` and the reason.
+
+## Path-triggered steps
+
+Three kinds of step are `n/a` when their condition does not hold, before the ledger is consulted:
+
+| Step | Applies when | Decided by |
+|---|---|---|
+| named specs | the task names Cypress specs | the `--specs` passed to `plan` |
+| mobile Playwright (update-generator 22) | the change touches a path the mobile suite exercises | `scripts/mobile_pw_gate_applies.sh` (also the CI job's filter) |
+| fixture E2E gates (update-generator 14a-14h) | the change touches that gate's fixture, check script, shared machinery or feature files | `scripts/fixture_e2e_gate_applies.py` (local only; CI runs every fixture gate on a non-docs push) |
+
+The change is the diff from the merge base of `origin/develop` and HEAD to the work tree (the fixture script also
+counts untracked files). Both scripts fail closed: a base they cannot resolve makes the step apply. The fixture
+lists are narrow on purpose: they leave a change to the shared generator core to steps 17 and 18 locally and to
+CI, so a typical local phase 2 is the two Cypress suites plus at most the gates of the feature touched. `gate_plan.py run`
+runs an `n/a` step when asked to, and records its pass as usual. The reasoning for the fixture lists, and what
+to do when CI catches what they missed, is in `.claude/commands/update-generator.md` ("Steps 14a-14h").
 
 ## Which steps a change re-runs
 

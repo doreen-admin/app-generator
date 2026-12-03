@@ -26,7 +26,9 @@ It prints one row per step, in run order, with `action`:
   passed is in those specs).
 - `carry`: an earlier pass carries over, because nothing the step reads changed since. Do not run it.
 - `n/a`: a conditional step whose condition does not hold (no named specs; the mobile gate's
-  `scripts/mobile_pw_gate_applies.sh` said `no`). Report it with the reason.
+  `scripts/mobile_pw_gate_applies.sh` said `no`; a fixture E2E gate (update-generator steps 14a-14h)
+  whose paths `scripts/fixture_e2e_gate_applies.py` found unchanged). Do not run it; report it with the
+  reason.
 
 The plan also shows `needs` (`build`: the step runs against the output of `test:e2e:build`) and
 `stops later phases`. Do not add, drop or reorder steps. Pass `--specs` with exactly the spec paths the

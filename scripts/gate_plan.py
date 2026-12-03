@@ -145,7 +145,8 @@ def kind_of(command: str) -> Kind:
         return STEP_KINDS[command]
     if E2E_FIXTURE_RE.match(command):
         # Builds its own app from a copy of the work tree and runs Cypress with cypress/support from it.
-        return Kind('fixture e2e gate', {G, S})
+        # Path-triggered: n/a unless the change touches its paths (scripts/fixture_e2e_gate_applies.py).
+        return Kind('fixture e2e gate', {G, S}, conditional='fixture-e2e')
     if TSC_FIXTURE_RE.match(command):
         return Kind('fixture tsc gate', {G}, generator_class=True)
     raise KeyError(f'unknown gate command {command!r}: add it to STEP_KINDS in scripts/gate_plan.py')
@@ -331,15 +332,44 @@ def mobile_applies(root: Path) -> bool:
     return out.strip().splitlines()[-1:] != ['no']
 
 
-def plan(root: Path, task_type: str, specs: list[str] | None = None, *, check_mobile: bool = True) -> list[dict]:
+def _fixture_module(root: Path):
+    script = root / 'scripts' / 'fixture_e2e_gate_applies.py'
+    if not script.exists():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('fixture_e2e_gate_applies', script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _FixtureGates:
+    """Whether each fixture E2E gate applies (scripts/fixture_e2e_gate_applies.py); diffs once, fails closed."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.module = _fixture_module(root)
+        self.changed = self.module.changed_paths(root) if self.module else None
+
+    def applies(self, command: str) -> tuple[bool, str]:
+        if self.module is None:
+            return True, 'scripts/fixture_e2e_gate_applies.py missing (fail closed)'
+        if self.changed is None:
+            return True, f'cannot diff against {self.module.DEFAULT_BASE} (fail closed)'
+        return self.module.applies(self.root, command.removeprefix('npm run '), changed=self.changed)
+
+
+def plan(root: Path, task_type: str, specs: list[str] | None = None, *, check_paths: bool = True) -> list[dict]:
     """One entry per step: {id, phase, command, action, reason, needs, stops_later, key, specs}.
 
     action: run | specs (run only the listed specs of the suite) | carry | n/a.
+    check_paths=False treats the path-triggered steps (mobile, fixture E2E gates) as applying.
     """
     steps = gate_steps(root, task_type)
     ledger = read_ledger(root)
     tree = work_tree_id(root)
     diffs: dict[str, list[str] | None] = {}
+    fixture_gates: _FixtureGates | None = None
     entries = []
     for step in steps:
         kind = step.kind
@@ -353,9 +383,16 @@ def plan(root: Path, task_type: str, specs: list[str] | None = None, *, check_mo
                 continue
             entry['key'] = spec_key(specs)
             entry['specs'] = sorted(specs)
-        if kind.conditional == 'mobile' and check_mobile and not mobile_applies(root):
+        if kind.conditional == 'mobile' and check_paths and not mobile_applies(root):
             entry.update(action='n/a', reason='scripts/mobile_pw_gate_applies.sh: no')
             continue
+        if kind.conditional == 'fixture-e2e' and check_paths:
+            if fixture_gates is None:
+                fixture_gates = _FixtureGates(root)
+            ok, why = fixture_gates.applies(step.command)
+            if not ok:
+                entry.update(action='n/a', reason=f'scripts/fixture_e2e_gate_applies.py: no ({why})')
+                continue
         record = ledger['passes'].get(entry['key'])
         if not record:
             entry.update(action='run', reason='no recorded pass')
@@ -424,7 +461,7 @@ def _default_executor(root: Path):
 
 def run_step(root: Path, task_type: str, step_id: str, specs: list[str] | None = None, *, executor=None) -> int:
     """Run one step as the plan says (the whole step, or only the changed specs of a suite) and record a pass."""
-    entries = plan(root, task_type, specs, check_mobile=False)
+    entries = plan(root, task_type, specs, check_paths=False)
     entry = next((e for e in entries if e['id'] == step_id), None)
     if entry is None:
         print(f'gate_plan: {task_type} has no step {step_id}', file=sys.stderr)
