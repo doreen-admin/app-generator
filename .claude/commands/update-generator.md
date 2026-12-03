@@ -426,7 +426,11 @@ all of them coexisting on one entity at once — the one shape a per-kind
 regression (e.g. an object-literal generation collision once every kind is
 emitted together, not just one at a time) could hide in. ~6-7s (measured:
 6.6s, in the same order of magnitude as `test:decimal-gate`'s ~6.4-6.6s and
-`test:mention-gate`'s ~7.8s baseline). See
+`test:mention-gate`'s ~7.8s baseline). Since Issue #901 a column the list
+does not search (no index of its own) drops out of `FIELD_KINDS` with `tsc`
+still green, so the script also asserts each column's kind in `FIELD_KINDS`
+and the decimal scale (see `docs/knowledge/list-filter-sort-column-type-dispatch.md`
+"Fixtures that cover every kind"). See
 `scripts/check_filter_sort_gate_fixture.sh`.
 
 **Step 14a (`test:child-datagrid-e2e-gate`)**: the one gate that builds and

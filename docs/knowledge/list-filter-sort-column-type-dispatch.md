@@ -133,7 +133,23 @@ plus `app_setting.scheduled_task_stuck_after_minutes` and
 `app_setting.scheduled_task_recheck_minutes`. Consumer apps lose search on the
 same kind of column; the list is in their own `generate-code` output.
 
-### The statement timeout (query-side safeguard)
+#### Fixtures that cover every kind
+
+A fixture entity that exists to exercise every filter kind must give each such column an index, or the column
+drops out of `FIELD_KINDS` without any compile error, and the gate quietly stops covering that kind. This
+happened to `filter_sort_gate_item` (step 14): after Issue #901 its number, decimal and date columns were gone
+while `tsc` stayed green. Each such fixture therefore asserts its coverage:
+
+| Fixture | Entity | Asserted by |
+|---|---|---|
+| `filter_sort_gate` | `filter_sort_gate_item` | `scripts/check_filter_sort_gate_fixture.sh` (every column's kind in `FIELD_KINDS`, `DECIMAL_SCALES`) |
+| `dashboard_e2e_gate` | `dg_ticket` | `code_generator/tests/test_dashboard_e2e_fixture_compose.py` (the filter spec, with schema.prisma registered as generate.py does) |
+| `mobile_entity_gate` | `mobile_note` | `code_generator/tests/test_list_query_panel.py` (the panel's sort / filter keys) |
+
+A test that calls `build_context()` directly must register the parsed schema.prisma
+(`set_prisma_models(parse_prisma_schema(...))`) to see this rule: without it nothing is narrowed.
+
+## The statement timeout (query-side safeguard)
 
 An enum or boolean column with no index is still searchable (rule 1), so a
 filter on a rare value or a sort by it can scan the whole table. For such a
