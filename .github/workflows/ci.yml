@@ -657,8 +657,9 @@ jobs:
     # Builds and runs a whole app generated from the default schema plus the
     # dedicated fixture schema in code_generator/tests/fixtures/security_matrix_e2e_gate/
     # (organization-scoped entities that refer to each other by foreign key, with an
-    # assignee, invalidation, approval, attachments, comments, splitting and an
-    # x-filter-values view), runs check:security-matrix on the merged schema and then
+    # assignee, invalidation, approval, attachments, comments, splitting, an
+    # x-filter-values view, a state machine, readonly fields and a server-filled
+    # field), runs check:security-matrix on the merged schema and then
     # the generated API specs of those entities. Same shape and cost class as
     # version-of-e2e-gate-fixture above, so it is gated on detect-changes the same
     # way; the local gate (npm run test:security-matrix-e2e-gate, step 14f of

@@ -241,3 +241,42 @@ def test_invalid_object_xbridge_parent_entry_not_a_dict():
     bridge = {"name": "child_entity_bridge", "child": "child_entity", "parents": ["not-a-dict"]}
     schema = _base_schema_with_bridge(bridge)
     _assert_invalid(schema, "must be a mapping")
+
+
+# ---------------------------------------------------------------------------
+# Stage-4 layout: the declaration sits on the raw definition `__<child>`
+# ---------------------------------------------------------------------------
+
+def _stage4_schema_with_bridge(child: str) -> dict:
+    """Stage-4 shape (raw `__<entity>` + view `<entity>`), x-bridge on the child's raw definition."""
+    def _pair(name: str, props: dict, extra: dict | None = None, generate: bool = True) -> dict:
+        raw = {"type": "object", "required": ["id", *props], "properties": {"id": {"type": "string"}, **props}}
+        raw.update(extra or {})
+        view: dict = {
+            "x-generate": {k: generate for k in ("list", "view", "new", "edit", "delete", "api", "test")},
+            "allOf": [{"$ref": f"#/definitions/__{name}"}],
+        }
+        if props:
+            raw["x-display"] = {"table": [{next(iter(props)): {"primary": True}}]}
+        return {f"__{name}": raw, name: view}
+
+    defs: dict = {}
+    defs.update(_pair("memoable", {}, generate=False))
+    defs.update(_pair("parent_a", {"name": {"type": "string"}}))
+    defs.update(_pair("memo", {"body": {"type": "string"}}, {"x-bridge": {
+        "name": "memoable",
+        "child": child,
+        "parentCardinality": "exactlyOne",
+        "parents": [{"role": "parent_a_hub", "target": "parent_a", "labelField": "name"}],
+    }}))
+    return {"definitions": defs}
+
+
+def test_stage4_xbridge_on_raw_definition_names_the_entity():
+    """Issue #1120: `child` names the entity (`memo`), not its raw definition key (`__memo`)."""
+    _assert_valid(_stage4_schema_with_bridge("memo"))
+
+
+def test_stage4_xbridge_child_mismatch_still_rejected():
+    """A child naming another entity is still refused in the Stage-4 layout."""
+    _assert_invalid(_stage4_schema_with_bridge("other"), "must match the declaring entity name")

@@ -1,0 +1,8 @@
+stateDiagram-v2
+[*] --> draft
+draft --> confirmed
+draft --> cancelled
+confirmed --> shipped
+confirmed --> cancelled
+shipped --> [*]
+cancelled --> [*]

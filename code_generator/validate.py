@@ -2176,8 +2176,12 @@ def validate_schema(schema: dict) -> None:
                 f"Definition '{def_key}': x-bridge name '{bridge_name}' not found "
                 f"in definitions. Add a '{bridge_name}' bridge model definition."
             )
-        # child must match the entity declaring x-bridge
-        if child_name and child_name != def_key:
+        # child must match the entity declaring x-bridge. In a Stage-4 schema the declaration
+        # sits on the raw definition `__<child>` (build_user_schema.py moves it there), so the
+        # entity name is the key without that prefix (Issue #1120: no gate-run schema declared
+        # an x-bridge, so every Stage-4 bridge child failed here unnoticed).
+        _declaring_entity = def_key[2:] if def_key.startswith('__') else def_key
+        if child_name and child_name != _declaring_entity:
             errors.append(
                 f"Definition '{def_key}': x-bridge child '{child_name}' must match "
                 f"the declaring entity name '{def_key}'."
