@@ -15,7 +15,7 @@ from collections import Counter
 from pathlib import Path
 
 from build_context import _raw_def, _extract_children_of
-from helpers.bridge_direction import get_new_form_bridge
+from helpers.bridge_direction import bridge_child_property
 from helpers.label_field import resolve_label_paths
 from helpers.naming import to_pascal_case
 from helpers.schema_helpers import (
@@ -2135,81 +2135,125 @@ def validate_schema(schema: dict) -> None:
                 )
 
     # -----------------------------------------------------------------------
-    # 6. x-bridge validation (new object form — clean break, array form rejected)
+    # 6. x-bridge validation (schema-yaml-configuration.md §7.6): the child is
+    #    part of each listed parent -- no screens or routes of its own, no
+    #    organization -- and is reached only through its bridge row.
     # -----------------------------------------------------------------------
+    _bridge_owner: dict[str, str] = {}
     for def_key, defn in defs.items():
         if not _SNAKE_CASE.match(def_key):
             continue
         x_bridge = defn.get('x-bridge')
         if x_bridge is None:
             continue
-        # Clean break: old array form with role/via/kind is no longer supported.
-        if isinstance(x_bridge, list):
-            errors.append(
-                f"Definition '{def_key}': x-bridge must be an object (new form); "
-                f"got a list. The old array form with role/via/kind is no longer "
-                f"supported. Migrate to: {{name: <bridge_model>, child: {def_key}, "
-                f"parentCardinality: exactlyOne, "
-                f"parents: [{{role: ..., target: ..., labelField: ...}}]}}."
-            )
-            continue
+        child = def_key[2:] if def_key.startswith('__') else def_key
         if not isinstance(x_bridge, dict):
             errors.append(
-                f"Definition '{def_key}': x-bridge must be an object mapping; "
-                f"got {type(x_bridge).__name__}."
+                f"Definition '{def_key}': x-bridge must be a mapping "
+                f"{{name: <bridge>, parents: [<entity>, ...]}}; got {type(x_bridge).__name__}."
             )
             continue
-        # Validate required keys in object form
-        for required_key in ('name', 'child', 'parents'):
-            if required_key not in x_bridge:
+        _legacy = sorted(set(x_bridge) & {'child', 'parentCardinality'})
+        _unknown = sorted(set(x_bridge) - {'name', 'parents', 'child', 'parentCardinality'})
+        if _legacy:
+            errors.append(
+                f"Definition '{def_key}': x-bridge keys {_legacy} are no longer used: an x-bridge "
+                f"child is shown and written only as part of its parents, so it has no parent "
+                f"picker. Declare only {{name: <bridge>, parents: [<entity>, ...]}} (§7.6)."
+            )
+        if _unknown:
+            errors.append(f"Definition '{def_key}': unknown x-bridge keys {_unknown}.")
+        bridge_name = x_bridge.get('name')
+        parents = x_bridge.get('parents')
+        if not isinstance(bridge_name, str) or not bridge_name:
+            errors.append(f"Definition '{def_key}': x-bridge requires 'name' (the bridge model).")
+            continue
+        if bridge_name in _bridge_owner:
+            errors.append(
+                f"Definition '{def_key}': x-bridge name '{bridge_name}' is already the bridge of "
+                f"'{_bridge_owner[bridge_name]}'; each bridge holds one child entity."
+            )
+        _bridge_owner[bridge_name] = child
+        if not isinstance(parents, list) or not parents:
+            errors.append(
+                f"Definition '{def_key}': x-bridge 'parents' must be a non-empty list of entity names."
+            )
+            parents = []
+        for i, p_entry in enumerate(parents):
+            if not isinstance(p_entry, str):
                 errors.append(
-                    f"Definition '{def_key}': x-bridge missing required key "
-                    f"'{required_key}'. Required: name (bridge model name), "
-                    f"child (child entity name), parents (list of parent entries)."
+                    f"Definition '{def_key}': x-bridge parents[{i}] must be an entity name; got "
+                    f"{type(p_entry).__name__}. The role/target/labelField form is no longer used (§7.6)."
                 )
-        bridge_name = x_bridge.get('name', '')
-        child_name  = x_bridge.get('child', '')
-        parents     = x_bridge.get('parents', [])
-        # bridge model must exist in definitions
-        if bridge_name and bridge_name not in defs:
+                continue
+            if p_entry == child:
+                errors.append(f"Definition '{def_key}': x-bridge parents[{i}] is the child itself.")
+            elif p_entry not in defs and f'__{p_entry}' not in defs:
+                errors.append(
+                    f"Definition '{def_key}': x-bridge parents[{i}] '{p_entry}' not found in definitions."
+                )
+        # The bridge definition: like commentable, an internal entity whose one
+        # array property holds the child.
+        _bridge_defs = [defs[k] for k in (bridge_name, f'__{bridge_name}') if isinstance(defs.get(k), dict)]
+        if not _bridge_defs:
             errors.append(
-                f"Definition '{def_key}': x-bridge name '{bridge_name}' not found "
-                f"in definitions. Add a '{bridge_name}' bridge model definition."
+                f"Definition '{def_key}': x-bridge name '{bridge_name}' not found in definitions. "
+                f"Add a '{bridge_name}' definition with x-generate all false and an array property "
+                f"of '{child}' (the commentable.comments shape)."
             )
-        # child must match the entity declaring x-bridge. In a Stage-4 schema the declaration
-        # sits on the raw definition `__<child>` (build_user_schema.py moves it there), so the
-        # entity name is the key without that prefix (Issue #1120: no gate-run schema declared
-        # an x-bridge, so every Stage-4 bridge child failed here unnoticed).
-        _declaring_entity = def_key[2:] if def_key.startswith('__') else def_key
-        if child_name and child_name != _declaring_entity:
+        elif bridge_child_property(bridge_name, child, schema) is None:
             errors.append(
-                f"Definition '{def_key}': x-bridge child '{child_name}' must match "
-                f"the declaring entity name '{def_key}'."
-            )
-        if not isinstance(parents, list):
-            errors.append(
-                f"Definition '{def_key}': x-bridge parents must be a list; "
-                f"got {type(parents).__name__}."
+                f"Definition '{def_key}': the '{bridge_name}' definition has no array property whose "
+                f"items are '{child}'. Declare one (e.g. `{child}s: {{type: array, items: {{$ref: "
+                f"'#/definitions/{child}'}}}}`), matching the list relation of the Prisma model."
             )
         else:
-            for i, p_entry in enumerate(parents):
-                if not isinstance(p_entry, dict):
+            _bgen = next((d.get('x-generate') for d in _bridge_defs if d.get('x-generate')), None)
+            if not isinstance(_bgen, dict) or not all(
+                _bgen.get(f) is False for f in ('list', 'view', 'new', 'edit', 'delete', 'api')
+            ):
+                errors.append(
+                    f"Definition '{def_key}': the bridge definition '{bridge_name}' must set "
+                    f"x-generate list/view/new/edit/delete/api all false (it is internal)."
+                )
+        # The child: no screens or routes, no organization, a plain bridge column.
+        _child_gen = (defs.get(child) or {}).get('x-generate') or defn.get('x-generate')
+        if isinstance(_child_gen, dict) and not all(
+            _child_gen.get(f) is False for f in ('list', 'view', 'new', 'edit', 'delete', 'api')
+        ):
+            errors.append(
+                f"Definition '{def_key}': an x-bridge child has no screens or routes of its own; "
+                f"remove its x-generate (or set list/view/new/edit/delete/api all false). Its rows "
+                f"are shown and written on the parents' screens."
+            )
+        _child_props = defn.get('properties') or {}
+        if 'organization_id' in _child_props:
+            errors.append(
+                f"Definition '{def_key}': an x-bridge child has no organization; access follows the "
+                f"parent's organization. Remove organization_id."
+            )
+        _bfk = f'{bridge_name}_id'
+        if _bfk not in _child_props:
+            errors.append(
+                f"Definition '{def_key}': an x-bridge child needs the column '{_bfk}' (the bridge FK)."
+            )
+        elif isinstance(_child_props[_bfk], dict) and _child_props[_bfk].get('x-relationship'):
+            errors.append(
+                f"Definition '{def_key}': '{_bfk}' must not carry x-relationship; it is the link to "
+                f"the bridge, set by the parent's write, not a column the user chooses."
+            )
+        for other_key, other_def in defs.items():
+            if other_key in (bridge_name, f'__{bridge_name}') or not isinstance(other_def, dict):
+                continue
+            for prop_name, prop in (other_def.get('properties') or {}).items():
+                if (
+                    isinstance(prop, dict) and prop.get('type') == 'array'
+                    and ((prop.get('items') or {}).get('$ref') or '').split('/')[-1] == child
+                ):
                     errors.append(
-                        f"Definition '{def_key}': x-bridge parents[{i}] must be "
-                        f"a mapping; got {type(p_entry).__name__}."
-                    )
-                    continue
-                for req_key in ('role', 'target'):
-                    if req_key not in p_entry:
-                        errors.append(
-                            f"Definition '{def_key}': x-bridge parents[{i}] "
-                            f"missing required key '{req_key}'."
-                        )
-                p_target = p_entry.get('target', '')
-                if p_target and p_target not in defs:
-                    errors.append(
-                        f"Definition '{def_key}': x-bridge parents[{i}] target "
-                        f"'{p_target}' not found in definitions."
+                        f"Definition '{other_key}', property '{prop_name}': '{child}' is an x-bridge "
+                        f"child, reached only through its bridge '{bridge_name}'. Remove this property; "
+                        f"list '{other_key}' under x-bridge.parents instead."
                     )
 
     # -----------------------------------------------------------------------
@@ -2514,9 +2558,7 @@ def validate_schema(schema: dict) -> None:
             if _gen_cfg:
                 _primary_gen_cfgs.append(_gen_cfg)
 
-        _is_bridge_child = bool(get_new_form_bridge(_model_defn))
-
-        _eligible = (not _is_bridge_child) and any(
+        _eligible = any(
             (cfg.get('import', True) is not False)
             and (cfg.get('new', True) is not False or cfg.get('edit', True) is not False)
             for cfg in _primary_gen_cfgs
@@ -2529,15 +2571,7 @@ def validate_schema(schema: dict) -> None:
         if _import_explicitly_off:
             continue  # sanctioned export/dotted-FK-target-only opt-out
 
-        if _is_bridge_child:
-            _reason = (
-                f"'{_model_key}' declares a new-form x-bridge (its parent is "
-                f"selected at create time via selectedParentType/"
-                f"selectedParentId, not a physical FK column) — CSV export "
-                f"never emits a column identifying the parent, so there is no "
-                f"way for an imported CSV row to supply it"
-            )
-        elif not _primary_gen_cfgs:
+        if not _primary_gen_cfgs:
             _reason = (
                 f"'{_model_key}' is never generated as a primary entity of its "
                 f"own model (no '{_model_key}' or '{_model_key}_detail' "
@@ -2550,25 +2584,15 @@ def validate_schema(schema: dict) -> None:
                 f"'new' and 'edit' disabled — there is no create or edit route "
                 f"to receive imported rows"
             )
-        if _is_bridge_child:
-            _fix = (
-                f"Fix by either (a) removing '{_model_key}'s x-bridge "
-                f"declaration if it should be a regular importable entity "
-                f"with a real parent FK column, or (b) if x-import-key is "
-                f"only needed for CSV export / as a dotted-FK natural-key "
-                f"target for other entities, set x-generate.import: false on "
-                f"'{_model_key}' to make the opt-out explicit."
-            )
-        else:
-            _fix = (
-                f"Fix by either (a) making '{_model_key}' a primary "
-                f"create-or-edit-able entity (add/adjust a "
-                f"'{_model_key}_detail' x-generate block with new: true or "
-                f"edit: true), or (b) if x-import-key is only needed for CSV "
-                f"export / as a dotted-FK natural-key target for other "
-                f"entities, set x-generate.import: false on '{_model_key}' to "
-                f"make the opt-out explicit."
-            )
+        _fix = (
+            f"Fix by either (a) making '{_model_key}' a primary "
+            f"create-or-edit-able entity (add/adjust a "
+            f"'{_model_key}_detail' x-generate block with new: true or "
+            f"edit: true), or (b) if x-import-key is only needed for CSV "
+            f"export / as a dotted-FK natural-key target for other "
+            f"entities, set x-generate.import: false on '{_model_key}' to "
+            f"make the opt-out explicit."
+        )
         errors.append(
             f"Definition '{_model_key}' (E_IMPORT_KEY_NOT_ELIGIBLE): declares "
             f"x-import-key {_ik_raw!r} with import left enabled (x-generate."

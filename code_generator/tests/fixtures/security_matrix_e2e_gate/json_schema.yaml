@@ -21,6 +21,9 @@
 #                field readonly on every view (`x-readonly`), a field readonly on this view
 #                (`x-readonly-fields`) and a field the server fills with the actor (`x-server-value`,
 #                delegable to an actor holding `delete`).
+#   sx_memo      an x-bridge child of sx_order and of the splittable sx_split (through the internal
+#                sx_memoable bridge): no screens, routes or organization of its own; its rows are read
+#                and written only through each parent (bridge_children.cy.ts).
 #
 # Each opt-in schema key the generator reads appears in at least one schema a mandatory gate step
 # builds and runs; code_generator/tests/test_optin_feature_fixture_coverage.py checks that (Issue #1120).
@@ -413,3 +416,30 @@ definitions:
         x-server-value:
           source: actor
           override_permission: delete
+
+  # Internal bridge of sx_memo (the commentable.comments shape): one row per sx_order / sx_split,
+  # created with the parent; its array property is how a parent reads and writes its memos.
+  sx_memoable:
+    x-generate:
+      list: false
+      view: false
+      new: false
+      edit: false
+      delete: false
+      invalidate: false
+      api: false
+      test: false
+    properties:
+      sx_memos:
+        type: array
+        items:
+          $ref: '#/definitions/sx_memo'
+
+  sx_memo:
+    x-bridge:
+      name: sx_memoable
+      parents: [sx_order, sx_split]
+    properties:
+      body: {}
+      amount: {}
+      sx_memoable_id: {}

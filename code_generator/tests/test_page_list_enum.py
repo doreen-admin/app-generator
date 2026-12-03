@@ -53,8 +53,6 @@ def _minimal_ctx(extra_props: dict | None = None) -> dict:
         'selector_oto_rels': [],
         'can_delete': False,
         'entity_custom_components': [],
-        'bridge_child_ir': None,
-        'bridge_parent_options': [],
     }
 
 

@@ -151,7 +151,7 @@ async function {{ parent_pascal }}ListContent({
         fetchPage={ {% if needs_formatting %}fetchFormatted{{ parent_pascal }}Page{% else %}fetch{{ parent_pascal }}Page{% endif %} }
         permissions={userPermissions}
         basePath="/{{ parent }}"
-        allowCreate={ {{ 'true' if (can_create and not is_bridge_child) else 'false' }} }
+        allowCreate={ {{ 'true' if can_create else 'false' }} }
         allowEdit={ {{ 'true' if can_update else 'false' }} }
 {% if can_delete %}
         removeAction={remove{{ parent_pascal }}}

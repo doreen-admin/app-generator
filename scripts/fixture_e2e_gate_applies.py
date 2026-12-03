@@ -54,7 +54,6 @@ GATES: dict[str, list[str]] = {
         'scripts/check_child_datagrid_e2e_gate_fixture.sh',
         'cypress/support/datagrid-helpers.ts',
         'code_generator/templates/column_def.tsx.jinja2',
-        'code_generator/templates/bridge_grid.tsx.jinja2',
         'code_generator/templates/exclusive_parents.ts.jinja2',
         'code_generator/templates/inline_create_*.jinja2',
         'components/_standard/DataGridClient.tsx',
@@ -68,7 +67,6 @@ GATES: dict[str, list[str]] = {
     'test:list-child-e2e-gate': [
         'code_generator/tests/fixtures/list_child_e2e_gate/',
         'scripts/check_list_child_e2e_gate_fixture.sh',
-        'code_generator/templates/bridge_grid.tsx.jinja2',
         'code_generator/templates/column_def.tsx.jinja2',
         'code_generator/templates/form_view.tsx.jinja2',
         'components/_standard/DataGridClient.tsx',
@@ -116,6 +114,9 @@ GATES: dict[str, list[str]] = {
         'code_generator/templates/checked_service.ts.jinja2',
         'cypress/support/security_helpers.ts',
         'cypress/support/security_seed.ts',
+        # x-bridge: its only gate-run schema is this fixture (sx_memo), and the split route's fresh bridge rows.
+        'code_generator/helpers/bridge_direction.py',
+        'code_generator/templates/split_action_route.ts.jinja2',
     ],
     # 14g: secret markers must not leak through any GET route, export, header, log or bundle.
     'test:leak-canary-gate': [

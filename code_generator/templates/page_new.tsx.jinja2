@@ -30,7 +30,7 @@ import AppAlert from '@/components/ui/AppAlert';
 import { getTranslations } from 'next-intl/server';
 {% endif %}
 
-{% if bridge_child_ir or version_of_new %}
+{% if version_of_new %}
 type NewSearchParams = Record<string, string | string[] | undefined>;
 
 export default function Add{{ parent_pascal }}Page({ searchParams }: { searchParams: Promise<NewSearchParams> }) {
@@ -43,10 +43,6 @@ export default function Add{{ parent_pascal }}Page({ searchParams }: { searchPar
 
 async function {{ parent_pascal }}NewContent({ searchParams }: { searchParams: Promise<NewSearchParams> }) {
   const _sp = await searchParams;
-{% if bridge_child_ir %}
-  const _initialParentType = typeof _sp.parentType === 'string' ? _sp.parentType : '';
-  const _initialParentId = typeof _sp.parentId === 'string' ? _sp.parentId : '';
-{% endif %}
 {% else %}
 export default function Add{{ parent_pascal }}Page() {
   return (
@@ -134,5 +130,5 @@ async function {{ parent_pascal }}NewContent() {
 {% endfor %}
   };
 {% endif %}
-  return <FormUpsert src={src} isEdit={false} permissions={userPermissions}{% for target in selection_targets %} initial{{ target | pascal_case }}s={ initial{{ target | pascal_case }}s } initial{{ target | pascal_case }}sPermissionDenied={Boolean((initial{{ target | pascal_case }}s as { permissionDenied?: boolean } | undefined)?.permissionDenied)} search{{ target | pascal_case }}Options={ {% if target == 'organization' %}searchAssociatedOrganizationOptions{% else %}search{{ target | pascal_case }}Options{% endif %} }{% endfor %}{% for oto in selector_oto_rels %} initial{{ oto.target | pascal_case }}s={ initialAvailable{{ oto.target | pascal_case }}s } initial{{ oto.target | pascal_case }}sPermissionDenied={Boolean((initialAvailable{{ oto.target | pascal_case }}s as { permissionDenied?: boolean } | undefined)?.permissionDenied)} search{{ oto.target | pascal_case }}Options={ {% if oto.target == 'organization' %}searchAssociatedOrganizationOptions{% else %}search{{ oto.target | pascal_case }}Options{% endif %} }{% endfor %}{% if bridge_child_ir %} initialParentType={_initialParentType} initialParentId={_initialParentId}{% endif %} />;
+  return <FormUpsert src={src} isEdit={false} permissions={userPermissions}{% for target in selection_targets %} initial{{ target | pascal_case }}s={ initial{{ target | pascal_case }}s } initial{{ target | pascal_case }}sPermissionDenied={Boolean((initial{{ target | pascal_case }}s as { permissionDenied?: boolean } | undefined)?.permissionDenied)} search{{ target | pascal_case }}Options={ {% if target == 'organization' %}searchAssociatedOrganizationOptions{% else %}search{{ target | pascal_case }}Options{% endif %} }{% endfor %}{% for oto in selector_oto_rels %} initial{{ oto.target | pascal_case }}s={ initialAvailable{{ oto.target | pascal_case }}s } initial{{ oto.target | pascal_case }}sPermissionDenied={Boolean((initialAvailable{{ oto.target | pascal_case }}s as { permissionDenied?: boolean } | undefined)?.permissionDenied)} search{{ oto.target | pascal_case }}Options={ {% if oto.target == 'organization' %}searchAssociatedOrganizationOptions{% else %}search{{ oto.target | pascal_case }}Options{% endif %} }{% endfor %} />;
 }

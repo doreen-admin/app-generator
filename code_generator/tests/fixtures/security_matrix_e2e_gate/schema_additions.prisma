@@ -91,6 +91,8 @@ model sx_split {
   organization_id String
   organization    organization  @relation(fields: [organization_id], references: [id])
   sx_profile      sx_profile?
+  sx_memoable_id  String        @unique
+  sx_memoable     sx_memoable   @relation(fields: [sx_memoable_id], references: [id])
   created_at      DateTime      @default(now()) @db.Timestamptz(0)
   updated_at      DateTime      @updatedAt @db.Timestamptz(0)
   creator_id      String
@@ -253,6 +255,8 @@ model sx_order {
   reference_code  String?
   requester_id    String
   requester       user          @relation("SxOrderRequester", fields: [requester_id], references: [id])
+  sx_memoable_id  String        @unique
+  sx_memoable     sx_memoable   @relation(fields: [sx_memoable_id], references: [id])
   created_at      DateTime      @default(now()) @db.Timestamptz(0)
   updated_at      DateTime      @updatedAt @db.Timestamptz(0)
   creator_id      String
@@ -264,6 +268,32 @@ model sx_order {
   @@index([status])
   @@index([organization_id])
   @@index([requester_id])
+  @@index([creator_id])
+  @@index([updater_id])
+}
+
+// Bridge of the x-bridge child sx_memo: one row per sx_order / sx_split record.
+model sx_memoable {
+  id       String    @id @default(cuid())
+  sx_order sx_order?
+  sx_split sx_split?
+  sx_memos sx_memo[]
+}
+
+model sx_memo {
+  id             String      @id @default(cuid())
+  body           String
+  amount         Decimal?    @db.Decimal(12, 2)
+  sx_memoable_id String
+  sx_memoable    sx_memoable @relation(fields: [sx_memoable_id], references: [id], onDelete: Cascade)
+  created_at     DateTime    @default(now()) @db.Timestamptz(0)
+  updated_at     DateTime    @updatedAt @db.Timestamptz(0)
+  creator_id     String
+  creator        user        @relation("SxMemoCreator", fields: [creator_id], references: [id])
+  updater_id     String
+  updater        user        @relation("SxMemoUpdater", fields: [updater_id], references: [id])
+
+  @@index([sx_memoable_id])
   @@index([creator_id])
   @@index([updater_id])
 }

@@ -156,27 +156,6 @@ def test_split_pair_and_unsplit_child_both_included() -> None:
     assert ctx['seed_entity_names'] == ['comment', 'user']
 
 
-def test_x_bridge_target_excluded() -> None:
-    """An entity that is the x-bridge.name target of another definition is
-    an internal junction table (no standalone Prisma model reachable the
-    normal way) and must be excluded, mirroring db_helpers_context's
-    xbridge_table_names handling."""
-    schema = _minimal_schema({
-        '__widget_tag': {
-            'type': 'object',
-            'properties': {'id': {'type': 'string'}},
-        },
-        'widget': {
-            'type': 'object',
-            'properties': {'id': {'type': 'string'}},
-            'x-bridge': {'name': 'widget_tag'},
-        },
-    })
-    ctx = seed_entities_context(schema)
-    assert 'widget_tag' not in ctx['seed_entity_names']
-    assert 'widget' in ctx['seed_entity_names']
-
-
 def test_self_only_admin_bypass_proxy_view_excluded() -> None:
     """A 'setting'-shaped proxy view stays excluded via x-self-only
     admin_bypass, not via a blanket proxy-view exclusion."""
@@ -308,33 +287,6 @@ def test_grant_flags_import_requires_import_key_and_create_or_update() -> None:
     })
     ctx = seed_entities_context(schema)
     assert ctx['seed_entity_grants']['importable_widget']['import'] is True
-
-
-def test_grant_flags_import_withheld_for_new_form_bridge_child() -> None:
-    """cmd_1127: a new-form x-bridge child is never import-eligible, even
-    with x-import-key present and create/edit both true -- its parent is
-    selected via selectedParentType/selectedParentId at create time, never
-    a physical FK column, so CSV export never emits a column import could
-    use to satisfy it."""
-    schema = _minimal_schema({
-        'bridge_widget': {
-            'type': 'object',
-            'properties': {'id': {'type': 'string'}, 'code': {'type': 'string'}},
-            'x-import-key': 'code',
-            'x-bridge': {
-                'name': 'bridge_widgetable',
-                'child': 'bridge_widget',
-                'parentCardinality': 'exactlyOne',
-                'parents': [{'role': 'owner_hub', 'target': 'user', 'labelField': 'name'}],
-            },
-            'x-generate': {
-                'list': True, 'view': True, 'new': True, 'edit': True,
-                'delete': True, 'api': True, 'test': False,
-            },
-        },
-    })
-    ctx = seed_entities_context(schema)
-    assert ctx['seed_entity_grants']['bridge_widget']['import'] is False
 
 
 def test_grant_flags_import_withheld_when_new_and_edit_both_false() -> None:

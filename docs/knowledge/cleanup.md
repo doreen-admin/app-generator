@@ -133,7 +133,8 @@ files are swept with extra guards, because they sit beside hand-written files:
 
 | Path pattern | Detection signal | Notes |
 |-------------|-----------------|-------|
-| `components/<entity>/SplitActionSection.tsx`, `ImportModal.tsx`, `InlineCreateDialog.tsx`, `<Entity>BridgeGrid.tsx` | Same detection as `FormUpsert.tsx` above | Removed with the other component files so the directory can be removed; any other file keeps the directory. |
+| `components/<entity>/SplitActionSection.tsx`, `ImportModal.tsx`, `InlineCreateDialog.tsx` | Same detection as `FormUpsert.tsx` above | Removed with the other component files so the directory can be removed; any other file keeps the directory. |
+| `components/<entity>/<Entity>BridgeGrid.tsx` | Carries the generated header (no-manifest fallback; a manifest lists it) | Left by the earlier x-bridge child pages (an x-bridge child has no screens since Issue #1453); swept whatever the schema says. A copy without the header is kept. |
 | `app/[locale]/<entity>/page.tsx`, `chart/page.tsx`, `new/page.tsx`, `edit/[id]/page.tsx`, `view/[id]/page.tsx` | Directory not in schema, not a reserved route (`docs`, `dashboard`, `register`, `login`, `setting`, `auth`), and `lib/<entity>/` is either an orphan in the same run or already gone | A file is deleted only if it imports `@/lib/<entity>/`; only the generator's file names are considered. |
 | `app/api/<entity>/route.ts`, `[id]/route.ts`, `bulk/route.ts` | Same as the pages above | Same import check. |
 | `cypress/e2e/<entity>.cy.ts`, `e2e/api/<entity>.cy.ts`, `e2e/api/<entity>_reservation_gen.cy.ts`, `e2e/mobile/<entity>.cy.ts` | Stem not in schema; `AUTO-GENERATED` marker required | Specs without the marker, and schema-wide specs whose name starts with `_`, are kept. |

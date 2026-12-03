@@ -322,6 +322,10 @@ independent of mentions entirely. This is a `types.ts.jinja2`-wide gap
 (not new, not scoped to mentions), invisible until now because this
 repo's own schema never uses a real x-bridge relation. Fixed by applying
 the identical two-step normalization `build_context.py` already does.
+(The array-form normalization, `canonicalize_bridges()`, was later removed
+with that form, Issue #1453: a one-to-one bridge is declared with
+`x-relationship: {type: one-to-one_bridge}` on the owner's FK, which both
+modules read directly. `collect_parent_bridge_fk_props()` remains in both.)
 
 ### Creator-include fix and gate-blind-spot confirmation
 

@@ -551,10 +551,6 @@ def _prune_orphans(out: Path, entities: list, keep_stubs: bool = False) -> None:
                 f = comp_dir / fname
                 if not _is_protected(f):
                     _delete(f)
-            # <Parent>BridgeGrid.tsx is named after the entity, so match by suffix.
-            for f in sorted(comp_dir.glob('*BridgeGrid.tsx')):
-                if not _is_protected(f):
-                    _delete(f)
             if not keep_stubs:
                 f = comp_dir / 'form_validation.ts'
                 if not _is_protected(f):
@@ -752,6 +748,13 @@ def _clean_schema_driven(out: Path, entities: list, test_entities: list,
     _try_rmdir(out / 'app' / 'api' / 'attachments' / '[id]')
     _try_rmdir(out / 'app' / 'api' / 'attachments')
     _try_rmdir(out / 'lib' / 'attachment')
+    # <Child>BridgeGrid.tsx came from the old x-bridge child pages, retired in Issue #1453 (the
+    # children now live on the parent's own screens). A manifest lists the copy an older generator
+    # wrote; without one, no schema names it any more, so an untouched copy
+    # (still carrying the generated header) is swept here whatever the schema says.
+    if (out / 'components').is_dir():
+        for f in sorted((out / 'components').glob('*/*BridgeGrid.tsx')):
+            _delete_if_generated(f)
 
     _try_rmdir(out / 'docs' / 'generated')
     _try_rmdir(out / 'app' / '[locale]' / 'docs')

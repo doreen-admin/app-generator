@@ -117,7 +117,9 @@ so a request that only changes `name` no longer clears `password`. Create still 
 ### On a child array property: replacing the generated grid
 
 `x-custom-component` with an `upsert` target can also sit on an **array property that points at a child entity**
-(an embedded one-to-many child, which the form draws as an editable grid). No new key is involved. The generator then:
+(an embedded one-to-many child, which the form draws as an editable grid). No new key is involved. For an `x-bridge` child,
+which no parent declares, put it on the bridge's array property instead; every parent then uses the component
+(`schema-yaml-configuration.md` §7.6). The generator then:
 
 - draws `<Widgets ... />` on the edit form instead of the grid, and imports it from `./widgets`
   (`components/{entity}/{prop}.tsx`, PascalCase of the property name; never created or overwritten by the generator);

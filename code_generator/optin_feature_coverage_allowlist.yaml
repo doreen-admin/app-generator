@@ -15,8 +15,6 @@ uncovered:
     reason: An HTTP header name in leak_canary.py (the actor the leak-canary crawl signs in as), not a schema key.
 
   # --- Opt-in features with no gate-run entity yet ---
-  - key: x-bridge
-    reason: Generated code for an x-bridge child does not compile and the child's create path does not check the chosen parent's organization; adding an x-bridge entity to the security fixture fails tsc. Tracked in Issue #1453; add sx_memo back to the security fixture when that is fixed.
   - key: x-reservation
     reason: Declared only in the mobile_entity_e2e_gate fixture, which runs in the path-triggered mobile Playwright step, not in every gate run. A web gate-run entity needs the reservation ledger setup; tracked in Issue #1120.
   - key: x-scheduled-task

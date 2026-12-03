@@ -1063,10 +1063,9 @@ an attachment row with no bridge owner at all, so `attachable_id` stays permanen
 that row's whole life; that is the normal, permanent state, not a transient one pending cleanup.
 Both this and the back-reference field above are manual `prisma/schema.prisma` edits you must
 apply *before* declaring the first `type: direct` field, the same as every other
-Prisma-alignment note on this page -- `generate.py` does not write either for you (unlike a
-bridge model's own FKs, which `inject_bridge_into_schema` does inject: a bridge's model is
-entirely generator-owned, `attachment` is a hand-maintained shared model a consumer may have
-customized, so an automatic append here could conflict with that). `generate.py` does check for
+Prisma-alignment note on this page -- `generate.py` does not write either for you (it writes no
+Prisma model or column of a consumer's schema; `attachment` in particular is a hand-maintained
+shared model a consumer may have customized). `generate.py` does check for
 both: it fails the build with an explicit message if any entity declares `type: direct` while
 `attachment.attachable_id` is still non-nullable (`validate_direct_attachment_prerequisite`) or
 while any declaration's back-reference field is missing
@@ -1595,155 +1594,147 @@ list of a mandatory-FK child on the edit screen, and the item arrays of a flatte
 
 The native screens do the same on the detail screen; see `mobile-app.md` ("Related records").
 
-## 7.6 Polymorphic Bridge Children (`x-bridge`)
+## 7.6 Bridge Children (`x-bridge`) — a child that is part of one of several parents
 
-Use `x-bridge` (the **generalized bridge pattern**) when a child entity can belong to
-**one of several different parent types** — e.g. a `note` that hangs off a `room`, a
-`product`, *or* a `resource`. A plain `x-relationship` FK (§5) only points at a single
-fixed target, so this polymorphic "belongs to exactly one of N parents" relation is
-modelled through an internal **bridge** (join) table instead. One declaration supports
-multiple parents and the generator manages the through-table for you — you add **no** join
-columns to either parent or child.
+Use `x-bridge` when a child entity can belong to **one of several different parent types** — e.g. a
+`memo` that hangs off an `order` *or* a `split` — and is shown and written only as **part of its
+parent**, like a comment or an attachment. The parent's rows reach the child through an internal
+**bridge** row (`<bridge>`), the same shape as `commentable` → `comment`:
 
-> **Declaration form:** `x-bridge` is an **object/dict** (`name`/`child`/`parents`). There
-> is **no** parent-centric array form — `canonicalize_bridges` treats a bare `x-bridge`
-> *array* as the deprecated legacy field-level annotation (`{via, target, kind}`), not a
-> polymorphic bridge.
+```
+parent.<bridge>_id (required, @unique) → <bridge> row → many child rows
+```
 
-### Naming convention
+An x-bridge child:
 
-The bridge model is named `<child>able`: `note` → `noteable`, `channel` → `channelable`.
-The generator derives the child name by stripping the `able` suffix.
+- has **no screens or routes of its own** (no list, view, new or edit page, no REST route). Each parent
+  shows its children as an embedded DataGrid on its view and create/edit screens, and writes them through
+  its own create/update (Server Action, REST `POST`/`PUT`, bulk);
+- has **no organization**. Access follows the parent: a user who cannot read or update the parent cannot
+  read or write its children;
+- starts empty on every new parent, including each part of a split (below).
 
 ### Schema declaration
 
-`x-bridge` is declared on the child entity itself. The child also needs a minimal
-`<child>able` bridge-model entity — a single-file entity with `x-generate` all `false` (the same
-shape as the framework's own `approvable`/`commentable`/`attachable` in
-`json_schema_internal.yaml`, §1.1); validation rejects an `x-bridge` whose `name` has no
-matching definition (`validate.py`'s x-bridge check, `bridge_name not in defs`):
-
 ```yaml
-noteable:                          # bridge model stub (internal; generates no pages)
+memoable:                          # the bridge: internal, holds the child list
   x-generate: { list: false, view: false, new: false, edit: false, delete: false, api: false, test: false }
-
-note:
-  x-generate: { list: true, view: true, new: true, edit: true, delete: true, api: true, test: true }
-  x-bridge:
-    name: noteable                 # bridge model name (= <child>able; must be defined above)
-    child: note                    # child entity name (must equal the declaring entity)
-    parentCardinality: exactlyOne  # each child belongs to exactly one parent
-    parents:
-      - { role: room_hub,     target: room,     labelField: room_no }  # role = unique relation label
-      - { role: product_hub,  target: product,  labelField: name }
-      - { role: resource_hub, target: resource, labelField: name }
-  x-display:                       # drives parent-grid + child-list columns (see below)
-    table:
-      - title: { primary: true, width: 200 }
   properties:
-    title: {}
+    memos:                         # the parent reads and writes its children under this name
+      type: array
+      items: { $ref: "#/definitions/memo" }
+
+memo:                              # the child: no x-generate, no organization_id
+  x-bridge:
+    name: memoable                 # the bridge definition above
+    parents: [order, split]        # the entities that own memos
+  properties:
+    body: {}
+    amount: {}
+    memoable_id: {}                # the bridge column, without x-relationship
 ```
 
-| Key | Meaning |
-|-----|---------|
-| `name` | Bridge model name, `<child>able`; a matching `<child>able` definition must exist. |
-| `child` | Child entity name (must equal the declaring entity). |
-| `parentCardinality` | `exactlyOne` — every child row resolves to exactly one parent. |
-| `parents[].role` | Unique label for the parent edge (used for Prisma `@relation` names). |
-| `parents[].target` | A parent entity that may own this child. |
-| `parents[].labelField` | Field on that parent shown as the bridge label (label may differ per parent type — see the bridge-interface design doc). |
+Parents do **not** declare the child; the generator adds the embedded DataGrid (under the bridge's array
+property name, `memos` here) and the `<bridge>_id` one-to-one bridge FK to each listed parent.
 
-Parents do **not** declare the bridge child; the relationship is driven entirely from the
-child's `x-bridge.parents`.
+Validation (`validate.py` section 6) fails closed when:
 
-### Generated data model (FK-on-parent, one-to-many through the bridge)
+| Rule | Error when |
+|---|---|
+| form | `x-bridge` is not a mapping, or uses the earlier keys `child` / `parentCardinality` or `{role, target, labelField}` parent entries (see below) |
+| name | `name` is missing, has no definition, or is the bridge of another child as well |
+| bridge | the bridge definition has no array property of the child, or its `x-generate` is not all `false` |
+| parents | `parents` is not a non-empty list of entity names, names an unknown entity, or names the child |
+| screens | the child has an `x-generate` that enables any page or the API |
+| organization | the child has `organization_id` |
+| bridge column | the child has no `<bridge>_id`, or it carries `x-relationship` |
+| reach | another definition embeds the child directly (an array property of the child outside the bridge) |
 
-Write the `<child>able` Prisma model and the `<bridge>_id` FK columns on the parents and the
-child in `prisma/schema.prisma` yourself, in the shape below. `generate-code` runs
-`build_user_schema.py` first, and it refuses a definition with no Prisma model ("Entity
-'<child>able' is not a Prisma model"); `generate.py`'s `inject_bridge_into_schema` runs only after
-that and leaves columns and a model that are already there as they are (Issue #1120):
+### Prisma models (hand-written)
+
+Write the bridge model and the FK columns in `prisma/schema.prisma` yourself, like `commentable`. The
+generator writes no Prisma model; `build_user_schema.py` refuses a definition with no Prisma model, so a
+missing piece fails generation:
 
 ```prisma
-model noteable {
-  id       String    @id @default(cuid())
-  room     room?     @relation("RoomHub")
-  product  product?  @relation("ProductHub")
-  resource resource? @relation("ResourceHub")
-  notes    note[]                  // one bridge → many children
+model memoable {
+  id    String  @id @default(cuid())
+  order order?                       // one back-relation per parent
+  split split?
+  memos memo[]                       // the bridge's array property
 }
-// each parent:  noteable_id String @unique   (one bridge row per parent record)
-// the child:    noteable_id String           (FK to the bridge; cascade on delete)
-```
 
-```prisma
-// each parent (relation name <Parent><Bridge>, PascalCase):
-model room {
+model order {
   // ...
-  noteable_id String    @unique
-  noteable    noteable? @relation("RoomNoteable", fields: [noteable_id], references: [id])
+  memoable_id String   @unique       // one bridge row per parent record
+  memoable    memoable @relation(fields: [memoable_id], references: [id])
 }
-// the child:
-model note {
+
+model memo {
   // ...
-  noteable_id String
-  noteable    noteable @relation(fields: [noteable_id], references: [id], onDelete: Cascade)
-  @@index([noteable_id])
+  memoable_id String
+  memoable    memoable @relation(fields: [memoable_id], references: [id], onDelete: Cascade)
+  @@index([memoable_id])
 }
 ```
-
-So **parent → 1 bridge (`@unique`) → many children**. A parent can own many children;
-each child resolves to exactly one parent via the bridge's single non-null parent
-back-relation. The through-table uses **per-parent relation columns**, not a `type`/`id`
-discriminator. (Two non-null parents on one bridge row is data corruption — see the
-bridge-interface design doc.)
 
 ### What is generated
 
-> **Known defects (Issue #1453):** the generated create path of a bridge child does not compile
-> (the REST, bulk and Server Action callers do not pass the chosen parent), the service does not
-> check the chosen parent's organization, the bridge grid's permission flags are stale, and a
-> splittable parent's split route omits its bridge row. No gate-run schema declares `x-bridge`
-> until that is fixed (`optin-feature-gate-coverage.md`).
+- **Create** (`add<Parent>`): the bridge row is created with the children nested in it
+  (`tx.<bridge>.create({ data: { <children>: { create: [...] } } })`) in the parent's transaction, so a new
+  child can only hang off the new parent.
+- **Update** (`update<Parent>`): after the parent row, the parent's own bridge row (`<bridge>_id` read off
+  the row being updated) is updated with `deleteMany` / `update` / `create` on its children. These act only
+  on that bridge's children: naming another parent's child id fails with 404 and writes nothing. The update
+  is reached only after the parent's permission and organization checks, so a parent of another
+  organization answers 404 and one the actor cannot update answers 403.
+- **Read** (`get<Parent>Detail`): the getter includes `<bridge>: { include: { <children>: ... } }` and returns
+  the children at the top level (`detail.<children>`), the bridge row as `{ id }` only. The form, the REST
+  response and the stale-snapshot check all see the same shape.
+- **Delete**: the parent's delete removes its bridge row (`bridge_cleanup_rels`); the children go with it by
+  cascade.
+- **Global search**: the child's text columns are searched as part of each parent, joined through the bridge
+  column (`child.<bridge>_id = parent.<bridge>_id`); a hit opens the parent.
+- **Split** (`x-splittable` parent): each part gets a fresh, empty bridge row for every one-to-one bridge FK
+  (an x-bridge `<bridge>_id`, `commentable_id`, `attachable_id`), like `approvable`. The parent's children,
+  comments and attachments stay with the parent; parts start with none. An app that needs to copy or move
+  them does it in its own hand-written code.
 
-- **Parent:** a synthetic `<bridge>_id` FK is injected as a one-to-one bridge, so the
-  parent's `service.ts` auto-creates the empty bridge row in its create `$transaction` and
-  the parent getter includes `<bridge>: true`. Each parent's edit page renders an embedded
-  **child DataGrid** (columns from the child's `x-display.table`).
-- **Child:** full standalone list/view/new/edit pages. The child's create form offers a
-  parent picker; `service.ts` accepts `selectedParentType` / `selectedParentId`, resolves
-  the chosen parent's `<bridge>_id`, and stores it on the child. The child's parent is
-  **read-only** after creation (no parent switching).
+The embedded grid shows the child's columns the same way as any DataGrid child: the bridge column, `id`,
+timestamps and creator/updater are not shown. `x-display.table` on the child is not used (it has no list
+page; declaring one asks for list indexes it does not need). For another presentation, put
+`x-custom-component: {target: [upsert]}` on the bridge's array property (`memoable.memos`): every parent's
+edit form then draws the hand-written `components/<parent>/<prop>.tsx` instead of the grid, with the grid's
+contract (`code-generation-custom-extensions.md`, "On a child array property").
 
-### Design target — create from the parent
+### Earlier forms
 
-The intended default is **parent-owned CRUD**: each parent listed in a child's
-`x-bridge.parents` creates/edits/deletes children bound to the current parent implicitly
-via the embedded grid, while the child's standalone pages remain for list/detail/search.
-The full design — including read-only parent metadata and per-parent label strategy — is in
-**`docs/knowledge/bridge-interface-design.md`**.
+The object form with `child`, `parentCardinality` and parent entries `{role, target, labelField}` gave the child
+standalone pages with a parent picker; the array form `[{role, target, via, kind}]` was a field annotation for a
+one-to-one bridge. Both are refused (Issue #1453). Migrate to `{name, parents: [<entity>, ...]}` and remove the
+child's `x-generate` and `organization_id`; a one-to-one bridge field is declared with `x-relationship: {type:
+one-to-one_bridge, target: <bridge>}` on the owner's FK.
 
-> **Tip:** always give a bridge child an `x-display.table`. It supplies the columns for the
-> parent-embedded grid and the parent-context column on the child's standalone list.
-> Without it the generator falls back to scalar defaults.
+### Difference from `x-exclusive-parents` (§7.7)
 
-### Difference from `commentable` / `approvable` / `attachable` (single-parent auto-create)
+`x-exclusive-parents` puts one nullable FK per parent on the child and keeps the child's own pages.
+`x-bridge` puts one FK on each parent and a single FK on the child, and the child has no pages. Folding
+`x-exclusive-parents` into `x-bridge` is the planned direction (future work, not done): a split then starts
+the parts with no children, as `x-bridge` does now.
 
-The built-in `commentable` / `approvable` / `attachable` bridges are **single-parent** and
-declared differently — via an `x-relationship: type: one-to-one` FK field on each owner
-(see `appendix/comment-bridge.md`). Reach for `x-bridge` when a child needs **multiple**
-possible parent types.
-
-| Feature | `commentable` (single-parent) | `x-bridge` polymorphic bridge |
-|---------|-------------------------------|-------------------------------|
-| Declaration | `x-relationship: type: one-to-one` on the FK field | `x-bridge:` **object** on the child entity + a `<child>able` definition |
-| Through-table | Auto-created in `$transaction`; single parent only | Internal `<child>able`; multiple parents supported |
-| Parents | Single parent | Multiple parents (polymorphic) |
-| Child pages | No own pages (`x-generate` all `false`) | Full standalone pages |
+| Feature | `commentable` (built in) | `x-bridge` |
+|---------|--------------------------|------------|
+| Declaration | `x-relationship: {type: one-to-one_bridge}` on each owner's FK | `x-bridge:` on the child + a bridge definition |
+| Parents | Any owner declaring the FK | The entities in `x-bridge.parents` |
+| Child pages | None (comment section) | None (DataGrid on the parent, or a custom component) |
+| Organization | Follows the owner | Follows the parent |
 
 ---
 
 ## 7.7 `x-exclusive-parents` — a child owned by exactly one of several parents
+
+> **Direction:** folding `x-exclusive-parents` into `x-bridge` (§7.6) is planned future work, not part of
+> Issue #1453. Until then both exist; neither copies children to the parts of a split.
 
 A child can be embedded by several parents, each through its own nullable structural FK, with
 exactly one of those FKs filled per row. On a parent's screens the other parents' FK columns are
@@ -2127,9 +2118,7 @@ role: `role`, `organization` and `permission` declare theirs like any other enti
 
 The shared list components (`DataGridClient`, `CardListClient`, `ResponsiveListClient`) have no
 default for `primaryField`: a generated list page passes the declared primary column explicitly.
-A caller that omits it gets no link column in the table and the record id as the card title. A
-parent-embedded bridge grid passes the child's own primary column, and none when the child
-declares none.
+A caller that omits it gets no link column in the table and the record id as the card title.
 
 The primary column is the list's link column and the card title, and the generated UI and API
 specs assert it. Every `x-display.table` column is also exposed for filtering and sorting, so the

@@ -86,8 +86,6 @@ def _minimal_ctx(xdisplay_table: list, props: dict) -> dict:
         'selector_oto_rels': [],
         'can_delete': False,
         'entity_custom_components': [],
-        'bridge_child_ir': None,
-        'bridge_parent_options': [],
     }
 
 

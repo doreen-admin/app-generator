@@ -24,8 +24,8 @@ from context import build_entity_context
 
 
 # ---------------------------------------------------------------------------
-# Shared commentable-bridge schema fixture (same shape as test_bridge_migration.py's
-# new-form x-bridge fixture, with x-mention added to comment.message).
+# Shared commentable-bridge schema fixture: `sample` owns a comment thread through
+# a one-to-one_bridge FK, with x-mention added to comment.message.
 # ---------------------------------------------------------------------------
 
 def _commentable_defs(mention: bool) -> dict:
@@ -69,12 +69,14 @@ def _bridge_schema(mention: bool) -> dict:
             "sample": {
                 "type": "object",
                 "required": ["id", "name", "commentable_id"],
-                "x-bridge": [{"role": "commentable", "target": "commentable",
-                              "via": "commentable_id", "kind": "one_to_one_bridge"}],
                 "properties": {
                     "id": {"type": "string", "pattern": "^c[a-z0-9]{24,}$"},
                     "name": {"type": "string", "minLength": 1},
-                    "commentable_id": {"type": "string", "pattern": "^c[a-z0-9]{24,}$"},
+                    "commentable_id": {
+                        "type": "string",
+                        "pattern": "^c[a-z0-9]{24,}$",
+                        "x-relationship": {"type": "one-to-one_bridge", "target": "commentable"},
+                    },
                 },
             },
             "sample_detail": {

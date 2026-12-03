@@ -996,10 +996,9 @@ undecided. See [dependency-and-resource-controls.md](dependency-and-resource-con
 - Entity screens for an entity that declares anything beyond plain fields, the relation pickers, direct attachment
   fields, the attachments of an `attachable` bridge, the approval section, the comment thread with its comment box and
   mentions, creating the referenced record in place, payment checkout and the insertion points for
-  [hand-written components](#hand-written-components): child grids.
+  [hand-written components](#hand-written-components): child grids (an `x-bridge` child is one).
 - Submitting a record for approval (the "(re)submit" button). Resubmitting is a Server Action
   (`submit_for_approval.ts`) with no REST route, so the app has nothing to call.
-- The one-to-one bridge grid (`x-bridge`).
 - The paid / waiting status of an `x-payment` record (no REST route exposes it).
 - Native calendar and clock pickers (date, date-time and time fields are typed text with a *Today* / *Now* button).
 - Translated enum option values (a nativeEnum's namespace words) on the entity screens.

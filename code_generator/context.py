@@ -22,7 +22,7 @@ from helpers.schema_helpers import (
     is_write_only_prop,
     get_write_only_field_names,
 )
-from helpers.bridge_direction import collect_parent_bridge_fk_props
+from helpers.bridge_direction import bridge_names, collect_parent_bridge_fk_props
 
 
 def _raw_def(entity_name: str, schema: dict) -> dict:
@@ -146,7 +146,6 @@ class EntityContext:
     inline_flatten_types: list[dict] = ()      # flatten targets without their own module; [{name, fields}]
     entity_view_components: list[dict] = ()    # custom components rendered in FormView; [{name, path?}]
     entity_edit_components: list[dict] = ()    # custom components rendered in FormUpsert; [{name, path?}]
-    is_bridge_child: bool = False              # entity declares new-form x-bridge (parent-context create)
     reaction_value_type: str = 'number'        # runtime type of the reaction 'type' constant (see generate_types.extract_named_constants)
     comment_has_mention: bool = False          # this entity's comment thread supports @mention (cmd_522) — gates FormViewProps.canViewUserProfile/mentionUserContext
     direct_attachment_rels: list[DirectAttachmentRelInfo] = ()  # x-relationship type:direct FK -> attachment (cmd_788)
@@ -178,18 +177,11 @@ def build_entity_context(entity: dict, schema: dict) -> EntityContext:
     generate_config = entity.get('generate_config', {})
     children_raw = entity.get('children', [])
 
-    # canonicalize_bridges()/collect_parent_bridge_fk_props(): normalize both
-    # x-bridge forms (old array form → synthetic x-relationship on the `via`
-    # field; new object form → synthesized parent-side FK prop) into
-    # model_def BEFORE any one-to-one-rel detection below — mirrors
-    # build_context.py's identical two-step normalization (its sole other
-    # caller). Without this, get_one_to_one_rels() below never sees the
-    # bridge relation for entities using either x-bridge form, so
-    # comment_has_mention (cmd_522c, computed further down from
-    # one_to_one_rels) silently stays False for a bridge-based comment
-    # thread that build_context.py correctly detects as True.
-    from build_context import canonicalize_bridges
-    model_def = canonicalize_bridges(_raw_def(model, schema), schema.get('definitions', {}))
+    # collect_parent_bridge_fk_props(): an x-bridge parent gets a synthesized
+    # `<bridge>_id` one-to-one bridge FK in model_def BEFORE any one-to-one-rel
+    # detection below -- mirrors build_context.py's identical injection, so
+    # both see the same bridge relations.
+    model_def = _raw_def(model, schema)
     _parent_bridge_fks = collect_parent_bridge_fk_props(model, schema)
     if _parent_bridge_fks:
         model_def = {**model_def, 'properties': {**model_def.get('properties', {}), **_parent_bridge_fks}}
@@ -261,6 +253,14 @@ def build_entity_context(entity: dict, schema: dict) -> EntityContext:
     # Compute all OTO rels early so we can split and use for FK-name exclusions
     oto_rels_early = get_one_to_one_rels({**model_def, 'properties': filtered_props}, schema)
     _auto_create_oto_early = [r for r in oto_rels_early if not r['is_selector']]
+    # An x-bridge bridge row reaches the client as `{ id }` only: its children
+    # are returned at the top level of the detail (get<Parent>Detail), typed
+    # as a regular child below.
+    _xbridge_targets = bridge_names(schema)
+    _auto_create_oto_early = [
+        {**r, 'children': []} if r['target'] in _xbridge_targets else r
+        for r in _auto_create_oto_early
+    ]
     _selector_oto_early    = [r for r in oto_rels_early if r['is_selector']]
     _all_oto_prop_names = {r['prop_name'] for r in oto_rels_early}
 
@@ -304,18 +304,6 @@ def build_entity_context(entity: dict, schema: dict) -> EntityContext:
         for k, v in filtered_props.items()
         if k not in _TIMESTAMP_FIELDS and k not in _all_oto_prop_names
     ]
-
-    # Bridge child (Stage 3): add parent_type / parent_label virtual fields.
-    # These are computed inline in getters.ts from the bridge parent include;
-    # they are optional so detail-page returns that don't compute them still type-check.
-    _x_bridge = model_def.get('x-bridge')
-    if isinstance(_x_bridge, dict) and _x_bridge.get('parents'):
-        _bridge_parent_vfields = [
-            FieldInfo('parent_type', 'string | null', optional=True),
-            FieldInfo('parent_label', 'string | null', optional=True),
-        ]
-        parent_fields.extend(_bridge_parent_vfields)
-        form_view_fields.extend(_bridge_parent_vfields)
 
     # Child many-to-one rels — needed early for import target and option calculation.
     # Exclude list children: they are independent entities managed on their own pages,
@@ -566,22 +554,11 @@ def build_entity_context(entity: dict, schema: dict) -> EntityContext:
         r['target'] for r in child_rels_early
         if r['target'] not in _locally_declared_child_names
     )
-    # For bridge-child entities (new-form x-bridge), include bridge parent targets in FormUpsertProps
-    x_bridge = model_def.get('x-bridge')
-    bridge_parent_targets = (
-        [p.get('target') for p in (x_bridge.get('parents') or []) if p.get('target')]
-        if isinstance(x_bridge, dict)
-        else []
-    )
-    for _bpt in bridge_parent_targets:
-        if _bpt != model and _bpt not in import_targets:
-            import_targets.append(_bpt)
     all_option_targets = _dedupe_ordered([
         *m2m_targets,
         *optional_fk_list_targets,
         *[r.target for r in parent_rels],
         *child_rel_targets,
-        *bridge_parent_targets,
     ])
 
     # Auto-create OTO rels with nested children (for types + display)
@@ -692,7 +669,6 @@ def build_entity_context(entity: dict, schema: dict) -> EntityContext:
         inline_flatten_types=_inline_flatten_types,
         entity_view_components=entity_view_components,
         entity_edit_components=entity_edit_components,
-        is_bridge_child=isinstance(_x_bridge, dict),
         reaction_value_type=_reaction_value_type,
         comment_has_mention=comment_has_mention,
         direct_attachment_rels=_direct_attachment_rels,

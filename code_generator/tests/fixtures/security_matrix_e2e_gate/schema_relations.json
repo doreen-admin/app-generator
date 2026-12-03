@@ -22,7 +22,9 @@
     "updated_sx_entries sx_entry[] @relation(\"SxEntryUpdater\")",
     "created_sx_orders sx_order[] @relation(\"SxOrderCreator\")",
     "updated_sx_orders sx_order[] @relation(\"SxOrderUpdater\")",
-    "requested_sx_orders sx_order[] @relation(\"SxOrderRequester\")"
+    "requested_sx_orders sx_order[] @relation(\"SxOrderRequester\")",
+    "created_sx_memos sx_memo[] @relation(\"SxMemoCreator\")",
+    "updated_sx_memos sx_memo[] @relation(\"SxMemoUpdater\")"
   ],
   "organization": [
     "sx_accounts sx_account[]",

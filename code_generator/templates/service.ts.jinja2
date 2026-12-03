@@ -1,6 +1,6 @@
 {{ utility_code }}
 {% if can_create %}
-export async function add{{ parent_pascal }}(actorId: string{% if parent_params_with_types %}, {{ parent_params_with_types }}{% endif %}{% if bridge_child_params_str %}, {{ bridge_child_params_str }}{% endif %}{% if child_params_for_add %}, {{ child_params_for_add }}{% endif %}{% if flatten_update_params %}, {{ flatten_update_params }}{% endif %}, idempotency?: { key: string; bodyHash: string }): Promise<{ id: string{% if has_assignee_id %}; assignee_id: string | null{% endif %}{% if server_value_override_fields %}; _server_value_overrides?: Record<string, string>{% endif %}{% if is_payment %}; checkoutUrl?: string{% endif %} }> {
+export async function add{{ parent_pascal }}(actorId: string{% if parent_params_with_types %}, {{ parent_params_with_types }}{% endif %}{% if child_params_for_add %}, {{ child_params_for_add }}{% endif %}{% if flatten_update_params %}, {{ flatten_update_params }}{% endif %}, idempotency?: { key: string; bodyHash: string }): Promise<{ id: string{% if has_assignee_id %}; assignee_id: string | null{% endif %}{% if server_value_override_fields %}; _server_value_overrides?: Record<string, string>{% endif %}{% if is_payment %}; checkoutUrl?: string{% endif %} }> {
 {% if org_id_client_writable %}
   if (organizationId) {
     const _createOrgIds = (await getAssociatedOrganizations(actorId)).map((o) => o.id);
@@ -47,9 +47,6 @@ export async function add{{ parent_pascal }}(actorId: string{% if parent_params_
 {% if child_exclusive_create_check %}
 {{ child_exclusive_create_check }}
 {% endif %}
-{% if bridge_child_pre_create_code %}
-{{ bridge_child_pre_create_code }}
-{% endif %}
 {% if one_to_one_pre_creates %}
 {{ one_to_one_pre_creates }}
 {% endif %}
@@ -63,9 +60,6 @@ export async function add{{ parent_pascal }}(actorId: string{% if parent_params_
       data: {
         creator_id: actorId,
         updater_id: actorId,
-{% if bridge_child_fk_data_line %}
-{{ bridge_child_fk_data_line }}
-{% endif %}
 {{ parent_data_obj }}
 {% if server_value_data_lines %}
 {{ server_value_data_lines }}
@@ -390,6 +384,9 @@ export async function update{{ parent_pascal }}(actorId: string, id: string{% if
 {% endif %}
       },
     });
+{% endif %}
+{% if bridge_child_update_code %}
+{{ bridge_child_update_code }}
 {% endif %}
 {% if has_assignee_id %}
     // cmd_947: read the actual post-write value off the row, not an
