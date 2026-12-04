@@ -97,10 +97,14 @@ def test_composed_schema_gives_the_catalog_and_filter_spec_the_specs_read(app_co
     assert kinds == {**kinds, 'title': 'text', 'status': 'enum', 'points': 'number', 'amount': 'decimal',
                      'is_urgent': 'boolean', 'due_on': 'date', 'project': 'text'}
     assert spec['relations']['project'] == 'name'
-    # Issue #1459: a labelField through a relation is filterable by label (as in the list).
+    # Issue #1459: a labelField through a relation is filterable by label (as in the list), and so are
+    # creator / updater.
     assert spec['relations']['milestone'] == 'project.name'
-    # The list (RELATION_FILTER_FIELDS / the panel): the table's relation columns.
-    assert ctx['sort_filter_relation_fields'] == [('project', 'name'), ('milestone', 'project.name')]
+    assert spec['relations']['creator'] == 'name' and spec['relations']['updater'] == 'name'
+    # The list (RELATION_FILTER_FIELDS / the panel): the table's relation columns, then creator / updater.
+    assert ctx['sort_filter_relation_fields'] == [
+        ('project', 'name'), ('milestone', 'project.name'), ('creator', 'name'), ('updater', 'name'),
+    ]
     assert "'milestone': { field: 'project.name' }" in ctx['relation_filter_fields_quoted']
     assert spec['enum_members']['status'] == ['open', 'closed', 'blocked']
     assert spec['decimal_scales'] == {'amount': 2}

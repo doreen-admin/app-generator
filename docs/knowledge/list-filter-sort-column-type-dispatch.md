@@ -69,6 +69,8 @@ generated `RELATION_FILTER_FIELDS` map (`getters.ts.jinja2`):
 const RELATION_FILTER_FIELDS: RelationFilterMap = {
   'requestor_role': { field: 'name' },
   'progress_snapshot': { field: 'test_plan.name' },
+  'creator': { field: 'name' },
+  'updater': { field: 'name' },
 };
 ```
 
@@ -90,11 +92,18 @@ order). A relation field's membership in `relations` does not depend on
 that flat allow-list, so they get their own gate.
 
 **Which relations** (`build_context.py`, `relation_label_paths` and
-`sort_filter_relation_fields`): a many-to-one / one-to-one (selector)
-relation column shown in `x-display.table` whose labelField is one column
-(`entity_name`) or a dotted path of to-one relations (`test_plan.name`,
-`test_plan_case.test_case_version.title`; Issue #1459). A composite (list)
-labelField is not filterable.
+`sort_filter_relation_fields`):
+
+- a many-to-one / one-to-one (selector) relation column shown in
+  `x-display.table` whose labelField is one column (`entity_name`) or a
+  dotted path of to-one relations (`test_plan.name`,
+  `test_plan_case.test_case_version.title`; Issue #1459). A composite
+  (list) labelField is not filterable.
+- `creator` and `updater`, by `user.name`, on every entity whose Prisma
+  model has those relations to `user` (prisma-schema-conventions.md),
+  as the dashboard widget filters already offered them. The list draws no
+  column for them; the list panel (`listQuery`) offers them after the
+  table's relation columns.
 
 `_relation_label_path()` checks a dotted labelField against
 `prisma/schema.prisma` for every FK of the entity (shown in the table or

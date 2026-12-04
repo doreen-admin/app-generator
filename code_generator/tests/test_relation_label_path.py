@@ -1,5 +1,6 @@
 """Issue #1459: which labelField path a relation display column filters and
-sorts by (build_context._relation_label_path).
+sorts by (build_context._relation_label_path), and the creator / updater audit
+relations every list filters and sorts by (build_context._has_user_relation).
 
 The paths are checked against hand-built Prisma models: every hop of a dotted
 labelField must be a to-one relation and the last segment a String column.
@@ -9,7 +10,7 @@ import warnings
 import pytest
 
 import build_context
-from build_context import _relation_label_path
+from build_context import _has_user_relation, _relation_label_path
 from schema_deriver import PrismaField, PrismaModel
 
 
@@ -106,3 +107,20 @@ class TestRelationLabelPath:
         build_context.set_prisma_models({})
         assert _path('progress_snapshot', 'anything.goes') == 'anything.goes'
 
+
+class TestHasUserRelation:
+    def test_model_with_creator_and_updater(self):
+        assert _has_user_relation('progress_run_status', 'creator')
+        assert _has_user_relation('progress_run_status', 'updater')
+
+    def test_model_without_audit_relations(self):
+        assert not _has_user_relation('no_audit', 'creator')
+        assert not _has_user_relation('unknown_model', 'creator')
+
+    def test_a_scalar_named_creator_does_not_count(self):
+        build_context.set_prisma_models({**MODELS, 'odd': _model('odd', _col('creator'))})
+        assert not _has_user_relation('odd', 'creator')
+
+    def test_without_registered_models(self):
+        build_context.set_prisma_models({})
+        assert not _has_user_relation('progress_run_status', 'creator')

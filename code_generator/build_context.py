@@ -412,6 +412,18 @@ def _relation_label_path(model_name: str, prop_name: str, target: str, label_fie
     return label_field
 
 
+def _has_user_relation(model_name: str, relation: str) -> bool:
+    """True when `model_name`'s Prisma model has a to-one relation field
+    `relation` (`creator` / `updater`) to `user`, and `user` has a `name`
+    column to label it by. False without registered Prisma models."""
+    pm = _prisma_models.get(model_name)
+    user = _prisma_models.get('user')
+    if pm is None or user is None or 'name' not in user.fields:
+        return False
+    field = pm.fields.get(relation)
+    return bool(field and field.is_relation_object and not field.is_list and field.prisma_type == 'user')
+
+
 def _column_filter_kind(prop: dict) -> str:
     """Prisma clause-shape kind for buildFilter/buildOrderBy's runtime dispatch
     (app-generator#753): a plain 'contains' filter crashes against a native
@@ -4278,6 +4290,10 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
     # filters offer them all, generators.dashboard_filter_spec); checking all
     # of them here makes an unsupported path fail generation whether or not
     # the list shows it.
+    #
+    # The `creator` / `updater` audit relations (labelled by `user.name`) are
+    # sortable and filterable on every list whose model has them, as on the
+    # dashboard, though the list shows no column for them.
     relation_label_paths: dict[str, str] = {}
     for _r in list(parent_rels_raw) + list(selector_oto_rels):
         _rprop = _r['prop_name']
@@ -4291,6 +4307,9 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
             _rfn = list(_vitem.keys())[0]
             if _rfn in relation_label_paths:
                 _relation_filter_fields.append((_rfn, relation_label_paths[_rfn]))
+    for _audit_rel in ('creator', 'updater'):
+        if _has_user_relation(model, _audit_rel) and all(n != _audit_rel for n, _ in _relation_filter_fields):
+            _relation_filter_fields.append((_audit_rel, 'name'))
     relation_filter_fields_quoted = ', '.join(
         f"'{_rel}': {{ field: '{_lf}' }}" for _rel, _lf in _relation_filter_fields
     )

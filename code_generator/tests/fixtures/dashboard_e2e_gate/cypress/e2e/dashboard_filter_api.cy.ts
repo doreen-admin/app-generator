@@ -91,6 +91,9 @@ describe('API: dashboard widget filter conditions', () => {
       // Issue #1459: a labelField through a relation (milestone -> project.name); a ticket without one never matches.
       countWith([{ field: 'milestone', value: 'zeph' }]).should('eq', 1);
       countWith([{ field: 'milestone', value: 'apol' }]).should('eq', 1);
+      // Creator / updater by the user's name.
+      countWith([{ field: 'creator', value: 'test user' }]).should('eq', 3);
+      countWith([{ field: 'updater', value: 'nobody' }]).should('eq', 0);
       // Number and decimal, as text the way the list's query parameters arrive.
       countWith([{ field: 'points', operator: '>=', value: '5' }]).should('eq', 2);
       countWith([{ field: 'points', value: '3' }]).should('eq', 1);
@@ -191,8 +194,8 @@ describe('API: dashboard widget filter conditions', () => {
     });
   });
 
-  // Issue #1459: the entity list (REST) filters and sorts that foreign key by project.name too.
-  it('filters and sorts the entity list by a labelField that runs through a relation', () => {
+  // Issue #1459: the entity list (REST) filters and sorts that foreign key by project.name too, and by creator.
+  it('filters and sorts the entity list by a labelField that runs through a relation, and by creator', () => {
     seedTickets().then(() => {
       const titles = (query: string) =>
         cy.request({ url: `/api/dg_ticket?${query}`, headers: asKey() }).then((res) => {
@@ -205,6 +208,8 @@ describe('API: dashboard widget filter conditions', () => {
       const order = (rows: string[]) => rows.filter((t) => t !== 'Signup form');
       titles('sort=milestone:asc').then((rows) => expect(order(rows)).to.deep.equal(['Login bug', 'Logout crash']));
       titles('sort=milestone:desc').then((rows) => expect(order(rows)).to.deep.equal(['Logout crash', 'Login bug']));
+      titles('f.creator=test%20user&sort=title:asc').should('deep.equal', ['Login bug', 'Logout crash', 'Signup form']);
+      titles('f.updater=nobody').should('deep.equal', []);
     });
   });
 });

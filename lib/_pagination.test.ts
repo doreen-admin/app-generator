@@ -278,6 +278,14 @@ describe('buildFilter', () => {
       ]);
     });
 
+    it('filters creator / updater by the user name', () => {
+      const relations = { creator: { field: 'name' }, updater: { field: 'name' } };
+      expect(buildFilter({ creator: 'ann', updater: 'bob' }, new Set([]), {}, relations)).toEqual([
+        { creator: { name: { contains: 'ann', mode: 'insensitive' } } },
+        { updater: { name: { contains: 'bob', mode: 'insensitive' } } },
+      ]);
+    });
+
     it('drops a field named after an inherited Object.prototype member (not an own relation key)', () => {
       const relations = { assignee: { field: 'name' } };
       for (const field of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
@@ -335,6 +343,13 @@ describe('buildOrderBy', () => {
     ).toEqual([
       { progress_snapshot: { test_plan: { name: 'desc' } } },
       { test_case_run: { test_plan_case: { test_case_version: { title: 'asc' } } } },
+    ]);
+  });
+
+  it('sorts creator / updater by the user name', () => {
+    const relations = { creator: { field: 'name' }, updater: { field: 'name' } };
+    expect(buildOrderBy([{ field: 'updater', dir: 'desc' }], new Set([]), relations)).toEqual([
+      { updater: { name: 'desc' } },
     ]);
   });
 

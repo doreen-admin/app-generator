@@ -130,7 +130,7 @@ function nestRelationPath(name: string, field: string, leaf: unknown): Record<st
  * field names; entries outside the allow-list (and not a key of `relations`)
  * are silently dropped to avoid accepting arbitrary column names from
  * external input. A field that is a key of `relations` (an FK display column,
- * app-generator#753) sorts by the related row's
+ * app-generator#753, or `creator` / `updater`) sorts by the related row's
  * labelField column via a nested orderBy, one level per segment of a dotted
  * labelField (app-generator#1459).
  */
@@ -266,8 +266,8 @@ function buildClauseForKind(
  * generator#753) picks the Prisma clause shape per column -- a plain
  * `contains` (the pre-existing default, still used for 'string' and for any
  * column absent from `kinds`) crashes against a native enum/DateTime/Decimal
- * column. A field that is a key of `relations` (an FK display column)
- * filters by the related row's labelField column via a
+ * column. A field that is a key of `relations` (an FK display column, or
+ * `creator` / `updater`) filters by the related row's labelField column via a
  * nested `contains`, one level per segment of a dotted labelField
  * (app-generator#1459), independent of `allowed`/`kinds` (relation
  * columns were never eligible for the flat allow-list) -- the MUI filter

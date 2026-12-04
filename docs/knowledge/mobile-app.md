@@ -191,7 +191,8 @@ the Web list panel too, so the two cannot disagree on what a sort, a filter or t
 - **Relation columns.** A foreign key shown in `x-display.table` whose label field is one column or a dotted path
   through to-one relations is sorted and filtered by the related record's label, keyed by the relation name
   (`room_type`, not `room_type_id`). The keys come from the same `sort_filter_relation_fields` that fills
-  `RELATION_FILTER_FIELDS` in `getters.ts`, so the mobile and Web lists cannot disagree; the filter is a text box (substring match on the
+  `RELATION_FILTER_FIELDS` in `getters.ts`, so the mobile and Web lists agree on every foreign key (the Web
+  list also offers `creator` / `updater`, which have no mobile form field and are left out here); the filter is a text box (substring match on the
   label), and the server's permission and organization checks apply as for any list request. The column is
   offered by the panel only (`<ENTITY>_QUERY_FIELDS`); the form does not draw it.
 - **Search.** The search box above the list matches the row's title column (the first text column of the row,

@@ -635,7 +635,9 @@ def test_list_sorts_and_filters_by_a_relation_display_column_like_the_web_list(o
     # mobile_task shows its mobile_group foreign key in x-display.table, so the REST list's
     # relation display column `mobile_group` (sorted and filtered by the group's name) is offered.
     getters = (out / 'lib' / 'mobile_task' / 'getters_internal.ts').read_text()
-    assert "RELATION_FILTER_FIELDS: RelationFilterMap = { 'mobile_group': { field: 'name' } }" in getters
+    # Creator / updater (Issue #1459) follow the table's relation columns.
+    assert ("RELATION_FILTER_FIELDS: RelationFilterMap = { 'mobile_group': { field: 'name' }, "
+            "'creator': { field: 'name' }, 'updater': { field: 'name' } }") in getters
     client = _read(out, 'lib/mobile_task/mobile_client.ts')
     sort_keys = json.loads(re.search(r'MOBILE_TASK_SORT_KEYS: string\[\] = (\[.*?\]);', client, re.S).group(1))
     filter_keys = json.loads(re.search(r'MOBILE_TASK_FILTER_KEYS: string\[\] = (\[.*?\]);', client, re.S).group(1))
