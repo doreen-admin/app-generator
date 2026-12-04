@@ -15,7 +15,7 @@ from collections import Counter
 from pathlib import Path
 
 from build_context import _raw_def, _extract_children_of
-from helpers.bridge_direction import get_new_form_bridge
+from helpers.bridge_direction import bridge_child_property
 from helpers.label_field import resolve_label_paths
 from helpers.naming import to_pascal_case
 from helpers.schema_helpers import (
@@ -225,6 +225,78 @@ def derive_ui_exposed_index_columns(schema: dict) -> dict[str, set[str]]:
     return {model: cols for model, cols in out.items() if cols}
 
 
+def _simple_label_column(label_field) -> str | None:
+    """The single target column a labelField names, or None for a dotted
+    (`approver_role.name`) or composite (`[a, b]`) labelField -- the same
+    "simple labelField" guard build_context.py uses for
+    RELATION_FILTER_FIELDS."""
+    if isinstance(label_field, str) and label_field and '.' not in label_field:
+        return label_field
+    return None
+
+
+def derive_fk_label_index_columns(schema: dict) -> dict[str, set[str]]:
+    """Issue #900 (design Rule 2): per-Prisma-model set of label columns that
+    another entity's list view or picker reads through a relation, so the
+    TARGET column needs an index of its own.
+
+    A relation's target labelField column is required when
+      * an entity's `x-display.table` shows a many-to-one or one-to-one
+        (selector) relation column (`resource`, backed by `resource_id`) --
+        the list filters and sorts it by the related row's label
+        (RELATION_FILTER_FIELDS in getters.ts); or
+      * an entity declares a many-to-many relation (`x-relationships`) whose
+        array property is drawn as a picker (`x-outputType: list`) -- no
+        filter reads it yet, but indexing ahead of one costs nothing.
+    Only a simple labelField counts (see `_simple_label_column`); a missing
+    labelField means `name`, as everywhere else. The column is skipped when it
+    is the primary key (`id`), or enum- or boolean-typed on the target (the
+    Issue #726 exemption, `_index_exempt_column`). Columns the target model
+    does not have (a virtual label) are dropped by validate_prisma_indexes(),
+    which only checks columns the model declares.
+
+    Like derive_ui_exposed_index_columns(), this needs the EXPANDED
+    intermediate schema, where a many-to-one relation is the FK column
+    (`role_id`) carrying `x-relationship`.
+    """
+    defs = schema.get('definitions', {}) or {}
+    out: dict[str, set[str]] = {}
+
+    def _require(target: str, label_field) -> None:
+        column = _simple_label_column(label_field)
+        if not column or column == 'id' or target not in defs:
+            return
+        prop_def = get_entity_properties(target, schema).get(column)
+        if prop_def is not None and _index_exempt_column(prop_def):
+            return
+        out.setdefault(_resolve_backing_model_name(target, defs), set()).add(column)
+
+    for def_key, entry in defs.items():
+        if not isinstance(entry, dict):
+            continue
+        props = get_entity_properties(def_key, schema)
+
+        for item in _x_display_table_items(entry):
+            if not isinstance(item, dict) or not item:
+                continue
+            field_name = next(iter(item))
+            fk_def = props.get(f'{field_name}_id')
+            rel = (fk_def or {}).get('x-relationship') if isinstance(fk_def, dict) else None
+            if not isinstance(rel, dict) or rel.get('type') not in ('many-to-one', 'one-to-one'):
+                continue
+            if rel.get('target'):
+                _require(rel['target'], rel.get('labelField', 'name'))
+
+        for rel_name, rel in (entry.get('x-relationships') or {}).items():
+            if not isinstance(rel, dict) or rel.get('type') != 'many-to-many' or not rel.get('target'):
+                continue
+            array_def = props.get(rel_name)
+            if isinstance(array_def, dict) and array_def.get('x-outputType') == 'list':
+                _require(rel['target'], rel.get('labelField', 'name'))
+
+    return {model: cols for model, cols in out.items() if cols}
+
+
 def _autocomplete_context_field_in_form_state(prop_def: dict) -> bool:
     """True when the generated FormUpsert keeps this field's current value in
     React state, so x-autocomplete-context can name it. Text, number, decimal
@@ -276,6 +348,7 @@ def validate_prisma_indexes(schema_path: str | Path, schema: dict | None = None)
     text = path.read_text()
 
     ui_derived = derive_ui_exposed_index_columns(schema) if schema is not None else {}
+    label_derived = derive_fk_label_index_columns(schema) if schema is not None else {}
 
     errors: list[str] = []
     for name, body in _iter_model_blocks(text):
@@ -303,6 +376,17 @@ def validate_prisma_indexes(schema_path: str | Path, schema: dict | None = None)
                     f"add_required_indexes.py` to add it, or write "
                     f"`@@index([{col}])` (or a composite starting with this column) "
                     f"by hand."
+                )
+        for col in sorted(label_derived.get(name, set()) - hot_cols - ui_derived.get(name, set())):
+            if _model_has_column(body, col) and col not in indexed:
+                errors.append(
+                    f"model '{name}': missing required @@index([{col}]).  "
+                    f"'{col}' is the labelField another entity's list filters and "
+                    f"sorts a relation column by, or its many-to-many picker shows "
+                    f"(Issue #900); without an index, that query scans '{name}' in "
+                    f"full.  Run `python3 scripts/add_required_indexes.py` to add it, "
+                    f"or write `@@index([{col}])` (or a composite starting with this "
+                    f"column) by hand."
                 )
 
     if errors:
@@ -1019,7 +1103,121 @@ def _create_inline_errors(schema: dict) -> list[str]:
     return errors
 
 
-_MOBILE_GENERATOR_KEYS = frozenset({'enabled'})
+# `enabled` switches the Expo app on; every other key is an optional release setting (Issue #987). An absent
+# key is left out of mobile/app.json and mobile/eas.json, so a development schema sets `enabled` alone.
+_MOBILE_GENERATOR_KEYS = frozenset({
+    'enabled', 'slug', 'version', 'android_package', 'ios_bundle_identifier', 'icon', 'splash', 'eas',
+    'updates', 'development_client', 'api_base_url',
+})
+_MOBILE_SPLASH_KEYS = frozenset({'image', 'background_color', 'image_width'})
+_MOBILE_EAS_KEYS = frozenset({'project_id', 'owner'})
+_MOBILE_UPDATES_KEYS = frozenset({'enabled'})
+_MOBILE_API_PROFILES = ('development', 'preview', 'production')
+
+_MOBILE_SLUG_RE = re.compile(r'^[a-z0-9]+(-[a-z0-9]+)*$')
+_MOBILE_VERSION_RE = re.compile(r'^\d+\.\d+\.\d+$')
+# Android application id: two or more segments, each a letter then letters, digits or underscores.
+_MOBILE_ANDROID_PACKAGE_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$')
+# iOS bundle identifier: letters, digits, hyphens and periods, at least two segments.
+_MOBILE_IOS_BUNDLE_RE = re.compile(r'^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$')
+_MOBILE_UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+_MOBILE_OWNER_RE = re.compile(r'^[A-Za-z0-9_-]+$')
+_MOBILE_COLOR_RE = re.compile(r'^#[0-9A-Fa-f]{6}$')
+# A path inside the repository: relative, forward slashes, no `..` segment.
+_MOBILE_ASSET_RE = re.compile(r'^(?!/)(?!.*(^|/)\.\.(/|$))[A-Za-z0-9_./-]+\.png$')
+
+
+def mobile_settings(schema: dict) -> dict:
+    """The `x-generator.mobile` block (validated by validate_generator_config), or {} when absent."""
+    gen = schema.get('x-generator')
+    mobile = gen.get('mobile') if isinstance(gen, dict) else None
+    return mobile if isinstance(mobile, dict) else {}
+
+
+def _check_sub_block(block: dict, key: str, allowed: frozenset, where: str, errors: list[str]) -> dict:
+    """The mapping at block[key], recording an error when it is not a mapping or has unknown keys."""
+    value = block[key]
+    if not isinstance(value, dict):
+        errors.append(f"{where}.{key} must be a mapping.")
+        return {}
+    unknown = sorted(str(k) for k in value if k not in allowed)
+    if unknown:
+        errors.append(f"{where}.{key} has unknown key(s) {unknown}; supported: {sorted(allowed)}.")
+    return value
+
+
+def _validate_mobile_block(gen: dict) -> list[str]:
+    """Errors for `x-generator.mobile`: `enabled` plus the optional release settings of Issue #987."""
+    errors = _validate_enabled_only_block(gen, 'mobile', _MOBILE_GENERATOR_KEYS)
+    block = gen.get('mobile')
+    if not isinstance(block, dict):
+        return errors
+    where = 'x-generator.mobile'
+
+    def check_str(key: str, value, pattern: re.Pattern, hint: str, at: str = where) -> None:
+        if not isinstance(value, str) or not pattern.match(value):
+            errors.append(f"{at}.{key} must be {hint}, got {value!r}.")
+
+    if 'slug' in block:
+        check_str('slug', block['slug'], _MOBILE_SLUG_RE, 'lowercase letters, digits and single hyphens (e.g. `my-app`)')
+    if 'version' in block:
+        check_str('version', block['version'], _MOBILE_VERSION_RE, 'a version `MAJOR.MINOR.PATCH` (e.g. `1.2.0`)')
+    if 'android_package' in block:
+        check_str('android_package', block['android_package'], _MOBILE_ANDROID_PACKAGE_RE,
+                  'an Android application id such as `com.example.myapp`')
+    if 'ios_bundle_identifier' in block:
+        check_str('ios_bundle_identifier', block['ios_bundle_identifier'], _MOBILE_IOS_BUNDLE_RE,
+                  'an iOS bundle identifier such as `com.example.myapp`')
+    if 'icon' in block:
+        check_str('icon', block['icon'], _MOBILE_ASSET_RE, 'a relative .png path inside the repository')
+    if 'development_client' in block and not isinstance(block['development_client'], bool):
+        errors.append(f"{where}.development_client must be a boolean (true/false), got {block['development_client']!r}.")
+    if 'splash' in block:
+        splash = _check_sub_block(block, 'splash', _MOBILE_SPLASH_KEYS, where, errors)
+        if isinstance(block['splash'], dict) and 'image' not in splash:
+            errors.append(f"{where}.splash.image is required when splash is set.")
+        if 'image' in splash:
+            check_str('image', splash['image'], _MOBILE_ASSET_RE, 'a relative .png path inside the repository',
+                      f'{where}.splash')
+        if 'background_color' in splash:
+            check_str('background_color', splash['background_color'], _MOBILE_COLOR_RE, 'a color `#RRGGBB`',
+                      f'{where}.splash')
+        if 'image_width' in splash:
+            w = splash['image_width']
+            if isinstance(w, bool) or not isinstance(w, int) or w <= 0:
+                errors.append(f"{where}.splash.image_width must be a positive integer, got {w!r}.")
+    eas = {}
+    if 'eas' in block:
+        eas = _check_sub_block(block, 'eas', _MOBILE_EAS_KEYS, where, errors)
+        if 'project_id' in eas:
+            check_str('project_id', eas['project_id'], _MOBILE_UUID_RE,
+                      'the EAS project id (a lowercase UUID, from `eas init` or expo.dev)', f'{where}.eas')
+        if 'owner' in eas:
+            check_str('owner', eas['owner'], _MOBILE_OWNER_RE, 'an Expo account or organization name', f'{where}.eas')
+    if 'updates' in block:
+        updates = _check_sub_block(block, 'updates', _MOBILE_UPDATES_KEYS, where, errors)
+        if 'enabled' in updates and not isinstance(updates['enabled'], bool):
+            errors.append(f"{where}.updates.enabled must be a boolean (true/false), got {updates['enabled']!r}.")
+        if updates.get('enabled') is True and 'project_id' not in eas:
+            errors.append(f"{where}.updates.enabled needs {where}.eas.project_id: the update URL is "
+                          "https://u.expo.dev/<project_id>.")
+    if 'api_base_url' in block:
+        urls = _check_sub_block(block, 'api_base_url', frozenset(_MOBILE_API_PROFILES), where, errors)
+        if 'development' in urls and block.get('development_client') is not True:
+            errors.append(f"{where}.api_base_url.development needs {where}.development_client: true; eas.json "
+                          "has a development profile only then.")
+        for profile, url in urls.items():
+            at = f'{where}.api_base_url.{profile}'
+            if not isinstance(url, str) or not re.match(r'^https?://[^\s/]+(/[^\s]*)?$', url):
+                errors.append(f"{at} must be an http(s) URL, got {url!r}.")
+                continue
+            if url.endswith('/'):
+                errors.append(f"{at} must not end with `/`: the app appends paths such as /api/mobile/auth/token.")
+            # lib/api-base.ts throws at start in a build that is not a development build unless the URL is HTTPS.
+            if profile != 'development' and not url.startswith('https://'):
+                errors.append(f"{at} must start with https://: a {profile} build is not a development build, and "
+                              "the app refuses a non-HTTPS API there.")
+    return errors
 
 
 def mobile_generation_enabled(schema: dict) -> bool:
@@ -1079,11 +1277,12 @@ def _validate_enabled_only_block(gen: dict, name: str, allowed: frozenset) -> li
 
 def validate_generator_config(schema: dict) -> None:
     """Validate the `x-generator.mobile`, `x-generator.audit-log-storage` and
-    `x-generator.email-verification` blocks (bool `enabled` only, no unknown keys)."""
+    `x-generator.email-verification` blocks: a bool `enabled`, no unknown keys, and for `mobile` the
+    optional release settings (see docs/knowledge/mobile-executable.md)."""
     gen = schema.get('x-generator')
     if not isinstance(gen, dict):
         return
-    errors = _validate_enabled_only_block(gen, 'mobile', _MOBILE_GENERATOR_KEYS)
+    errors = _validate_mobile_block(gen)
     errors += _validate_enabled_only_block(gen, 'audit-log-storage', _AUDIT_LOG_STORAGE_GENERATOR_KEYS)
     errors += _validate_enabled_only_block(gen, 'email-verification', _EMAIL_VERIFICATION_GENERATOR_KEYS)
     if errors:
@@ -1936,77 +2135,125 @@ def validate_schema(schema: dict) -> None:
                 )
 
     # -----------------------------------------------------------------------
-    # 6. x-bridge validation (new object form — clean break, array form rejected)
+    # 6. x-bridge validation (schema-yaml-configuration.md §7.6): the child is
+    #    part of each listed parent -- no screens or routes of its own, no
+    #    organization -- and is reached only through its bridge row.
     # -----------------------------------------------------------------------
+    _bridge_owner: dict[str, str] = {}
     for def_key, defn in defs.items():
         if not _SNAKE_CASE.match(def_key):
             continue
         x_bridge = defn.get('x-bridge')
         if x_bridge is None:
             continue
-        # Clean break: old array form with role/via/kind is no longer supported.
-        if isinstance(x_bridge, list):
-            errors.append(
-                f"Definition '{def_key}': x-bridge must be an object (new form); "
-                f"got a list. The old array form with role/via/kind is no longer "
-                f"supported. Migrate to: {{name: <bridge_model>, child: {def_key}, "
-                f"parentCardinality: exactlyOne, "
-                f"parents: [{{role: ..., target: ..., labelField: ...}}]}}."
-            )
-            continue
+        child = def_key[2:] if def_key.startswith('__') else def_key
         if not isinstance(x_bridge, dict):
             errors.append(
-                f"Definition '{def_key}': x-bridge must be an object mapping; "
-                f"got {type(x_bridge).__name__}."
+                f"Definition '{def_key}': x-bridge must be a mapping "
+                f"{{name: <bridge>, parents: [<entity>, ...]}}; got {type(x_bridge).__name__}."
             )
             continue
-        # Validate required keys in object form
-        for required_key in ('name', 'child', 'parents'):
-            if required_key not in x_bridge:
+        _legacy = sorted(set(x_bridge) & {'child', 'parentCardinality'})
+        _unknown = sorted(set(x_bridge) - {'name', 'parents', 'child', 'parentCardinality'})
+        if _legacy:
+            errors.append(
+                f"Definition '{def_key}': x-bridge keys {_legacy} are no longer used: an x-bridge "
+                f"child is shown and written only as part of its parents, so it has no parent "
+                f"picker. Declare only {{name: <bridge>, parents: [<entity>, ...]}} (§7.6)."
+            )
+        if _unknown:
+            errors.append(f"Definition '{def_key}': unknown x-bridge keys {_unknown}.")
+        bridge_name = x_bridge.get('name')
+        parents = x_bridge.get('parents')
+        if not isinstance(bridge_name, str) or not bridge_name:
+            errors.append(f"Definition '{def_key}': x-bridge requires 'name' (the bridge model).")
+            continue
+        if bridge_name in _bridge_owner:
+            errors.append(
+                f"Definition '{def_key}': x-bridge name '{bridge_name}' is already the bridge of "
+                f"'{_bridge_owner[bridge_name]}'; each bridge holds one child entity."
+            )
+        _bridge_owner[bridge_name] = child
+        if not isinstance(parents, list) or not parents:
+            errors.append(
+                f"Definition '{def_key}': x-bridge 'parents' must be a non-empty list of entity names."
+            )
+            parents = []
+        for i, p_entry in enumerate(parents):
+            if not isinstance(p_entry, str):
                 errors.append(
-                    f"Definition '{def_key}': x-bridge missing required key "
-                    f"'{required_key}'. Required: name (bridge model name), "
-                    f"child (child entity name), parents (list of parent entries)."
+                    f"Definition '{def_key}': x-bridge parents[{i}] must be an entity name; got "
+                    f"{type(p_entry).__name__}. The role/target/labelField form is no longer used (§7.6)."
                 )
-        bridge_name = x_bridge.get('name', '')
-        child_name  = x_bridge.get('child', '')
-        parents     = x_bridge.get('parents', [])
-        # bridge model must exist in definitions
-        if bridge_name and bridge_name not in defs:
+                continue
+            if p_entry == child:
+                errors.append(f"Definition '{def_key}': x-bridge parents[{i}] is the child itself.")
+            elif p_entry not in defs and f'__{p_entry}' not in defs:
+                errors.append(
+                    f"Definition '{def_key}': x-bridge parents[{i}] '{p_entry}' not found in definitions."
+                )
+        # The bridge definition: like commentable, an internal entity whose one
+        # array property holds the child.
+        _bridge_defs = [defs[k] for k in (bridge_name, f'__{bridge_name}') if isinstance(defs.get(k), dict)]
+        if not _bridge_defs:
             errors.append(
-                f"Definition '{def_key}': x-bridge name '{bridge_name}' not found "
-                f"in definitions. Add a '{bridge_name}' bridge model definition."
+                f"Definition '{def_key}': x-bridge name '{bridge_name}' not found in definitions. "
+                f"Add a '{bridge_name}' definition with x-generate all false and an array property "
+                f"of '{child}' (the commentable.comments shape)."
             )
-        # child must match the entity declaring x-bridge
-        if child_name and child_name != def_key:
+        elif bridge_child_property(bridge_name, child, schema) is None:
             errors.append(
-                f"Definition '{def_key}': x-bridge child '{child_name}' must match "
-                f"the declaring entity name '{def_key}'."
-            )
-        if not isinstance(parents, list):
-            errors.append(
-                f"Definition '{def_key}': x-bridge parents must be a list; "
-                f"got {type(parents).__name__}."
+                f"Definition '{def_key}': the '{bridge_name}' definition has no array property whose "
+                f"items are '{child}'. Declare one (e.g. `{child}s: {{type: array, items: {{$ref: "
+                f"'#/definitions/{child}'}}}}`), matching the list relation of the Prisma model."
             )
         else:
-            for i, p_entry in enumerate(parents):
-                if not isinstance(p_entry, dict):
+            _bgen = next((d.get('x-generate') for d in _bridge_defs if d.get('x-generate')), None)
+            if not isinstance(_bgen, dict) or not all(
+                _bgen.get(f) is False for f in ('list', 'view', 'new', 'edit', 'delete', 'api')
+            ):
+                errors.append(
+                    f"Definition '{def_key}': the bridge definition '{bridge_name}' must set "
+                    f"x-generate list/view/new/edit/delete/api all false (it is internal)."
+                )
+        # The child: no screens or routes, no organization, a plain bridge column.
+        _child_gen = (defs.get(child) or {}).get('x-generate') or defn.get('x-generate')
+        if isinstance(_child_gen, dict) and not all(
+            _child_gen.get(f) is False for f in ('list', 'view', 'new', 'edit', 'delete', 'api')
+        ):
+            errors.append(
+                f"Definition '{def_key}': an x-bridge child has no screens or routes of its own; "
+                f"remove its x-generate (or set list/view/new/edit/delete/api all false). Its rows "
+                f"are shown and written on the parents' screens."
+            )
+        _child_props = defn.get('properties') or {}
+        if 'organization_id' in _child_props:
+            errors.append(
+                f"Definition '{def_key}': an x-bridge child has no organization; access follows the "
+                f"parent's organization. Remove organization_id."
+            )
+        _bfk = f'{bridge_name}_id'
+        if _bfk not in _child_props:
+            errors.append(
+                f"Definition '{def_key}': an x-bridge child needs the column '{_bfk}' (the bridge FK)."
+            )
+        elif isinstance(_child_props[_bfk], dict) and _child_props[_bfk].get('x-relationship'):
+            errors.append(
+                f"Definition '{def_key}': '{_bfk}' must not carry x-relationship; it is the link to "
+                f"the bridge, set by the parent's write, not a column the user chooses."
+            )
+        for other_key, other_def in defs.items():
+            if other_key in (bridge_name, f'__{bridge_name}') or not isinstance(other_def, dict):
+                continue
+            for prop_name, prop in (other_def.get('properties') or {}).items():
+                if (
+                    isinstance(prop, dict) and prop.get('type') == 'array'
+                    and ((prop.get('items') or {}).get('$ref') or '').split('/')[-1] == child
+                ):
                     errors.append(
-                        f"Definition '{def_key}': x-bridge parents[{i}] must be "
-                        f"a mapping; got {type(p_entry).__name__}."
-                    )
-                    continue
-                for req_key in ('role', 'target'):
-                    if req_key not in p_entry:
-                        errors.append(
-                            f"Definition '{def_key}': x-bridge parents[{i}] "
-                            f"missing required key '{req_key}'."
-                        )
-                p_target = p_entry.get('target', '')
-                if p_target and p_target not in defs:
-                    errors.append(
-                        f"Definition '{def_key}': x-bridge parents[{i}] target "
-                        f"'{p_target}' not found in definitions."
+                        f"Definition '{other_key}', property '{prop_name}': '{child}' is an x-bridge "
+                        f"child, reached only through its bridge '{bridge_name}'. Remove this property; "
+                        f"list '{other_key}' under x-bridge.parents instead."
                     )
 
     # -----------------------------------------------------------------------
@@ -2311,9 +2558,7 @@ def validate_schema(schema: dict) -> None:
             if _gen_cfg:
                 _primary_gen_cfgs.append(_gen_cfg)
 
-        _is_bridge_child = bool(get_new_form_bridge(_model_defn))
-
-        _eligible = (not _is_bridge_child) and any(
+        _eligible = any(
             (cfg.get('import', True) is not False)
             and (cfg.get('new', True) is not False or cfg.get('edit', True) is not False)
             for cfg in _primary_gen_cfgs
@@ -2326,15 +2571,7 @@ def validate_schema(schema: dict) -> None:
         if _import_explicitly_off:
             continue  # sanctioned export/dotted-FK-target-only opt-out
 
-        if _is_bridge_child:
-            _reason = (
-                f"'{_model_key}' declares a new-form x-bridge (its parent is "
-                f"selected at create time via selectedParentType/"
-                f"selectedParentId, not a physical FK column) — CSV export "
-                f"never emits a column identifying the parent, so there is no "
-                f"way for an imported CSV row to supply it"
-            )
-        elif not _primary_gen_cfgs:
+        if not _primary_gen_cfgs:
             _reason = (
                 f"'{_model_key}' is never generated as a primary entity of its "
                 f"own model (no '{_model_key}' or '{_model_key}_detail' "
@@ -2347,25 +2584,15 @@ def validate_schema(schema: dict) -> None:
                 f"'new' and 'edit' disabled — there is no create or edit route "
                 f"to receive imported rows"
             )
-        if _is_bridge_child:
-            _fix = (
-                f"Fix by either (a) removing '{_model_key}'s x-bridge "
-                f"declaration if it should be a regular importable entity "
-                f"with a real parent FK column, or (b) if x-import-key is "
-                f"only needed for CSV export / as a dotted-FK natural-key "
-                f"target for other entities, set x-generate.import: false on "
-                f"'{_model_key}' to make the opt-out explicit."
-            )
-        else:
-            _fix = (
-                f"Fix by either (a) making '{_model_key}' a primary "
-                f"create-or-edit-able entity (add/adjust a "
-                f"'{_model_key}_detail' x-generate block with new: true or "
-                f"edit: true), or (b) if x-import-key is only needed for CSV "
-                f"export / as a dotted-FK natural-key target for other "
-                f"entities, set x-generate.import: false on '{_model_key}' to "
-                f"make the opt-out explicit."
-            )
+        _fix = (
+            f"Fix by either (a) making '{_model_key}' a primary "
+            f"create-or-edit-able entity (add/adjust a "
+            f"'{_model_key}_detail' x-generate block with new: true or "
+            f"edit: true), or (b) if x-import-key is only needed for CSV "
+            f"export / as a dotted-FK natural-key target for other "
+            f"entities, set x-generate.import: false on '{_model_key}' to "
+            f"make the opt-out explicit."
+        )
         errors.append(
             f"Definition '{_model_key}' (E_IMPORT_KEY_NOT_ELIGIBLE): declares "
             f"x-import-key {_ik_raw!r} with import left enabled (x-generate."
@@ -2815,6 +3042,19 @@ def validate_schema(schema: dict) -> None:
                     )
                 else:
                     _scheduled_task_ids[task_id] = f'{loc} (bulk, no entity)'
+                # Issue #789: the reserved `payment_reconciliation` task calls
+                # lib/payment/reconcile.ts, which exists only when some entity
+                # declares x-payment: true.
+                if task_id == 'payment_reconciliation' and not any(
+                    isinstance(_d, dict) and _d.get('x-payment') is True
+                    for _d in (schema.get('definitions') or {}).values()
+                ):
+                    errors.append(
+                        f"{loc}.task_id 'payment_reconciliation' is a reserved task id that "
+                        f"settles x-payment records (lib/payment/reconcile.ts), but no entity "
+                        f"declares x-payment: true. Remove the task, or declare x-payment on "
+                        f"the entity that takes payments."
+                    )
 
             handler = item.get('handler')
             if not isinstance(handler, str) or not re.match(r'^[A-Za-z_$][A-Za-z0-9_$]*$', handler):

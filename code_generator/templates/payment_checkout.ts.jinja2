@@ -108,6 +108,7 @@ export async function startPaymentCheckout(entityName: string, recordId: string)
   }
   const bucketStart =
     Math.floor(Date.now() / 1000 / CHECKOUT_EXPIRY_BUCKET_SECONDS) * CHECKOUT_EXPIRY_BUCKET_SECONDS;
+  const expiresAt = bucketStart + CHECKOUT_SESSION_LIFETIME_SECONDS;
 
   const session = await stripe.checkout.sessions.create(
     {
@@ -122,7 +123,7 @@ export async function startPaymentCheckout(entityName: string, recordId: string)
       metadata: { payable_id: payable.id },
       success_url: `${origin}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${origin}/payment/cancel?payable_id=${payable.id}&token=${token}`,
-      expires_at: bucketStart + CHECKOUT_SESSION_LIFETIME_SECONDS,
+      expires_at: expiresAt,
     },
     // A client retry racing the original request gets the original session back
     // instead of opening a second one for the same record.
@@ -138,6 +139,10 @@ export async function startPaymentCheckout(entityName: string, recordId: string)
       stripe_checkout_session_id: session.id,
       currency: session.currency ?? payable.currency,
       amount: session.amount_total ?? null,
+      // When the session stops being payable: the reconciliation task
+      // (reconcile.ts) settles a row still pending after this, in case the
+      // expired or completed webhook never arrives.
+      expires_at: new Date(expiresAt * 1000),
     },
   });
   return session.url;

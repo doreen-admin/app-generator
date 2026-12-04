@@ -38,10 +38,15 @@ Authorization: Bearer <your-api-key>
 ```
 
 API keys are prefixed with `mk_`. Only the SHA-256 hash of a key is stored
-(`user.api_key_hash`). Issue a key from the account settings page; it is shown once and
-cannot be shown again. Issuing a new key stops the previous one from working.
+(`api_key.key_hash`). Issue keys from the account settings page; a key is shown once and
+cannot be shown again. A user may hold several keys and revoke each one there.
 
-An API key may optionally expire (`user.api_key_expires_at`). A key with
+A key either uses every permission of its user, or is limited to some of the user's
+roles: it is then refused (`403`) every operation those roles do not grant, and every
+operation once none of them is left. A key of a deactivated user is rejected with
+`401 Invalid API key.`
+
+An API key may optionally expire (`api_key.expires_at`). A key with
 no expiry set (`null`) never expires. A request made with an expired key
 is rejected with `401 API key expired.`
 

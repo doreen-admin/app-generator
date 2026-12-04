@@ -184,7 +184,7 @@ def test_entity_name_chips_and_texts_read_the_dictionary_not_the_english_title(o
     field_input = _read(out, 'components/native/FieldInput.tsx')
     assert 'spec.optionLabelKeys?.[index]' in field_input
     assert '{optionText(spec, option, t)}' in field_input
-    assert 'toDisplayText(spec, item[key], t)' in _read(out, 'components/mobile_rule/List.tsx')
+    assert 'toRecordDisplayText(spec, item, t)' in _read(out, 'components/mobile_rule/List.tsx')
     assert '<RelationValue spec={spec} record={record} translate={t}' in _read(out, 'components/mobile_rule/FormView.tsx')
 
 
@@ -333,7 +333,7 @@ def test_spec_describes_every_kind_and_marks_required(out):
     spec = json.loads(re.search(r'MOBILE_NOTE_FIELDS: FieldSpec\[\] = (\[.*?\n\]);', client, re.S).group(1))
     kinds = {f['key']: f['kind'] for f in spec}
     assert kinds == {
-        'title': 'text', 'details': 'text', 'status': 'enum', 'priority': 'number',
+        'title': 'text', 'details': 'text', 'reference': 'text', 'status': 'enum', 'priority': 'number',
         'amount': 'decimal', 'is_done': 'boolean', 'due_on': 'date',
     }
     required = {f['key'] for f in spec if f['required']}
@@ -469,9 +469,17 @@ def test_relation_fields_describe_target_label_and_request_key(out):
     assert 'mobile_group_id: mobileGroupId' in (out / 'app/api/mobile_task/route.ts').read_text()
 
 
-def test_list_row_shows_scalar_columns_only(out):
+def test_list_row_shows_the_relation_columns_of_the_table_by_their_label(out):
+    """Issue #1447: x-display.table lists `mobile_group` (the relation name); the row shows its label."""
     client = _read(out, 'lib/mobile_task/mobile_client.ts')
-    assert 'MOBILE_TASK_LIST_KEYS: string[] = ["title"]' in client
+    assert 'MOBILE_TASK_LIST_KEYS: string[] = ["title", "mobile_group_id"]' in client
+    # The REST list the row reads already embeds the related record under the relation name.
+    getters = (out / 'lib/mobile_task/getters_internal.ts').read_text()
+    page = getters[getters.index('export async function getMobileTaskPage'):]
+    assert 'mobile_group: true' in page[:page.index('return { rows, total, page, pageSize }')]
+    assert 'mobile_group: mobileTask.mobile_group' in page
+    # The row draws a relation by the embedded record's label, as the detail screen does.
+    assert 'toRecordDisplayText(spec, item, t)' in _read(out, 'components/mobile_task/List.tsx')
 
 
 def test_relation_screens_still_use_the_shared_hooks_and_validation(out):
@@ -1167,3 +1175,187 @@ def test_row_editor_strings_exist_in_both_locales():
     for locale in ('en', 'ja'):
         common = json.loads((REPO / 'messages' / f'{locale}.json').read_text(encoding='utf-8'))['Common']
         assert 'add' in common and 'delete' in common, locale
+
+
+# --- list row columns (Issue #1447) ---------------------------------------------------------
+
+def _list_fields():
+    from mobile_entities import KIND_RELATION, KIND_TEXT
+    return {
+        'stage': {'key': 'stage_id', 'kind': KIND_RELATION, 'relation_name': 'stage'},
+        'board': {'key': 'board_id', 'kind': KIND_RELATION, 'relation_name': 'board'},
+        'cleared_at': {'key': 'cleared_at', 'kind': 'datetime'},
+        'best_cost': {'key': 'best_cost', 'kind': 'number'},
+        'layout': {'key': 'layout', 'kind': KIND_TEXT, 'custom': {'upsert': True, 'view': True}},
+        'note': {'key': 'note', 'kind': KIND_TEXT},
+    }
+
+
+def test_a_relation_column_of_the_table_is_listed_by_relation_name_or_column():
+    from mobile_entities import _list_keys
+    f = _list_fields()
+    fields = [f['stage'], f['cleared_at'], f['best_cost']]
+    scalars = ['cleared_at', 'best_cost']
+    assert _list_keys(fields, ['stage', 'cleared_at', 'best_cost'], scalars) == ['stage_id', 'cleared_at', 'best_cost']
+    assert _list_keys(fields, ['stage_id', 'best_cost'], scalars) == ['stage_id', 'best_cost']
+
+
+def test_a_table_of_relations_only_lists_the_relations_not_a_custom_json_column():
+    from mobile_entities import _list_keys
+    f = _list_fields()
+    fields = [f['stage'], f['layout'], f['board']]
+    assert _list_keys(fields, ['stage', 'board'], ['layout']) == ['stage_id', 'board_id']
+
+
+def test_the_fallback_puts_a_custom_component_column_last():
+    from mobile_entities import _list_keys
+    f = _list_fields()
+    # No usable table column: plain scalars first, then relations, the component-drawn column last.
+    assert _list_keys([f['layout'], f['stage'], f['note']], ['unknown'], ['layout', 'note']) == ['note', 'stage_id', 'layout']
+    assert _list_keys([f['layout'], f['stage']], [], ['layout']) == ['stage_id', 'layout']
+
+
+def test_many_to_many_attachment_and_child_columns_are_never_listed():
+    from mobile_entities import _list_keys, KIND_RELATION_MANY, KIND_ATTACHMENT
+    fields = [
+        {'key': 'title', 'kind': 'text'},
+        {'key': 'tags', 'kind': KIND_RELATION_MANY, 'relation_name': 'tags'},
+        {'key': 'file_id', 'kind': KIND_ATTACHMENT, 'relation_name': 'file'},
+    ]
+    assert _list_keys(fields, ['tags', 'file', 'file_id', 'title'], ['title']) == ['title']
+
+
+# --- translated labels (Issue #1436) --------------------------------------------------------
+
+@pytest.fixture(scope='module')
+def out_i18n(tmp_path_factory):
+    """The fixture generated into a project that has the repository's own messages/<locale>.json files."""
+    tmp_path = tmp_path_factory.mktemp('mobile_entities_i18n')
+    (tmp_path / 'prisma').mkdir()
+    shutil.copy(FIXTURE / 'schema.prisma', tmp_path / 'prisma' / 'schema.prisma')
+    shutil.copytree(REPO / 'messages', tmp_path / 'messages')
+    intermediate = tmp_path / 'generated_json_schema.yaml'
+    build_user_schema(FIXTURE / 'json_schema.yaml', FIXTURE / 'schema.prisma', intermediate)
+    generate(str(intermediate), str(tmp_path))
+    return tmp_path
+
+
+def test_each_field_names_the_dictionary_key_the_web_reads(out_i18n):
+    out = out_i18n
+    note = json.loads(re.search(r'MOBILE_NOTE_FIELDS: FieldSpec\[\] = (\[.*?\n\]);', _read(out, 'lib/mobile_note/mobile_client.ts'), re.S).group(1))
+    assert {f['key']: f['labelKey'] for f in note}['is_done'] == 'Fields.isDone'
+    task = json.loads(re.search(r'MOBILE_TASK_FIELDS: FieldSpec\[\] = (\[.*?\n\]);', _read(out, 'lib/mobile_task/mobile_client.ts'), re.S).group(1))
+    by_key = {f['key']: f for f in task}
+    # A foreign key is labelled by its relation name, as generators_i18n writes the key.
+    assert by_key['mobile_group_id']['labelKey'] == 'Fields.mobileGroup'
+    assert by_key['tags']['labelKey'] == 'Fields.tags'
+    # Every key the screens look up exists in the messages the Web generation writes.
+    en = json.loads((out / 'messages/en.json').read_text())
+    for f in note + task:
+        assert f['labelKey'].split('.', 1)[1] in en['Fields'], f['labelKey']
+    assert 'mobileNote' in en['EntityLabel']
+
+
+def test_the_screens_show_the_localized_labels_and_entity_name(out):
+    list_screen = _read(out, 'components/mobile_note/List.tsx')
+    assert 'useLocalizedFields(MOBILE_NOTE_QUERY_FIELDS)' in list_screen
+    assert 'tl("EntityLabel.mobileNote", "Mobile Note")' in list_screen
+    assert 'queryFields.find((f) => f.key === key)' in list_screen
+    for rel in ('FormView', 'FormUpsert'):
+        screen = _read(out, f'components/mobile_note/{rel}.tsx')
+        assert 'MOBILE_NOTE_FIELDS as BASE_FIELDS' in screen, rel
+        assert 'const FIELDS = useLocalizedFields(BASE_FIELDS);' in screen, rel
+    messages = _read(out, 'lib/messages.ts')
+    assert 'export function useLocalizedFields' in messages
+    assert 'localize(field.rowFields, locale)' in messages
+
+
+def test_the_app_ships_the_field_and_entity_words_of_its_screens(out_i18n):
+    bundle = json.loads(re.search(r'const MESSAGES: .*?> = (\{.*?\n\});', _read(out_i18n, 'lib/messages.ts'), re.S).group(1))
+    assert bundle['en']['Fields']['isDone'] == 'Is Done'
+    assert bundle['en']['Fields']['mobileGroup'] == 'Mobile Group'
+    assert bundle['en']['EntityLabel']['mobileNote'] == 'Mobile Note'
+    # Every locale ships the same keys (a missing translation is the English placeholder generate-code writes).
+    assert set(bundle['ja']['Fields']) == set(bundle['en']['Fields'])
+    # The built-in keys still ship.
+    assert bundle['en']['Fields']['comments'] and bundle['en']['EntityLabel']['auditLog']
+
+
+def test_label_keys_cover_row_fields_relation_columns_and_split_parts():
+    from generate import mobile_label_keys
+    spec = {
+        'title_key': 'EntityLabel.shipment',
+        'fields': [
+            {'label_key': 'Fields.lines', 'row_fields': [{'label_key': 'Fields.quantity'}]},
+            {'label_key': 'Fields.kind', 'option_label_keys': ['EntityLabel.purchaseOrder']},
+        ],
+        'relation_columns': [{'label_key': 'Fields.roomType'}],
+        'split': {'quantity_label_key': 'Fields.amount', 'parts': [{'label_key': 'Fields.mobileGroup'}]},
+    }
+    assert mobile_label_keys([spec]) == {
+        'Fields': ('amount', 'kind', 'lines', 'mobileGroup', 'quantity', 'roomType'),
+        'EntityLabel': ('purchaseOrder', 'shipment'),
+    }
+
+
+def test_field_words_ship_per_locale_with_the_english_fallback_left_to_the_lookup():
+    from generate import _mobile_messages_json
+    en = {'Fields': {'roomType': 'Room Type', 'other': 'Other'}, 'EntityLabel': {'auditLog': 'Audit Log'}}
+    ja = {'Fields': {'roomType': '部屋タイプ'}, 'EntityLabel': {}}
+    shipped = json.loads(_mobile_messages_json({'en': en, 'ja': ja}, (), ('roomType', 'missing')))
+    assert shipped['en']['Fields'] == {'roomType': 'Room Type'}
+    assert shipped['ja']['Fields'] == {'roomType': '部屋タイプ'}
+
+
+# --- blank values of non-nullable columns (Issue #1437) -------------------------------------
+
+def test_a_blank_non_nullable_text_is_sent_as_an_empty_string(out):
+    note = json.loads(re.search(r'MOBILE_NOTE_FIELDS: FieldSpec\[\] = (\[.*?\n\]);', _read(out, 'lib/mobile_note/mobile_client.ts'), re.S).group(1))
+    by_key = {f['key']: f for f in note}
+    # `reference String @default("")`: null would be refused by the database (HTTP 500).
+    assert by_key['reference']['blankValue'] == 'empty'
+    assert by_key['reference']['required'] is False
+    # A nullable column keeps sending null; a boolean is never blank.
+    assert 'blankValue' not in by_key['details']
+    assert 'blankValue' not in by_key['priority']
+    assert 'blankValue' not in by_key['is_done']
+    http = _read(out, 'lib/entity-http.ts')
+    assert "spec.blankValue === 'omit'" in http
+    assert "spec.blankValue === 'empty' ? ''" in http
+
+
+def test_blank_value_rule():
+    from mobile_entities import _blank_value, KIND_BOOLEAN, KIND_DATETIME, KIND_ENUM, KIND_NUMBER, KIND_RELATION, KIND_TEXT
+    assert _blank_value({'type': 'string', 'default': ''}, KIND_TEXT) == 'empty'
+    assert _blank_value({'type': ['string', 'null']}, KIND_TEXT) is None
+    assert _blank_value({'type': 'integer', 'default': 0}, KIND_NUMBER) == 'omit'
+    assert _blank_value({'type': 'string', 'enum': ['a'], 'default': 'a'}, KIND_ENUM) == 'omit'
+    assert _blank_value({'type': 'string', 'format': 'date-time'}, KIND_DATETIME) == 'omit'
+    assert _blank_value({'type': 'boolean'}, KIND_BOOLEAN) is None
+    assert _blank_value({'type': 'string'}, KIND_RELATION) is None
+
+
+# --- date-time display (Issue #1448) --------------------------------------------------------
+
+def test_a_date_time_is_displayed_in_local_time_not_as_the_utc_instant(out):
+    field_input = _read(out, 'components/native/FieldInput.tsx')
+    display = field_input[field_input.index('export function toDisplayText'):]
+    display = display[:display.index('\n}\n')]
+    assert "if (spec.kind === 'datetime') return instantToLocalDateTime(String(value));" in display
+    # The rule is the shared module, copied unchanged; the form state still holds the instant.
+    assert 'export function instantToLocalDateTime' in _read(out, 'lib/_date_value.ts')
+    state = field_input[field_input.index('export function toFieldState'):]
+    assert 'instantToLocalDateTime' not in state[:state.index('\n}\n')]
+
+
+def test_a_date_time_is_typed_in_local_time_and_sent_as_the_utc_instant(out):
+    field_input = _read(out, 'components/native/FieldInput.tsx')
+    state = field_input[field_input.index('export function toFieldState'):]
+    # The edit form opens the stored instant in local time; blur and "Now" keep the local shape.
+    assert "if (spec.kind === 'datetime') return toLocalDateTimeText(String(value)) ?? String(value);" in state[:state.index('\n}\n')]
+    assert "format === 'date-time' ? toLocalDateTimeText(text) : normalizeDateValue(format, text)" in field_input
+    # The request carries the instant; a date keeps its calendar day (no time zone conversion).
+    http = _read(out, 'lib/entity-http.ts')
+    assert "if (spec.kind === 'datetime') return localDateTimeToInstant(text) ?? text;" in http
+    assert "if (spec.kind === 'date') return /^\\d{4}-\\d{2}-\\d{2}$/.test(text) ? `${text}T00:00:00.000Z` : text;" in http
+    assert "'date-time': 'YYYY-MM-DD HH:mm:ss'" in _read(out, 'lib/_date_value.ts')

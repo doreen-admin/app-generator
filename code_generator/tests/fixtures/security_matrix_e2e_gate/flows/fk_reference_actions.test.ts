@@ -112,7 +112,11 @@ async function newAccount(org: string, extra: Record<string, unknown> = {}): Pro
 
 async function newRow(model: string, org: string, extra: Record<string, unknown> = {}): Promise<Row> {
   if (model === 'sx_account') return newAccount(org, extra);
-  if (model === 'sx_split') return (await seedRow('sx_split', { title: uniq('split'), organization_id: org, ...audit(), ...extra })) as Row;
+  if (model === 'sx_split') {
+    // sx_split is an x-bridge parent: every row owns a bridge row (sx_memoable_id is required).
+    const bridge = (await seedRow('sx_memoable', {})) as Row;
+    return (await seedRow('sx_split', { title: uniq('split'), organization_id: org, sx_memoable_id: bridge.id, ...audit(), ...extra })) as Row;
+  }
   if (model === 'sx_ticket') {
     const account = await newAccount(org);
     return (await seedRow('sx_ticket', { title: uniq('ticket'), organization_id: org, sx_account_id: account.id, ...audit(), ...extra })) as Row;

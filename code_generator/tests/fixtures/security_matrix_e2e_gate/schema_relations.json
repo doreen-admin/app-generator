@@ -19,7 +19,12 @@
     "created_sx_tags sx_tag[] @relation(\"SxTagCreator\")",
     "updated_sx_tags sx_tag[] @relation(\"SxTagUpdater\")",
     "created_sx_entries sx_entry[] @relation(\"SxEntryCreator\")",
-    "updated_sx_entries sx_entry[] @relation(\"SxEntryUpdater\")"
+    "updated_sx_entries sx_entry[] @relation(\"SxEntryUpdater\")",
+    "created_sx_orders sx_order[] @relation(\"SxOrderCreator\")",
+    "updated_sx_orders sx_order[] @relation(\"SxOrderUpdater\")",
+    "requested_sx_orders sx_order[] @relation(\"SxOrderRequester\")",
+    "created_sx_memos sx_memo[] @relation(\"SxMemoCreator\")",
+    "updated_sx_memos sx_memo[] @relation(\"SxMemoUpdater\")"
   ],
   "organization": [
     "sx_accounts sx_account[]",
@@ -29,7 +34,8 @@
     "sx_tickets sx_ticket[]",
     "sx_notes sx_note[]",
     "sx_tags sx_tag[]",
-    "sx_entries sx_entry[]"
+    "sx_entries sx_entry[]",
+    "sx_orders sx_order[]"
   ],
   "commentable": [
     "sx_account sx_account?"

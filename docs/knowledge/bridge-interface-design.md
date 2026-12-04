@@ -1,203 +1,65 @@
 # Bridge Interface Design
 
-This document records the design decisions for the polymorphic bridge (`x-bridge`) UI interface,
-covering parent label resolution, child CRUD placement, read-only handling, and the parent-embedded
-DataGrid pattern. Approved decisions: AP-1 through AP-3, plus later hands-on feedback.
-
-See also: `docs/knowledge/schema-yaml-configuration.md` §7.6 for the schema declaration reference.
+Design decisions for `x-bridge` children: how they are shown, written and secured. The schema
+reference is `docs/knowledge/schema-yaml-configuration.md` §7.6.
 
 ---
 
-## AP-1: Parent Label Resolution
+## Decision (Issue #1453): the child is part of its parent
 
-Each parent type listed in `x-bridge.parents` may use a different field as its display label.
-The resolution priority is (`code_generator/build_context.py:1599-1626`, explicitly labeled AP-1-A/B in
-the source comments):
+An `x-bridge` child is shown and written only as part of each parent listed in `x-bridge.parents`,
+like a comment or an attachment:
 
-1. `labelField` declared in `x-bridge.parents[].labelField` — highest priority, always wins (AP-1-A)
-2. The field marked `primary: true` inside the parent entity's `x-display.table` column list —
-   second priority (AP-1-B; this is a per-column flag within `x-display.table`, not a separate
-   top-level `x-display.primary` key)
-3. Fallback scan in order: `name` → `title` → `label` → `id` (whichever exists first on the target;
-   `id` if none do)
+| Topic | Rule |
+|---|---|
+| Screens and routes | The child has none. No list, view, new or edit page, no REST route, no Server Action of its own. |
+| Organization | The child has no `organization_id`. A user reaches the children only through a parent they can read; writes go through a parent they can update. |
+| Display | Each parent's view and create/edit screens embed the children as a DataGrid, like any DataGrid child: the bridge column, `id`, timestamps and creator/updater are not shown. |
+| Other displays | `x-custom-component: {target: [upsert]}` on the bridge's array property replaces the grid on every parent with a hand-written component (the grid's contract), as `AttachmentSection` does for attachments. |
+| Writes | Through the parent's own create/update only: Server Action, REST `POST` / `PUT`, bulk. |
+| Split | Each part of a split parent gets a fresh, empty bridge row; the children stay with the parent. |
 
-**Schema example:**
+### Why
 
-```yaml
-channel:
-  x-bridge:
-    name: channelable
-    child: channel
-    parentCardinality: exactlyOne
-    parents:
-      - role: work_hub
-        target: work
-        labelField: title      # work uses "title" as its primary label
-      - role: character_hub
-        target: character
-        labelField: name       # character uses "name"
-      - role: scene_hub
-        target: scene
-        labelField: label      # scene uses "label"
-```
+The earlier design (decisions AP-1 to AP-3) gave the child its own pages and a parent picker on its
+create form: the service took `selectedParentType` / `selectedParentId`, looked the parent up and stored
+its `<bridge>_id`. That path did not compile (the REST, bulk and Server Action callers never passed the
+parent), it did not check the chosen parent's organization, the parent's embedded grid fetched the
+child list from the client with stale permission flags, and a split part shared or lacked its bridge
+row (Issue #1453). With the child inside the parent, every one of those concerns is the parent's: the
+parent's routes already check permission and organization before the write, and there is no parent to
+choose.
 
-The resolved label is shown wherever the parent identity is displayed — in child forms, child
-list columns, and the bridge context header.
+### How the write stays inside the parent
 
----
+- **Create.** The bridge row is created with the children nested in it, in the parent's transaction:
+  `tx.<bridge>.create({ data: { <children>: { create: [...] } } })`, then the parent with
+  `<bridge>_id: <bridge>.id`.
+- **Update.** After the parent row, `tx.<bridge>.update({ where: { id: <the parent's own <bridge>_id> },
+  data: { <children>: { deleteMany, update, create } } })`. Prisma applies a nested `update` / `deleteMany`
+  only to the rows related to that bridge row, so a child id of another parent fails (`P2025` → 404) and
+  the transaction writes nothing. It is a separate statement because Prisma does not accept a nested
+  relation write next to the unchecked scalar columns the parent update sets.
+- **Read.** The getter includes `<bridge>: { include: { <children>: ... } }` and returns
+  `detail.<children>` at the top level and `detail.<bridge>` as `{ id }` only (a nested copy would carry
+  raw Decimal values over the Server-to-Client boundary). The stale-snapshot check reads both shapes.
+- **Delete.** The parent's delete removes its bridge row; the children follow by `onDelete: Cascade`.
 
-## AP-2: Child CRUD Placement
+### Split
 
-**Decision: parent-owned CRUD only.**
+A part never shares the parent's bridge row (`<bridge>_id` is `@unique`). The split route creates one
+empty bridge row per part for every one-to-one bridge FK of the entity (x-bridge, `commentable_id`,
+`attachable_id`; `approvable_id` was already handled), so parts start with no children, comments or
+attachments. That is not always what an app wants; an app that needs to copy or move children does it
+in its own hook. `x-exclusive-parents` does the same today (its split copies only the parent's columns),
+and folding it into `x-bridge` is the planned direction (future work).
 
-- Standalone "create new child" buttons on the child's own list page are **disabled** when the
-  child requires a parent via the bridge.
-- All child CRUD (create, edit, delete) is initiated from the **parent's edit page**.
-- Child create and edit pages are opened as separate navigated pages, not inline dialogs.
-  Navigation carries the parent context (`parentType` + `parentId`) implicitly.
-- A child cannot be created without an established parent context.
+### Verified by
 
-**Example flow:**
-
-```
-/work/edit/[id]          ← parent edit page
-  └─ "Add Channel" →     ← creates child bound to this work
-     /channel/new?parentType=work&parentId=[id]
-
-/work/edit/[id]
-  └─ row "Edit" →        ← edits child, parent is read-only
-     /channel/edit/[childId]
-```
-
----
-
-## AP-3: Read-Only Parent Fields in Child Forms
-
-**Decision: parent fields are always read-only in child context; there is nothing in the edit form
-that could submit a different parent.**
-
-The actual mechanism is stronger than a runtime submit-time check — it's a structural exclusion,
-not a validation rule. `parent_type` / `parent_label` are virtual, computed-only fields (added by
-`code_generator/context.py:307-317`, populated in `getters.ts` from the bridge parent's own
-include, never stored as a writable Prisma column). In the child's edit form
-(`code_generator/generators.py:5418-5433`) they render as two plain read-only `AppFieldText`
-fields (`tf('parentType')` / `tf('parentLabel')`) with no `Ref` wiring them into `formData` — there
-is no input for a user to change, and no `parentType`/`parentId` value is ever submitted from the
-edit form at all. Separately, the bridge's own FK column (the real link to the parent row) is
-auto-added to the child's `readonly_fields` (`build_context.py`'s "Stage 2: auto-add bridge FK prop
-to readonly_fields"), so it follows the same generic write-exclusion as any other readonly field.
-
-This prevents silent parent-switching via form manipulation. The child's parent is permanently
-fixed at creation time — enforced by there being no writable field for it in the edit form, not by
-a service-layer comparison-and-reject check.
-
----
-
-## Extension 1: `x-readonly` Property (RO-C)
-
-A field-level annotation to mark a property as non-editable in generated forms.
-
-```yaml
-some_entity:
-  properties:
-    parent_label:
-      type: string
-      x-readonly: true    # generator renders this as a read-only display field, not an input
-```
-
-**Generator behaviour:**
-- In `FormUpsert.tsx`: the field is rendered as a disabled text display (no input element).
-- In `FormView.tsx`: no change — all fields are already read-only in view pages.
-- `x-readonly` is independent of `required` and validation constraints.
-
-**Usage in the bridge context:** parent type and parent label fields injected into the child form
-carry `x-readonly: true` so the generator automatically makes them non-editable.
-
----
-
-## Extension 2: Parent Context in Child Edit Page (edit only — not a single combined header)
-
-The actual generated UI (`code_generator/generators.py:5418-5433`) is two separate read-only
-`AppFieldText` fields, not one combined "Parent: {type} ({label})" header line:
-
-```tsx
-<AppFieldText label={tf('parentType')} value={src.parent_type ?? ''} readOnly />
-<AppFieldText label={tf('parentLabel')} value={src.parent_label ?? ''} readOnly />
-```
-
-This context display:
-- Is rendered at the top of the child form's field list (`all_parent_fields_jsx`), above the other
-  editable fields — **only in edit mode (`isEdit`)**.
-- `src.parent_label` is pre-resolved server-side using AP-1's priority (`getters.ts` builds it from
-  the bridge parent's own include; see AP-1 above); the client does not compute it.
-- Is never an editable field — the two fields carry no `Ref`, so nothing about them is ever
-  submitted (see AP-3).
-- **Does not appear on the child's `new` page.** In new-page/create context, `parentType` and
-  `parentId` are carried as **hidden inputs** (`selectedParentTypeRef`/`selectedParentIdRef`,
-  defaulting from the `initialParentType`/`initialParentId` query-param props) — there is no
-  visible parent-context display shown to the user while creating a child; the label only becomes
-  visible once the row exists and its edit page is opened.
-
----
-
-## Child List Display
-
-Bridge children are listed in a **DataGrid** embedded in the parent's edit page.
-
-- Columns are driven by the child's `x-display.table` configuration.
-- If `x-display.table` is absent, the generator falls back to scalar field defaults.
-- The DataGrid is rendered in `FormUpsert.tsx` of the parent entity.
-- Edit and Delete buttons appear per row (navigating to the child's edit page with parent context).
-- For **read-only bridges** (parent cannot own mutable children), Edit and Delete buttons are hidden.
-
-**Recommendation:** always define `x-display.table` on a bridge child to control the embedded
-grid columns explicitly.
-
----
-
-## Parent Detail Page
-
-On the parent's **view page** (`FormView.tsx`):
-
-- Enum fields are displayed as their string label (e.g. `"In Progress"` not `2`), but the mechanism
-  now differs by enum kind (`code_generator/generators.py`'s `form_view_context()`,
-  `enum_integer_flds`/`enum_native_flds`): a legacy **integer**-backed enum (`x-enum-labels`) maps
-  the stored index into a label array at render time as described; a **nativeEnum** (Prisma string
-  enum, increasingly the default for new/promoted fields — see
-  `docs/knowledge/schema-yaml-configuration.md`) stores the label string itself and resolves it
-  through a translation namespace hook instead of an index lookup. Don't assume every enum field on
-  a bridge parent's detail page is still integer-indexed.
-- The bridge child list is rendered as a read-only DataGrid (no add/edit/delete buttons),
-  showing the same columns as `x-display.table`.
-
----
-
-## Removal of the Generic "+" Button
-
-The generic add (`+`) button pattern — where any child type can be added from a top-level
-button without parent context — is **removed** for bridge children.
-
-**Rationale:** a bridge child always belongs to exactly one parent. Creating one without a
-parent context violates `parentCardinality: exactlyOne` and produces a corrupt bridge row.
-
-**Replacement:** child creation is only reachable from:
-1. The "Add {Child}" button inside the parent's embedded DataGrid (carries parent context), or
-2. Direct navigation to `/child/new?parentType=…&parentId=…` (parent context in query params).
-
-Any code path that renders a create button for a bridge child without checking for parent
-context must be removed during the child's page generation.
-
----
-
-## Summary of Decisions
-
-| Decision | Ruling |
-|----------|--------|
-| AP-1: Parent label source | `labelField` → `x-display.table`'s `primary: true` column → name/title/label/id |
-| AP-2: Child CRUD location | Parent edit page only; child form = separate page with parent context |
-| AP-3: Read-only enforcement | `parent_type`/`parent_label` are computed-only virtual fields with no writable input at all — structural exclusion, not a submit-time reject |
-| Extension 1: `x-readonly` | Field-level property; generator renders non-editable display field |
-| Extension 2: Parent context fields | Two read-only `AppFieldText` fields, edit page only; new page uses invisible hidden inputs instead |
-| Child list rendering | DataGrid in parent `FormUpsert` + `FormView`; columns from `x-display.table` |
-| Parent detail enum display | String label; via index lookup for legacy integer enums, via translation namespace for nativeEnum |
-| Generic "+" removal | Removed; child creation only via parent-context entry points |
+- `code_generator/tests/test_bridge_fk_on_parent.py`, `test_bridge_validation.py`, `test_bridge_migration.py`
+  (generation, validation, refused earlier forms);
+- the security fixture (`code_generator/tests/fixtures/security_matrix_e2e_gate/`): `sx_memo` is an x-bridge
+  child of `sx_order` and of the splittable `sx_split`; `cypress/e2e/bridge_children.cy.ts` writes memos
+  through both parents, refuses another organization's parent (404) and an actor without update (403),
+  refuses another parent's memo id (404), re-reads the database after each denial, and checks that split
+  parts start empty.

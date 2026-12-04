@@ -64,6 +64,12 @@ rather than a source of new local-gate failures.
 
 ## When a conditional exemption is still acceptable
 
+**Re-verification after a fix (Issue #1451).** The first gate run on a change still runs every step. After a fix,
+a step may carry over its earlier pass, but only when `scripts/gate_plan.py` finds that no file it reads
+changed since that pass. The script decides from the recorded work tree and the changed paths, and a path its
+table does not know re-runs every step. So the exemption is machine-checked in the sense of this document, and
+the Stop hook `gate-verify` enforces it. See `gate-reverification.md`.
+
 The investigation and review-only task types keep a genuine
 unconditional-none/audit-only gate: this is not the same failure class,
 because those task types make no commits and no push, so CI never runs on

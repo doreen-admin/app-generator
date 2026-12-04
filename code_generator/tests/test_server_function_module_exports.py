@@ -102,6 +102,9 @@ INLINE_DIRECTIVE = re.compile(r"""^[ \t]+['"]use server['"]""", re.M)
 EXPORT_FN = re.compile(r'^export\s+(?:async\s+)?function\s+(\w+)\s*(?:<[^>]*>)?\s*\(', re.M)
 EXPORT_CONST_FN = re.compile(
     r'^export\s+const\s+(\w+)\s*=\s*(?:cache\(\s*)?(?:async\s*)?(?:function\s*)?\(', re.M)
+# Module-private helpers (not exported, so not registered as an endpoint) an export may delegate to.
+LOCAL_FN = re.compile(r'^(?:async\s+)?function\s+(\w+)\s*(?:<[^>]*>)?\s*\(', re.M)
+LOCAL_CONST_FN = re.compile(r'^const\s+(\w+)\s*=\s*(?:async\s*)?(?:function\s*)?\(', re.M)
 
 # Parameter names that carry the acting identity or already-loaded permissions
 # into an export; a caller can pass any value for them.
@@ -172,19 +175,19 @@ def _body_start(text: str, after_params: int) -> int:
     return len(text) - 1
 
 
-def exported_functions(text: str) -> list[tuple[str, list[str], str]]:
+def exported_functions(text: str, patterns=(EXPORT_FN, EXPORT_CONST_FN)) -> list[tuple[str, list[str], str]]:
     """(name, parameter names, body text) for every exported function / const arrow."""
     found = []
-    for rx in (EXPORT_FN, EXPORT_CONST_FN):
+    for rx in patterns:
         for m in rx.finditer(text):
             p_open = m.end() - 1
             p_close = _matching(text, p_open, '(', ')')
             params = _split_params(text[p_open + 1:p_close])
-            if rx is EXPORT_CONST_FN:
+            if rx in (EXPORT_CONST_FN, LOCAL_CONST_FN):
                 arrow = text.find('=>', p_close)
                 start = _body_start(text, arrow) if arrow != -1 else p_close
-                nxt = re.search(r'^export\s', text[start:], re.M)
-                body = text[start:start + nxt.start()] if nxt else text[start:]
+                nxt = re.search(r'^(?:export\s|const\s|(?:async\s+)?function\s)', text[start + 1:], re.M)
+                body = text[start:start + 1 + nxt.start()] if nxt else text[start:]
             else:
                 start = _body_start(text, p_close + 1)
                 body = text[start:_matching(text, start, '{', '}') + 1]
@@ -192,10 +195,34 @@ def exported_functions(text: str) -> list[tuple[str, list[str], str]]:
     return found
 
 
+def _checks_before_sink(body: str) -> bool:
+    sink = SINK.search(body)
+    return bool(PERMISSION_CHECK.search(body[:sink.start()] if sink else body))
+
+
+def _delegates_to_checked_helper(body: str, checked_helpers: set[str]) -> bool:
+    """The export calls a module-private helper that itself checks before its first write or return, and makes
+    that call before (or as) its own first write or return. Followed one level only: a helper that delegates
+    again counts as unchecked."""
+    if not checked_helpers:
+        return False
+    sink = SINK.search(body)
+    # Up to the end of the statement the first sink starts (`return run(...)`), so the delegating call counts.
+    end = body.find(';', sink.start()) if sink else len(body)
+    head = body[:end if end != -1 else len(body)]
+    call = re.compile(r'(?<![\w.])(?:' + '|'.join(map(re.escape, sorted(checked_helpers))) + r')\s*\(')
+    return bool(call.search(head))
+
+
 def findings_for(text: str) -> dict[str, list[str]]:
     """Exports of a directive module that are neither safe by parameters nor by a visible check."""
     if not DIRECTIVE.search(text):
         return {}
+    exported = {name for name, _, _ in exported_functions(text)}
+    checked_helpers = {
+        name for name, _, body in exported_functions(text, (LOCAL_FN, LOCAL_CONST_FN))
+        if name not in exported and _checks_before_sink(body)
+    }
     flagged: dict[str, list[str]] = {}
     for name, params, body in exported_functions(text):
         reasons = []
@@ -204,7 +231,7 @@ def findings_for(text: str) -> dict[str, list[str]]:
             reasons.append('identity-trusting parameter: ' + ', '.join(bad))
         sink = SINK.search(body)
         before_sink = body[:sink.start()] if sink else body
-        if not PERMISSION_CHECK.search(before_sink):
+        if not PERMISSION_CHECK.search(before_sink) and not _delegates_to_checked_helper(body, checked_helpers):
             reasons.append(
                 'no permission check before the first write or return'
                 + (' (session lookup only)' if SESSION_LOOKUP.search(body) else ' (no session lookup either)')
@@ -222,8 +249,10 @@ ALLOWLIST: list[tuple[str, str, str]] = [
      'Subject is the pending-challenge session; completes the caller\'s own MFA step.'),
     (r'app/\[locale\]/setting/(?:mfa|accounts)/actions\.ts', r'\w+Action',
      'Every action derives the subject from the session and touches only that user\'s own MFA / account rows.'),
-    (r'lib/setting/api-key-actions\.ts', r'(?:getApiKeyStatus|issueApiKey|setApiKeyExpiry)',
-     'Subject is the session user; reads or replaces only that user\'s own API key hash and expiry; the new key is returned once.'),
+    (r'lib/setting/api-key-actions\.ts', r'(?:listApiKeys|issueApiKey|updateApiKeyScope|setApiKeyExpiry|revokeApiKey)',
+     'Subject is the session user; lists, issues, limits, re-dates or revokes only that user\'s own API keys '
+     '(rows found by id AND user_id, another user\'s key id is answered as not found); a key may be limited only to '
+     'roles the user holds and Creator / Assignee; the new key is returned once.'),
     (r'lib/attachment/direct_actions\.ts', r'createDirectAttachment',
      'Actor comes from the session and the update is scoped to rows that actor uploaded and not yet linked.'),
     # --- delegating wrappers: the check lives in the delegate ---
@@ -381,6 +410,55 @@ def test_classifier_accepts_a_session_derived_permission_check():
         '}\n'
     )
     assert findings_for(text) == {}
+
+
+_DELEGATING = _PREAMBLE + (
+    'async function run(kind: string, id: string): Promise<{ ok: boolean }> {\n'
+    '  const operatorId = await getScheduledTaskOperatorId();\n'
+    "  if (!operatorId) return { ok: false, code: 'FORBIDDEN' };\n"
+    '  await prisma.thing.update({ where: { id }, data: { kind } });\n'
+    '  return { ok: true };\n'
+    '}\n'
+    'export async function rerunThing(id: string): Promise<{ ok: boolean }> {\n'
+    "  return run('rerun', id);\n"
+    '}\n'
+)
+
+
+def test_classifier_accepts_delegation_to_a_module_private_helper_that_checks():
+    assert findings_for(_DELEGATING) == {}
+
+
+def test_classifier_flags_delegation_to_a_helper_without_a_check():
+    text = _DELEGATING.replace('getScheduledTaskOperatorId', 'getSessionUserId')
+    assert list(findings_for(text)) == ['rerunThing']
+
+
+def test_classifier_does_not_follow_an_imported_or_exported_helper():
+    imported = _PREAMBLE + "import { run } from './core';\n" + (
+        'export async function rerunThing(id: string) {\n'
+        "  return run('rerun', id);\n"
+        '}\n'
+    )
+    assert list(findings_for(imported)) == ['rerunThing']
+    exported = _DELEGATING.replace('async function run(', 'export async function run(')
+    # An exported helper is an endpoint of its own and is judged on its own; only private ones are followed.
+    assert list(findings_for(exported)) == ['rerunThing']
+
+
+def test_classifier_flags_a_write_before_the_delegating_call():
+    text = _DELEGATING.replace("  return run('rerun', id);\n",
+                               "  await prisma.thing.delete({ where: { id } });\n  return run('rerun', id);\n")
+    assert list(findings_for(text)) == ['rerunThing']
+
+
+def test_classifier_follows_one_level_only():
+    text = _DELEGATING.replace('export async function rerunThing', 'async function inner') + (
+        'export async function outerThing(id: string) {\n'
+        '  return inner(id);\n'
+        '}\n'
+    )
+    assert list(findings_for(text)) == ['outerThing']
 
 
 def test_directive_matcher_handles_comments_and_runs_in_linear_time():

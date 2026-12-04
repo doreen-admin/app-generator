@@ -440,3 +440,134 @@ def test_widget_test_values_name_a_catalog_entity_and_fit_the_validation_rules()
     assert 'Test Entity Name' not in entry['full_create_obj']
     assert any("'stack_mode'" in c for c in entry['native_enum_full_calls'])
     assert any("'timezone'" in c for c in entry['native_enum_full_calls'])
+
+
+# ---------------------------------------------------------------------------
+# Issue #1450: a dotted labelField reaches the catalog unchanged; the aggregate turns it into a nested select
+# (lib/dashboard/aggregate.test.ts).
+# ---------------------------------------------------------------------------
+
+def test_dotted_label_field_reaches_the_catalog_unchanged():
+    schema = _schema({
+        '__progress_entry': _entity({
+            'progress_snapshot_id': {
+                'type': 'string',
+                'x-relationship': {'type': 'many-to-one', 'target': 'progress_snapshot', 'labelField': 'test_plan.name'},
+            },
+            'test_case_run_id': {
+                'type': 'string',
+                'x-relationship': {
+                    'type': 'many-to-one', 'target': 'test_case_run',
+                    'labelField': 'test_plan_case.test_case_version.title',
+                },
+            },
+        }),
+    })
+    fields = {f['name']: f for f in build_dashboard_catalog(schema)[0]['groupable_fields']}
+    assert fields['progress_snapshot_id']['fk_label_field'] == 'test_plan.name'
+    assert fields['test_case_run_id']['fk_label_field'] == 'test_plan_case.test_case_version.title'
+
+
+# ---------------------------------------------------------------------------
+# Issue #907: what a widget may filter by is the entity list's own buildFilter input
+# ---------------------------------------------------------------------------
+
+def _list_ctx(**overrides) -> dict:
+    """The sort_filter_* part of a build_context() result, for an entity like the list getters see it."""
+    ctx = {
+        'sort_filter_fields': ['title', 'status', 'points', 'amount', 'is_urgent', 'due_on', 'started_at',
+                               'daily_time', 'project_id', 'approvable_id', 'id', 'created_at', 'updated_at',
+                               'creator_id'],
+        'sort_filter_field_kinds': {
+            'title': 'string', 'status': 'enum', 'points': 'number', 'amount': 'decimal', 'is_urgent': 'boolean',
+            'due_on': 'date', 'started_at': 'date', 'daily_time': 'date', 'project_id': 'string',
+            'approvable_id': 'string', 'id': 'string', 'created_at': 'date', 'updated_at': 'date',
+            'creator_id': 'string',
+        },
+        'sort_filter_relation_fields': [('project', 'name')],
+        'sort_filter_enum_members': {'status': ['Open', 'Closed']},
+        'sort_filter_decimal_scales': {'amount': 2},
+        'sort_filter_panel_excluded': ['approvable_id'],
+        'filtered_props': {
+            'status': {'type': 'string', 'enum': ['Open', 'Closed'], '_prisma_native_enum_type': 'TicketStatus'},
+            'due_on': {'type': 'string', 'format': 'date'},
+            'started_at': {'type': 'string', 'format': 'date-time'},
+            'daily_time': {'type': 'string', 'format': 'time'},
+        },
+        'parent_rels_raw': [
+            {'prop_name': 'project_id', 'target': 'project', 'label_field': 'name'},
+            {'prop_name': 'owner_id', 'target': 'user', 'label_field': 'email'},
+            {'prop_name': 'snapshot_id', 'target': 'progress_snapshot', 'label_field': 'test_plan.name'},
+            {'prop_name': 'site_id', 'target': 'site', 'label_field': ['name', 'code']},
+        ],
+        'selector_oto_rels': [],
+    }
+    ctx.update(overrides)
+    return ctx
+
+
+def test_filter_spec_carries_the_list_allow_list_kinds_enum_members_and_decimal_scales():
+    from generators import dashboard_filter_spec
+    spec = dashboard_filter_spec(_list_ctx())
+    assert spec['allowed'] == _list_ctx()['sort_filter_fields']
+    assert spec['kinds']['amount'] == 'decimal' and spec['kinds']['due_on'] == 'date'
+    assert spec['enum_members'] == {'status': ['Open', 'Closed']}
+    assert spec['decimal_scales'] == {'amount': 2}
+
+
+def test_filter_spec_offers_the_list_panel_fields_plus_date_columns():
+    from generators import dashboard_filter_spec
+    fields = {f['key']: f for f in dashboard_filter_spec(_list_ctx())['fields']}
+    assert fields['title'] == {'key': 'title', 'label': 'Title', 'kind': 'text'}
+    assert fields['points']['kind'] == 'number' and fields['amount']['kind'] == 'decimal'
+    assert fields['is_urgent']['kind'] == 'boolean'
+    assert fields['status'] == {
+        'key': 'status', 'label': 'Status', 'kind': 'enum', 'options': ['Open', 'Closed'], 'enum_namespace': 'TicketStatus',
+    }
+    # Dates (not offered by the list panel) get a day range; a time of day does not.
+    assert fields['due_on']['date_format'] == 'date'
+    assert fields['started_at']['date_format'] == 'date-time'
+    assert fields['created_at']['date_format'] == 'date-time'
+    assert 'daily_time' not in fields
+    # Record ids, foreign keys and internal bridge FKs are not offered as panel fields.
+    for key in ('id', 'creator_id', 'project_id', 'approvable_id'):
+        assert key not in fields
+
+
+def test_filter_spec_filters_every_simple_label_reference_by_its_label():
+    from generators import dashboard_filter_spec
+    spec = dashboard_filter_spec(_list_ctx())
+    # The list's relation display column, any other FK with a single-column labelField, creator and updater.
+    assert spec['relations'] == {'project': 'name', 'owner': 'email', 'creator': 'name', 'updater': 'name'}
+    relation_fields = [f for f in spec['fields'] if f.get('relation')]
+    assert [f['key'] for f in relation_fields] == ['project', 'owner', 'creator', 'updater']
+    assert all(f['kind'] == 'text' for f in relation_fields)
+
+
+def test_catalog_entry_carries_its_filter_spec_or_an_empty_one():
+    from generators import dashboard_filter_spec
+    schema = _schema({'__task': _entity({'done': {'type': 'boolean'}}), '__note': _entity({})})
+    catalog = {e['name']: e for e in build_dashboard_catalog(schema, {'task': dashboard_filter_spec(_list_ctx())})}
+    assert catalog['task']['filter']['relations']['project'] == 'name'
+    assert catalog['note']['filter'] == {
+        'fields': [], 'allowed': [], 'kinds': {}, 'relations': {}, 'enum_members': {}, 'decimal_scales': {},
+    }
+
+
+def test_catalog_template_renders_the_filter_spec_as_typed_data():
+    from generators import dashboard_filter_spec
+    schema = _schema({'__task': _entity({'done': {'type': 'boolean'}})})
+    entities = build_dashboard_catalog(schema, {'task': dashboard_filter_spec(_list_ctx())})
+    result = _make_env().get_template('dashboard_catalog.ts.jinja2').render(entities=entities)
+    assert "import type { DashboardFilterSpec } from './filter-conditions';" in result
+    assert '  filter: DashboardFilterSpec;' in result
+    # tojson sorts the keys.
+    assert '"relations": {"creator": "name", "owner": "email", "project": "name", "updater": "name"}' in result
+
+
+def test_aggregate_route_takes_filter_conditions_and_refuses_the_former_fields():
+    result = _make_env().get_template('dashboard_aggregate_route.ts.jinja2').render()
+    assert 'filter_conditions?: unknown;' in result
+    assert 'if (body.filter !== undefined || body.conditions !== undefined) {' in result
+    assert 'series_field,\n      filter_conditions,\n      resolveBucketGranularity(group_by_bucket),' in result
+    assert 'AggregateFilter' not in result

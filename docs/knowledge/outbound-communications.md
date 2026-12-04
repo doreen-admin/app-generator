@@ -32,6 +32,7 @@ upload components load their URLs in the browser and never reach the optimizer.
 | SMTP server (mail) | when `SMTP_URL` is set; only flows that need `x-generator.email-verification.enabled` send mail today: self-registration, password reset and the verified email change | `SMTP_URL`, `MAIL_FROM` | the host in the URL |
 | Have I Been Pwned (password breach check) | only with `PASSWORD_BREACH_CHECK=hibp`, when a password is set | `PASSWORD_BREACH_CHECK`, `PASSWORD_BREACH_CHECK_URL` | `api.pwnedpasswords.com` (range API; only 5 hex characters of the password's SHA-1 are sent), or the mirror in the URL |
 | Stripe | only for a schema that declares `x-payment: true` | `STRIPE_SECRET_KEY` | the `stripe` SDK default (`api.stripe.com`); Stripe calls the webhook route inbound |
+| EAS Update (mobile over-the-air updates) | only in the Expo app, and only when `x-generator.mobile.updates.enabled` is set; the installed app asks for a new JavaScript bundle at start | `x-generator.mobile.eas.project_id`, the build profile's `channel` | `u.expo.dev/<project_id>` (`updates.url` in `mobile/app.json`), contacted by the phone, not by the server |
 
 Which data class goes to which destination, and which API routes release which class, is in
 `data-egress-ledger.md`. Audit-log copies are described in `audit-log-append-only.md`, attachment storage in `attachment-storage.md`, Stripe in

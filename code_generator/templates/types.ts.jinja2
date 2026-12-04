@@ -239,9 +239,4 @@ export type FormUpsertProps = Readonly<FormViewProps & {
   search{{ target | pascal_case }}Options?: (query: string, includeIds: string[], limit?: number, context?: { callerEntity?: string; formValues?: Record<string, unknown> }) => Promise<{{ target | pascal_case }}[] & { permissionDenied?: boolean }>;
 {% endfor %}
   currentUserId?: string | null;
-{% if is_bridge_child %}
-  /** Parent context for create, supplied by the parent-embedded grid (/new?parentType=&parentId=). */
-  initialParentType?: string;
-  initialParentId?: string;
-{% endif %}
 }>;

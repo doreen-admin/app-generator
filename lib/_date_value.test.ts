@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { currentDateValue, instantToTimeOfDay, timeOfDayToInstant, isValidDateValue, normalizeDateValue } from './_date_value';
+import { currentDateValue, instantToLocalDateTime, instantToTimeOfDay, localDateTimeToInstant, toLocalDateTimeText, timeOfDayToInstant, isValidDateValue, normalizeDateValue } from './_date_value';
 
 describe('isValidDateValue', () => {
   it('accepts real dates, date-times and times', () => {
@@ -68,5 +68,53 @@ describe('time of day on the wire', () => {
     expect(timeOfDayToInstant('noon')).toBeNull();
     expect(instantToTimeOfDay('08:30')).toBe('08:30:00');
     expect(instantToTimeOfDay('junk')).toBe('junk');
+  });
+});
+
+describe('date-time display', () => {
+  it('shows a stored UTC instant in local time, as YYYY-MM-DD HH:mm', () => {
+    // Built from local fields, so the expectation holds in every time zone the suite runs in.
+    const instant = new Date(2026, 10, 29, 3, 15, 42).toISOString();
+    expect(instant.endsWith('Z')).toBe(true);
+    expect(instantToLocalDateTime(instant)).toBe('2026-11-29 03:15');
+  });
+
+  it('reads an instant with an offset as the same moment', () => {
+    const local = new Date('2026-11-29T12:15:00+09:00');
+    const pad = (n: number) => String(n).padStart(2, '0');
+    expect(instantToLocalDateTime('2026-11-29T12:15:00+09:00')).toBe(
+      `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())} ${pad(local.getHours())}:${pad(local.getMinutes())}`,
+    );
+  });
+
+  it('leaves text that is not an instant alone', () => {
+    expect(instantToLocalDateTime('junk')).toBe('junk');
+  });
+});
+
+describe('date-time input in local time', () => {
+  it('reads typed text without an offset as local time and sends the UTC instant', () => {
+    const expected = new Date(2026, 9, 9, 21, 30, 0).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    expect(localDateTimeToInstant('2026-10-09 21:30')).toBe(expected);
+    expect(localDateTimeToInstant('2026-10-09 21:30:00')).toBe(expected);
+    expect(localDateTimeToInstant('2026-10-09T21:30:00')).toBe(expected);
+    // A bare date is local midnight, not UTC midnight.
+    expect(localDateTimeToInstant('2026-10-09')).toBe(new Date(2026, 9, 9).toISOString().replace(/\.\d{3}Z$/, 'Z'));
+  });
+
+  it('keeps an instant typed with an offset as that moment', () => {
+    expect(localDateTimeToInstant('2026-10-09T12:30:00Z')).toBe('2026-10-09T12:30:00Z');
+    expect(localDateTimeToInstant('2026-10-09T21:30:00+09:00')).toBe('2026-10-09T12:30:00Z');
+  });
+
+  it('shows a stored instant as local text and round-trips it', () => {
+    const instant = new Date(2026, 10, 29, 3, 15, 42).toISOString();
+    expect(toLocalDateTimeText(instant)).toBe('2026-11-29 03:15:42');
+    expect(localDateTimeToInstant(toLocalDateTimeText(instant)!)).toBe(instant.replace(/\.\d{3}Z$/, 'Z'));
+  });
+
+  it('rejects text that is not a date-time', () => {
+    expect(localDateTimeToInstant('junk')).toBeNull();
+    expect(toLocalDateTimeText('2026-02-30 10:00')).toBeNull();
   });
 });

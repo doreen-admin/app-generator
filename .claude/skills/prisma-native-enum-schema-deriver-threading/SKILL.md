@@ -17,8 +17,8 @@ description: |
   raises `SchemaDivergenceError` for an enum's Prisma type name during
   `generate-code`, or when reviewing a design doc that proposes nativeEnum
   support in the schema deriver.
-  Do NOT use for: `Json`-type field additions (a different unsupported-scalar
-  case — see `json-schema-json-type-field-checklist`). JSON-schema-level
+  Do NOT use for: `Json`-type field additions (derived since Issue #907 — see
+  `json-schema-json-type-field-checklist`). JSON-schema-level
   `enum:` declarations that stay backed by a plain Prisma `String` column (no
   schema_deriver change needed at all).
 ---

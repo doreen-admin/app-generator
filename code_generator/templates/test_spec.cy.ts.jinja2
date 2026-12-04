@@ -70,7 +70,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
     });
   });
 {% endif %}
-{% if can_new and not bridge_child_ir %}
+{% if can_new %}
 
   describe('Create', () => {
     it('2.1 creates with minimal data (required fields only)', () => {

@@ -1,0 +1,83 @@
+// Fixture models for the dashboard-e2e-gate (appended to a COPY of prisma/schema.prisma by
+// scripts/check_dashboard_e2e_gate_fixture.sh; the default schema is never edited). The back-fields the
+// default `user` and `organization` models need are listed in schema_relations.json and inserted into the
+// copy by the same script.
+enum DgTicketStatus {
+  open
+  closed
+  blocked
+}
+
+model dg_project {
+  id              String         @id @default(cuid())
+  name            String
+  organization_id String
+  organization    organization   @relation(fields: [organization_id], references: [id])
+  milestones      dg_milestone[]
+  tickets         dg_ticket[]
+  created_at      DateTime       @default(now()) @db.Timestamptz(0)
+  updated_at      DateTime       @updatedAt @db.Timestamptz(0)
+  creator_id      String
+  creator         user           @relation("DgProjectCreator", fields: [creator_id], references: [id])
+  updater_id      String
+  updater         user           @relation("DgProjectUpdater", fields: [updater_id], references: [id])
+  @@index([name])
+  @@index([organization_id])
+  @@index([creator_id])
+  @@index([updater_id])
+}
+
+model dg_milestone {
+  id              String       @id @default(cuid())
+  title           String
+  project_id      String
+  project         dg_project   @relation(fields: [project_id], references: [id])
+  organization_id String
+  organization    organization @relation(fields: [organization_id], references: [id])
+  tickets         dg_ticket[]
+  created_at      DateTime     @default(now()) @db.Timestamptz(0)
+  updated_at      DateTime     @updatedAt @db.Timestamptz(0)
+  creator_id      String
+  creator         user         @relation("DgMilestoneCreator", fields: [creator_id], references: [id])
+  updater_id      String
+  updater         user         @relation("DgMilestoneUpdater", fields: [updater_id], references: [id])
+  @@index([title])
+  @@index([project_id])
+  @@index([organization_id])
+  @@index([creator_id])
+  @@index([updater_id])
+}
+
+model dg_ticket {
+  id              String         @id @default(cuid())
+  title           String
+  status          DgTicketStatus @default(open)
+  points          Int
+  amount          Decimal        @db.Decimal(10, 2)
+  is_urgent       Boolean        @default(false)
+  due_on          DateTime?      @db.Date
+  project_id      String
+  project         dg_project     @relation(fields: [project_id], references: [id])
+  milestone_id    String?
+  milestone       dg_milestone?  @relation(fields: [milestone_id], references: [id])
+  organization_id String
+  organization    organization   @relation(fields: [organization_id], references: [id])
+  created_at      DateTime       @default(now()) @db.Timestamptz(0)
+  updated_at      DateTime       @updatedAt @db.Timestamptz(0)
+  creator_id      String
+  creator         user           @relation("DgTicketCreator", fields: [creator_id], references: [id])
+  updater_id      String
+  updater         user           @relation("DgTicketUpdater", fields: [updater_id], references: [id])
+  @@index([title])
+  @@index([status])
+  // A column of every filter kind stays filterable: since Issue #901 a list (and
+  // a dashboard widget filter) searches only indexed columns, or enum / boolean ones.
+  @@index([points])
+  @@index([amount])
+  @@index([due_on])
+  @@index([project_id])
+  @@index([milestone_id])
+  @@index([organization_id])
+  @@index([creator_id])
+  @@index([updater_id])
+}

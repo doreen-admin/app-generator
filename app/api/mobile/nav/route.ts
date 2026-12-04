@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authenticate, handleApiError } from '@/lib/api-auth';
 import { canAccessEntity } from '@/lib/authz';
 import { siteConfig } from '@/lib/site-config';
-import prisma from '@/lib/prisma';
-import { SCHEDULED_TASK_ROLE_NAME } from '@/lib/scheduled-tasks/system-actor';
+import { holdsScheduledTaskRole } from '@/lib/scheduled-tasks/access';
 
 /**
  * GET /api/mobile/nav — the nav hrefs the caller may NOT open.
@@ -21,9 +20,7 @@ export async function GET(request: NextRequest) {
     const readable = await Promise.all(
       entityLinks.map(async (l) =>
         l.href === '/scheduled_task_run'
-          ? (await prisma.role.count({
-              where: { name: SCHEDULED_TASK_ROLE_NAME, users: { some: { id: userId } } },
-            })) > 0
+          ? holdsScheduledTaskRole(userId)
           : canAccessEntity(l.href.slice(1), 'read', userId),
       ),
     );

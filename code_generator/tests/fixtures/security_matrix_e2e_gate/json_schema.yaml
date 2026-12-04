@@ -12,9 +12,27 @@
 #
 #   sx_account   organization-scoped, with an assignee, invalidation and a comment thread.
 #   sx_task      organization-scoped, with a foreign key to sx_account (two organization-scoped
-#                entities referring to each other's rows), an assignee, approval and attachments.
+#                entities referring to each other's rows), an assignee whose picker is narrowed by
+#                the chosen account (`x-autocomplete-context`), approval and attachments.
 #   sx_split     organization-scoped and splittable.
 #   sx_open_task a proxy view of sx_task restricted by `x-filter-values` (status).
+#   sx_order     organization-scoped, with a state machine on `status` (x-state-machines, below; its
+#                labels in their own message namespace, `x-enum-namespace`), a
+#                field readonly on every view (`x-readonly`), a field readonly on this view
+#                (`x-readonly-fields`) and a field the server fills with the actor (`x-server-value`,
+#                delegable to an actor holding `delete`).
+#   sx_memo      an x-bridge child of sx_order and of the splittable sx_split (through the internal
+#                sx_memoable bridge): no screens, routes or organization of its own; its rows are read
+#                and written only through each parent (bridge_children.cy.ts).
+#
+# Each opt-in schema key the generator reads appears in at least one schema a mandatory gate step
+# builds and runs; code_generator/tests/test_optin_feature_fixture_coverage.py checks that (Issue #1120).
+
+# The diagram path is relative to the app root, where generate-code runs. The gate builds a copy of
+# the whole working tree, so the fixture's own file is reachable under the same path there.
+x-state-machines:
+  sx_order.status: code_generator/tests/fixtures/security_matrix_e2e_gate/state_machines/sx_order_status.mmd
+
 definitions:
   sx_account:
     x-generate:
@@ -106,6 +124,8 @@ definitions:
           type: many-to-one
           target: user
           labelField: name
+        # The picker sends the account chosen in the same form to user's autocomplete filter.
+        x-autocomplete-context: [sx_account_id]
       approvable_id:
         x-relationship:
           type: one-to-one_bridge
@@ -349,3 +369,77 @@ definitions:
           type: many-to-one
           target: sx_account
           labelField: name
+
+  # --- Opt-in features no other gate-run schema declares (Issue #1120) ---
+  sx_order:
+    x-generate:
+      list: true
+      view: true
+      new: true
+      edit: true
+      delete: true
+      invalidate: false
+      api: true
+      test: true
+    x-display:
+      table:
+        - title:
+            primary: true
+        - status: {}
+    # Readonly on this view only: shown, never written by a form, refused by REST when changed.
+    x-readonly-fields: [reference_code]
+    properties:
+      title: {}
+      status:
+        enum:
+          - draft
+          - confirmed
+          - shipped
+          - cancelled
+        default: draft
+        # Labels come from the SxOrderState message namespace instead of the Prisma enum name.
+        x-enum-namespace: SxOrderState
+      # Readonly on every view of the model.
+      note:
+        x-readonly: true
+      organization_id:
+        x-relationship:
+          labelField: name
+      # A plain column, so this view's readonly rule adds no foreign-key reference cells.
+      reference_code: {}
+      # Filled with the acting user on create; an actor holding `delete` may name someone else.
+      requester_id:
+        x-relationship:
+          type: many-to-one
+          target: user
+          labelField: name
+        x-server-value:
+          source: actor
+          override_permission: delete
+
+  # Internal bridge of sx_memo (the commentable.comments shape): one row per sx_order / sx_split,
+  # created with the parent; its array property is how a parent reads and writes its memos.
+  sx_memoable:
+    x-generate:
+      list: false
+      view: false
+      new: false
+      edit: false
+      delete: false
+      invalidate: false
+      api: false
+      test: false
+    properties:
+      sx_memos:
+        type: array
+        items:
+          $ref: '#/definitions/sx_memo'
+
+  sx_memo:
+    x-bridge:
+      name: sx_memoable
+      parents: [sx_order, sx_split]
+    properties:
+      body: {}
+      amount: {}
+      sx_memoable_id: {}

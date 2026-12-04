@@ -71,6 +71,14 @@ list accepts:
 - `searchKeys` are the entity's trigram search columns ([list-panel-trigram-filter.md](list-panel-trigram-filter.md));
   an entity with none has no search box.
 
+## Date range (dashboard widget editor)
+
+A field of kind `date` that the spec lists in `filterKeys` gets a **From** / **To** pair of day inputs instead of a text
+box. The pair is kept as one filter text, `<from>..<to>` with either side optional (`lib/_list_query_date_range.ts`, Web
+only; the Expo copy of `lib/_list_query.ts` has no date filter). A picked day applies at once. The entity lists never
+list a date field in `filterKeys`, so they are unchanged; the dashboard widget editor does, and turns the range into
+`onOrAfter` / `before` conditions ([dashboard-guide.md](dashboard-guide.md) "Filters").
+
 ## Search columns and trigram indexes
 
 Which columns the search box matches, the `x-trigram-filter` override and how the indexes are created are in
@@ -100,7 +108,8 @@ server-paged (`fetchPage`); a list without it behaves as before.
 
 - `lib/_list_query.test.ts` — the shared logic.
 - `components/_standard/ListQueryPanel.test.tsx` — the panel: several sort columns and their order,
-  several filtered fields, enum labels, clearing, debounced typing.
+  several filtered fields, enum labels, clearing, debounced typing, the date range.
+- `lib/_list_query_date_range.test.ts` — the range text and the day arithmetic.
 - `components/_standard/ResponsiveListClient.listQuery.test.tsx` — the request each layout sends
   (desktop and phone-sized viewport), and a header click replacing the panel sort.
 - `components/_standard/DataGridClient.test.tsx` (`Server-mode pagination (#1381)`) — next/previous

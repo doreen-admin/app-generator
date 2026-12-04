@@ -81,8 +81,8 @@ PROJECT="mobile_entity_pw_${HASH}"
 APP_PORT=$((29000 + SLOT))
 POSTGRES_PORT=$((30000 + SLOT))
 REDIS_PORT=$((31000 + SLOT))
-WEB_PORT=$((32000 + SLOT))
-PROXY_PORT=$((33000 + SLOT))
+WEB_PORT=$((26000 + SLOT))
+PROXY_PORT=$((27000 + SLOT))
 
 compose_down() {
   if [ -f "$BUILD_DIR/docker-compose.test.yml" ]; then
@@ -145,17 +145,9 @@ elif [ "$MODE" = "scheduled" ]; then
 fi
 
 echo "-- opting the copy's schema in to mobile generation (x-generator.mobile.enabled) --"
-# The default schema leaves the Expo app off and the fixture merge adds entities only, so every mode needs this.
-python3 - "$BUILD_DIR/code_generator/json_schema.yaml" <<'PY'
-import sys
-
-path = sys.argv[1]
-text = open(path, encoding="utf-8").read()
-if "x-generator:\n" not in text:
-    sys.exit("mobile-entity-playwright: no top-level x-generator block to enable mobile in")
-text = text.replace("x-generator:\n", "x-generator:\n  mobile:\n    enabled: true\n", 1)
-open(path, "w", encoding="utf-8").write(text)
-PY
+# The fixture merge adds entities only, so every mode needs this. The script is idempotent: it inserts the key,
+# flips `enabled: false`, or leaves a schema that already enables mobile unchanged (no duplicate `mobile:` key).
+python3 scripts/enable_mobile_generation.py "$BUILD_DIR/code_generator/json_schema.yaml"
 
 echo "-- writing the copy's own environment --"
 python3 - "$BUILD_DIR/.env.test" "$PROJECT" "$APP_PORT" "$POSTGRES_PORT" "$REDIS_PORT" <<'PY'
@@ -205,7 +197,7 @@ NODE_ENV=test npm run db:grant-all-permissions
 if [ "$MODE" = "fixture" ]; then
   echo "-- a record for the read-only entity (it has no create route) --"
   docker exec "${PROJECT}-postgres-test-1" psql -U postgres -d my_next_test -v ON_ERROR_STOP=1 -c \
-    "INSERT INTO mobile_log (id, message, updated_at, creator_id, updater_id) SELECT 'log-seed-1', 'Seeded log entry', now(), id, id FROM \"user\" ORDER BY created_at LIMIT 1;" >/dev/null
+    "INSERT INTO mobile_log (id, message, logged_at, updated_at, creator_id, updater_id) SELECT 'log-seed-1', 'Seeded log entry', '2026-11-29T03:15:00Z', now(), id, id FROM \"user\" ORDER BY created_at LIMIT 1;" >/dev/null
   echo "-- a free room for the reservation spec --"
   docker exec "${PROJECT}-postgres-test-1" psql -U postgres -d my_next_test -v ON_ERROR_STOP=1 -c \
     "INSERT INTO mobile_room (id, room_no, category, room_state, updated_at, creator_id, updater_id) SELECT 'room-seed-1', '101', 'single', 0, now(), id, id FROM \"user\" ORDER BY created_at LIMIT 1;" >/dev/null

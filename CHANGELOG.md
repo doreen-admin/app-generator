@@ -3,6 +3,156 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/),
 and this project adheres to Semantic Versioning (https://semver.org/).
 
+## [Unreleased]
+### Breaking
+- **An `x-bridge` child is part of its parents** (Issue #1453). The child has no screens, routes or
+  organization of its own: each parent in `x-bridge.parents` shows its children as an embedded DataGrid and writes
+  them through its own create/update (Server Action, REST, bulk); the parent's permission and organization checks
+  cover them. The declaration becomes `x-bridge: {name: <bridge>, parents: [<entity>, ...]}`; `child`,
+  `parentCardinality`, `{role, target, labelField}` parent entries and the array form are refused. `generate-code`
+  no longer writes the bridge model or its columns, and no longer emits `<Child>BridgeGrid.tsx`, the child's pages or
+  `prisma/bridge_additions.prisma`. A split part now gets a fresh, empty bridge row for every one-to-one bridge FK
+  (x-bridge, `commentable_id`, `attachable_id`): the parent's children, comments and attachments stay with the parent.
+  **Action:** declare the bridge definition with an array property of the child (the `commentable.comments` shape),
+  write the bridge model and the `<bridge>_id` columns in `prisma/schema.prisma`, remove the child's `x-generate`,
+  `organization_id` and `x-display`, and migrate the declaration. See `docs/knowledge/schema-yaml-configuration.md`
+  §7.6 and `docs/knowledge/bridge-interface-design.md`.
+- **Dashboard widgets filter with a list of conditions** (Issue #907). `dashboard_widget.filter_field` and
+  `filter_value` are replaced by `filter_conditions` (`Json @default("[]")`), and `POST /api/dashboard/aggregate` takes
+  `filter_conditions` instead of `filter` and `conditions`, which now return 400. **Action:** write the migration from
+  `prisma/sql/dashboard_widget_filter_conditions_migration.sql` (`prisma migrate dev --create-only`, then replace the
+  body): each widget's former filter becomes one `equals` condition and matches as before. A REST caller sends
+  `filter_conditions: [{ "field", "operator"?, "value" }]`. See `docs/knowledge/dashboard-guide.md` ("Filters",
+  "Upgrading widgets with the former single filter").
+- **API keys move to their own table** (Issue #1124). `user.api_key_hash`, `api_key_issued_at` and
+  `api_key_expires_at` are replaced by `api_key` rows, and `audit_log` gains `api_key_id`. **Action:** write the
+  migration from `prisma/sql/api_key_multi_migration.sql` (`prisma migrate dev --create-only`, then replace the body):
+  each existing key becomes an unrestricted key named `Default` with the same hash and expiry, so every key keeps
+  working with the same permissions. Code of your own that reads the old columns uses `api_key`. See
+  `docs/knowledge/api-key-scope.md` ("Consumer migration").
+- **A list sorts and filters only by indexed columns** (Issue #901). `GET /api/{entity}`, the list Server Action and
+  every panel built from them (Web, mobile, dashboard widget filters, OpenAPI) accept a column only when
+  `schema.prisma` gives it an index of its own (`@id`, `@unique`, or the leftmost column of an `@@unique` or B-tree
+  `@@index`), or when it is enum- or boolean-typed. A request that filters or sorts by an unindexed enum / boolean
+  column runs under a 5-second statement timeout and answers 400 when it is cancelled. **Action:** `generate-code`
+  prints the columns each entity no longer searches (`List search: ...`; in this repository `created_at` and
+  `updated_at` on most built-in entities); add `@@index([column])` for any that must stay searchable. See
+  `docs/knowledge/list-filter-sort-column-type-dispatch.md`.
+- **The label column a relation is shown and filtered by needs an index** (Issue #900). When a list shows a
+  many-to-one or one-to-one relation column, or a form draws a many-to-many picker, the target's single-column
+  labelField must be indexed; `generate-code` fails otherwise. **Action:** run `python3 scripts/add_required_indexes.py`
+  and write the migration for the indexes it adds at the next deploy. See `docs/knowledge/prisma-schema-conventions.md`
+  ("Relation label indexing").
+- **`payable` gains `expires_at`** (Issue #789). `generate-code` replaces the generated `payable` model in
+  `prisma/schema.prisma`. **Action:** in an app with an `x-payment` entity, write the migration (a nullable
+  `expires_at timestamptz(0)`, and `@@index([status, expires_at])` replacing `@@index([status])`). See
+  `docs/knowledge/stripe-payment-integration.md` ("The `payable` model").
+- **Reading the audit log needs an `audit_log` permission row** (Issue #1124). Holding the `Administrator` role was
+  enough before. `npm run db:seed-baseline` adds the Administrator's read row when it is missing; a deployment whose
+  administrators use another role grants `audit_log` read to that role on the Permission screen.
+
+### Added
+- **Every opt-in schema key is exercised by the mandatory gate, or listed with a reason** (Issue #1120). The security
+  fixture (`test:security-matrix-e2e-gate`, update-generator step 14f) gains `sx_order` and changes `sx_task`:
+  - `sx_order` has a state machine (`x-state-machines`), its own enum label namespace (`x-enum-namespace`), a field
+    readonly on every view (`x-readonly`), a field readonly on this view (`x-readonly-fields`) and a field the server
+    fills with the actor (`x-server-value`).
+  - `sx_task` now narrows its assignee picker by the chosen account (`x-autocomplete-context`).
+
+  The gate checks the generated output for each feature. The new
+  `code_generator/tests/test_optin_feature_fixture_coverage.py` (in `npm run test:pytest`) fails when a schema key the
+  generator reads is declared in no schema a gate step builds, unless it is listed with a reason in
+  `code_generator/optin_feature_coverage_allowlist.yaml`. See `docs/knowledge/optin-feature-gate-coverage.md`.
+- **`payment_reconciliation` scheduled task** (Issue #789). Declared under `x-scheduled-tasks`, its generated handler
+  settles `x-payment` records whose Stripe webhook never arrived: a paid session is confirmed, an expired one (or a
+  record that never got a session) is removed through the entity's own delete, from what Stripe reports for each
+  pending row past its session's expiry. It runs once per business date, like every scheduled task. See
+  `docs/knowledge/stripe-payment-integration.md` ("Reconciliation").
+- **Release settings for the Expo app** (Issue #987). `x-generator.mobile` takes optional `slug`, `version`,
+  `android_package`, `ios_bundle_identifier`, `icon`, `splash`, `eas` (`project_id`, `owner`), `updates.enabled`,
+  `development_client` and `api_base_url` per build profile. The generator writes them to `mobile/app.json`, writes a
+  new `mobile/eas.json` (`preview` APK and `production` profiles, plus `development` when the development client is
+  on; EAS numbers the builds with `appVersionSource: remote` and `autoIncrement`), and adds `expo-dev-client`,
+  `expo-updates` or `expo-splash-screen` only when a setting needs it. A new `mobile/app.config.js` takes the display
+  name from `NEXT_PUBLIC_APP_TITLE`. With `enabled: true` alone the app is generated as before. See
+  `docs/knowledge/mobile-executable.md` ("Release settings").
+- **A dashboard widget filters like the entity list** (Issue #907). The widget editor shows the list's own filter panel
+  for the data source: any column the list filters (free text included), a reference by its label, and a From / To day
+  range for a date. Conditions are checked and converted by the list's `buildFilter`, so a value that does not fit is
+  reported (`invalidFilterValue`, `invalidFilterOperator`, `malformedFilter`) instead of failing in the database. The
+  generator writes each data source's filter inputs into `lib/dashboard/catalog.ts` (`dashboard_filter_spec`). A new
+  fixture gate, `npm run test:dashboard-e2e-gate` (update-generator step 14h, CI job `dashboard-e2e-gate-fixture`), runs
+  every condition kind through the aggregate route, the save routes and the editor. Tests:
+  `lib/dashboard/aggregate.test.ts`, `lib/dashboard/widget-problem.test.ts`, `components/dashboard/filter-panel.test.ts`,
+  `code_generator/tests/test_dashboard_catalog.py`, `code_generator/tests/fixtures/dashboard_e2e_gate/`.
+- **Prisma `Json` columns can be declared in `json_schema.yaml`** (Issue #907). The schema deriver maps them to a nominal
+  `type: object` with the parsed `@default`; the generator passes the value through (TS `any`, read-only JSON text in an
+  embedded grid, the default as a new child row's value, no `type` in OpenAPI). Editing one needs an
+  `x-custom-component`. Tests: `code_generator/tests/test_json_column.py`, `code_generator/tests/test_schema_deriver.py`.
+  See `docs/knowledge/schema-yaml-configuration.md` §4.1.
+- **Completion gates run cheap checks first and re-run only what a fix touches** (Issue #1451). Each gate has a
+  `### Run order` (lint, Semgrep, vitest, audits and the tsc fixture gates before pytest, the build and Cypress).
+  Steps run through `python3 scripts/gate_plan.py run`, which records the work tree each passed on; after a fix,
+  `gate_plan.py plan` re-runs only the steps that read a changed file (a fix in hand-written code re-runs the
+  update-code gate and Semgrep), and an unknown path re-runs everything. `gate-runner` keeps going past failures that
+  do not block later steps, and the Stop hook `gate-verify` checks the ledger. See
+  `docs/knowledge/gate-reverification.md`.
+- **Several API keys per user, each limited to roles or not** (Issue #1124). The account settings page lists the
+  user's keys by name and hint and issues, limits, re-dates and revokes them (`siteConfig.auth.apiKeyMaxPerUser`,
+  default 10). A key either uses every permission of its user, following later role changes, or only the roles chosen
+  for it (Creator / Assignee included). Taking a role from the user or deleting the role removes it from the key, and a
+  limited key left with no role is refused every operation rather than falling back to every permission. Role checks
+  outside permission rows (the Administrator bypass of `x-self-only` entities, the `ScheduledTaskRunner` role,
+  approval roles) follow the key through `actorHoldsRole()` / `getUserRoleIds()`; hand-written code that checks or
+  changes role membership uses them and `pruneStaleApiKeyRoles()`. A key of an invalidated or erased user is refused,
+  and erasure deletes every key of the user. Each audit row records the API key the request used (`api_key_id`,
+  included in the digest only when set). Tests: `lib/authz_api_key_scope.test.ts`, `lib/api-key-scope.test.ts`,
+  `lib/setting/api-key-actions.test.ts`, `components/setting/ApiKeyPanel.test.tsx`,
+  `cypress/e2e/api/api_key_scope.cy.ts`, `cypress/e2e/auth/settings_api_key_issue.cy.ts`. See
+  `docs/knowledge/api-key-scope.md`.
+
+### Fixed
+- **An `x-bridge` child validates in a Stage-4 schema** (Issue #1120). `validate.py` compared `x-bridge.child` with the
+  raw definition key (`__note`), so every bridge child was refused with "must match the declaring entity name". It now
+  compares with the entity name. `schema-yaml-configuration.md` §7.6 now says to write the `<child>able` model and the
+  bridge columns in `schema.prisma`, because `build_user_schema.py` refuses a definition with no Prisma model. The
+  generated bridge child still has defects, tracked in Issue #1453.
+- **A dashboard reference labelled through a relation can be grouped or split by** (Issue #1450). A foreign key whose
+  `labelField` is dotted (`test_plan.name`) failed with `PrismaClientValidationError: Unknown field 'test_plan.name' for
+  select statement` as Group by or Series. The label is now selected as a nested select and read along the path; a
+  relation on the way that is not set shows `(unnamed)`. As in lists and forms, only the target entity's read permission
+  and scope apply. Tests: `lib/dashboard/aggregate.test.ts`, `code_generator/tests/fixtures/dashboard_e2e_gate/`.
+- **The `audit-mobile` CI job no longer breaks when the schema already enables mobile.** The job switched
+  `x-generator.mobile.enabled` on by inserting a second `mobile:` key, so a schema that committed `mobile: enabled: true`
+  failed `generate-code` with ruamel's `DuplicateKeyError` before `npm audit` ran. `scripts/enable_mobile_generation.py`
+  now inserts the key, flips `enabled: false`, or leaves the schema unchanged, and the job audits `mobile/package.json`
+  whatever the committed schema says. Tests: `code_generator/tests/test_mobile_audit_workflow.py`. See
+  `docs/knowledge/mobile-app.md`.
+- **`scripts/vercel-setup.sh` keeps one private Blob store per target and never injects `[SENSITIVE]`** (Issue #1434).
+  Step C used to read `BLOB_READ_WRITE_TOKEN` back with `vercel env pull`, which returns `[SENSITIVE]` for a Secret
+  variable, and could inject that placeholder into Production. It also created one public store shared by Production
+  and Preview, and could stop silently. Now `.env.production.local` is the source of truth for each target:
+  `ATTACHMENT_BLOB_READ_WRITE_TOKEN`, `BLOB_STORE_ID` and `BLOB_READ_WRITE_TOKEN` for Production, and the same names
+  with `_STAGING` for Preview (`ATTACHMENT_BLOB_READ_WRITE_TOKEN_STAGING` and `BLOB_STORE_ID_STAGING` are new). Each
+  one that is set is injected under its own name. A target with none gets a private store
+  `<project>-uploads-<target>`, created in the committed region and connected to that target only, and its id is saved
+  as `BLOB_STORE_ID[_STAGING]`. The script stops, naming the variable to set, when a store of that name already exists,
+  when an unrecorded Blob variable is already on the target, or when Production and Preview resolve to the same store.
+  `VERCEL_BLOB_STORE_ID` is no longer read. **Action:** on a project set up by the old Step C, the next run stops,
+  because the connected store's `BLOB_READ_WRITE_TOKEN` is on both targets but not in `.env.production.local`. Record
+  Production's token or store id as `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID`, and give Preview its own store (set its
+  `_STAGING` variable, or disconnect the old store from Preview so the script creates one). The Vercel scripts also use the non-deprecated CLI forms
+  (`project create`, `env add/rm --environment`, `env rm --confirm-name`). Tests: `scripts/vercel-blob-setup.test.ts`.
+  See `docs/knowledge/attachment-storage.md`.
+
+### Internal
+- New `update-docs` task type (`/update-docs`, consumers: `docs/consumer-commands/update-docs.md`): a docs-only
+  change runs a scope check against CI's docs-only list (`npm run check:docs-only`), pytest and the README sync
+  check instead of the full build and Cypress gate. See `docs/knowledge/update-docs-gate.md`.
+- `npm run test:e2e:cy:spec -- <spec>` re-runs only the named Cypress specs, and the update-code, add-component and
+  generate-schema gates (and the consumer gates) run it when the task names specs that failed in CI. See
+  `docs/knowledge/testing-cypress.md` "Re-running named specs".
+
 ## [7.0.2] - 2026-11-25
 ### Security
 - **Code scanning alerts fixed** Python packages, Dependabot, and other security / CI related configurations are updated. As a result, majority of code scanning issues will be solved. 

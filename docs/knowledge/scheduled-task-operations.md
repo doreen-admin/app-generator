@@ -120,6 +120,14 @@ export async function resetDemo(systemActorId: string): Promise<void> {
 }
 ```
 
+**Reserved task ids.** Two `task_id`s get a working handler instead of the
+`// TODO` stub (still written once, so an edit survives regeneration):
+
+| `task_id` | What the handler does | Requires |
+|---|---|---|
+| `attachment_orphan_cleanup` | deletes uploads never attached to a record, older than 24 hours (`docs/knowledge/attachment-storage.md`) | — |
+| `payment_reconciliation` | settles `x-payment` records whose Stripe webhook never arrived, from what Stripe reports for each session (`docs/knowledge/stripe-payment-integration.md`, Issue #789) | an entity declaring `x-payment: true`; `validate.py` refuses the task otherwise |
+
 **Namespace and limits are shared with entity-level tasks.** `task_id` must
 be unique across both mechanisms (one registry key, one URL segment); the
 Vercel 100-cron-jobs-per-project limit below counts entity-level and

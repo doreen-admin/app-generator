@@ -87,15 +87,17 @@ def test_x_pii_none_is_left_untouched(prisma_user_model) -> None:
 def test_default_schema_scrub_is_unchanged(prisma_user_model) -> None:
     block = _data_block(_default_schema())
     assert "name: '[deleted]'," in block and 'email: placeholderEmail,' in block
-    assert 'password: null,' in block and 'api_key_hash: null,' in block and 'api_key_issued_at: null,' in block
+    assert 'password: null,' in block and 'mfa_secret: null,' in block
+    # API keys are rows of their own since Issue #1124: the template deletes them, the user row has no key column.
+    assert 'api_key' not in block
     assert 'mfa_enabled: false,' in block and 'image_id: null,' in block
 
 
 def test_direct_on_a_nullable_non_string_column_is_scrubbed_with_null(prisma_user_model) -> None:
     schema = _default_schema()
-    _user_props(schema)['api_key_expires_at'] = {'x-pii': 'direct'}
+    _user_props(schema)['mfa_last_totp_step'] = {'x-pii': 'direct'}
     block = _data_block(schema)
-    assert 'api_key_expires_at: null,' in block and "api_key_expires_at: '[deleted]'" not in block
+    assert 'mfa_last_totp_step: null,' in block and "mfa_last_totp_step: '[deleted]'" not in block
 
 
 def test_direct_on_a_boolean_column_is_scrubbed_with_false(prisma_user_model) -> None:

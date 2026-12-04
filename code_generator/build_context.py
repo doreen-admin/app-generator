@@ -35,7 +35,7 @@ from version_of import version_of_entities, version_of_for
 from payment_config import PAYMENT_PRICE_ID_FIELD
 from helpers.label_field import build_label_expression, render_prisma_include
 from helpers.bridge_direction import (
-    collect_parent_bridge_fk_props, get_new_form_bridge,
+    collect_parent_bridge_fk_props, bridge_names,
 )
 from helpers.state_machine_parser import parse_state_machine_diagram, ParseError
 from pathlib import Path
@@ -53,11 +53,17 @@ _EXCLUDE_FIELDS = {'created_at', 'updated_at'}
 # permission rows, and the user's role membership. The generated service layer
 # drops the per-process permission cache after each of their writes commit.
 PERMISSION_CACHE_MODELS = frozenset({'role', 'permission', 'user'})
-# Entities whose rows hold an API key hash (Issue #1397). Deleting a row through
-# the generated service drops its key from the per-process API key cache
-# (lib/api-auth.ts) once the delete commits, as anonymizeUser() and a key
-# reissue already do.
+# Entities whose rows own API keys (Issue #1397; the keys are api_key rows since
+# Issue #1124). Deleting a row through the generated service drops its keys from
+# the per-process API key cache (lib/api-auth.ts) once the delete commits, as
+# anonymizeUser() and a key revocation already do.
 API_KEY_CACHE_MODELS = frozenset({'user'})
+# Entities whose update can take a role away from a user (user.roles, role.users).
+# The generated update removes, in the same transaction, the association of an
+# API key with a role its user no longer holds (Issue #1124,
+# lib/api-key-scope.ts pruneStaleApiKeyRoles()). Value: the argument naming the
+# updated row -- the user whose keys, or the role whose keys, are checked.
+API_KEY_ROLE_PRUNE_MODELS = {'user': 'userIds', 'role': 'roleIds'}
 _EXCLUDE_ID_TS  = {'id', 'created_at', 'updated_at', 'creator_id'}
 _SCALAR_TYPES   = {'string', 'integer', 'number', 'boolean'}
 
@@ -307,6 +313,41 @@ def _is_date_field(defn: dict) -> bool:
     return _get_actual_type(defn) == 'string' and defn.get('format') in ('date', 'date-time', 'time')
 
 
+def _prisma_indexed_columns(model_name: str) -> set | None:
+    """Columns of `model_name` an index serves on their own (PrismaModel.
+    indexed_columns(): `@id`, `@unique`, leftmost of `@@unique`/`@@index`),
+    or None when no Prisma model is registered for it (a unit test that calls
+    build_context() without set_prisma_models(); generate.py always
+    registers the parsed schema.prisma first)."""
+    pm = _prisma_models.get(model_name)
+    return pm.indexed_columns() if pm is not None else None
+
+
+def _searchable_columns(model_name: str, columns: list, props: dict) -> list:
+    """Issue #901 (design Rules 1-3): the columns of `columns` the list may
+    sort and filter by.
+
+      1. an enum- or boolean-typed column, indexed or not (the Issue #726
+         exemption; the list query's statement timeout bounds a scan on one);
+      2. a relation label column another entity reads through (Issue #900) --
+         validate_prisma_indexes() already refused generation unless it has an
+         index, so rule 3 covers it;
+      3. any other column only when schema.prisma gives it an index of its own
+         (`@id`, `@unique`, or the leftmost column of an `@@unique` / B-tree
+         `@@index`).
+
+    `created_at` / `updated_at` are DateTime columns and follow rule 3.
+    Without a registered Prisma model nothing is narrowed (see
+    _prisma_indexed_columns)."""
+    indexed = _prisma_indexed_columns(model_name)
+    if indexed is None:
+        return list(columns)
+    return [
+        c for c in columns
+        if c in indexed or _column_filter_kind(props.get(c, {})) in ('enum', 'boolean')
+    ]
+
+
 def _column_filter_kind(prop: dict) -> str:
     """Prisma clause-shape kind for buildFilter/buildOrderBy's runtime dispatch
     (app-generator#753): a plain 'contains' filter crashes against a native
@@ -396,6 +437,10 @@ def select_filter_sort_representatives(entities: list, schema: dict) -> dict:
             kind = _column_filter_kind(defn)
             if kind in selected:
                 continue
+            # Issue #901: a column the list may not search would only show its
+            # filter being dropped; pick one the allow-list accepts.
+            if not _searchable_columns(model, [prop], filtered_props):
+                continue
             selected[kind] = {
                 'entity': parent,
                 'pascal': to_pascal_case(parent),
@@ -480,16 +525,40 @@ def _build_form_data_gets(prop_infos: list[dict], required_props: set | None = N
                 )
         elif actual == 'boolean':
             lines.append(f"  const {var_name} = data.get('{prop}') === 'true';")
-        elif actual in ('integer', 'number') and isinstance(defn.get('enum'), list) and nullable:
-            # Nullable integer-enum: the client omits the FormData key when
-            # cleared, so data.get() returns null. Number(null) is 0, not
-            # null/NaN -- guard explicitly or a cleared field silently
-            # becomes enum member 0 instead of staying null (cmd_472/R-2).
-            lines.append(
-                f"  const {var_name} = data.get('{prop}') !== null ? Number(data.get('{prop}')) : null;"
-            )
         elif actual in ('integer', 'number'):
-            lines.append(f"  const {var_name} = Number(data.get('{prop}'));")
+            # An empty numeric input reaches here as either a missing key
+            # (data.get() -> null: a cleared nullable integer-enum, which the
+            # client omits, cmd_472/R-2) or '' (a plain number input:
+            # form_data_sets sends `{p}Ref.current?.value || ''`). Number()
+            # turns both into 0, so a cleared field was silently saved as 0
+            # -- or rejected by a `minimum` rule above 0 -- instead of being
+            # treated as empty. Treat null and '' alike as "no value".
+            raw = f"{var_name}Raw"
+            empty = f"{raw} === null || {raw} === ''"
+            if nullable:
+                # Nullable column: empty is saved as null.
+                fallback = 'null'
+            elif defn.get('default') is not None:
+                # Non-nullable with a schema default: empty falls back to it,
+                # so the column stays legally NOT NULL.
+                default_val = defn['default']
+                fallback = str(int(default_val)) if actual == 'integer' else str(default_val)
+            elif prop in required_props:
+                # Non-nullable + required, no default: NaN keeps the const's
+                # type plain `number` (the service parameter type) and
+                # isMissingValue() (service_validation.ts) treats NaN as
+                # missing, so REQUIRED_FIELDS rejects it with an AppError.
+                fallback = 'NaN'
+            else:
+                # Non-nullable, not required, no static default: the column
+                # has a dynamic Prisma @default (e.g. autoincrement()), so no
+                # REQUIRED_FIELDS check runs and NaN would reach Prisma raw.
+                # Keeps the previous value (0).
+                fallback = '0'
+            lines.append(
+                f"  const {raw} = data.get('{prop}') as string | null;\n"
+                f"  const {var_name} = {empty} ? {fallback} : Number({raw});"
+            )
         elif actual == 'string' and (pattern == '^c[a-z0-9]{24,}$' or defn.get('x-relationship')) and nullable:
             lines.append(f"  const {var_name} = (data.get('{prop}') as string | null) || null;")
         elif actual == 'string' and defn.get('_prisma_native_enum_type') and defn.get('enum'):
@@ -1071,9 +1140,69 @@ def _child_audit_create_lines(c: dict) -> str:
     return "          creator_id: actorId,\n          updater_id: actorId,\n"
 
 
+def _child_select(c: dict, inner: str) -> tuple[str, str]:
+    """Prisma select fragment reading child `c` off its parent row, and the
+    optional-chained access path to the child rows in the result.
+
+    An x-bridge child (`bridge_via`) is not a relation of the parent model: it
+    is read through the parent's `<bridge>` row (helpers/bridge_direction.py)."""
+    pn = c['property_name']
+    bv = c.get('bridge_via')
+    if bv:
+        return f"{bv['relation']}: {{ select: {{ {pn}: {inner} }} }}", f"?.{bv['relation']}?.{pn}"
+    return f"{pn}: {inner}", f"?.{pn}"
+
+
+def _build_bridge_child_pre_create(children_data: list[dict], oto_rels: list[dict]) -> dict[str, str]:
+    """`data` body of the bridge row a parent create makes, per bridge relation
+    name, for every x-bridge child: the bridge row is created with its children
+    nested (`tx.<bridge>.create({ data: { <children>: { create: [...] } } })`),
+    so the rows can only ever hang off the new parent's own bridge."""
+    out: dict[str, str] = {}
+    for c in children_data:
+        bv = c.get('bridge_via')
+        if not bv:
+            continue
+        rel = next((r for r in oto_rels if r['target'] == bv['name']), None)
+        if rel is None:
+            continue
+        out[rel['relation_name']] = _build_child_nested_create([{**c, 'bridge_via': None}])
+    return out
+
+
+def _build_bridge_child_update(children_data: list[dict], model: str) -> str:
+    """Statements that write the x-bridge children of a parent update, run in
+    its transaction after the parent row is written.
+
+    They update the parent's own bridge row (`<bridge>_id` read off the parent
+    being updated), so the nested deleteMany/update/create act only on that
+    bridge's children: a row of another parent can never be reached. A separate
+    statement rather than a nested `<bridge>: { update }` in the parent's data,
+    because Prisma does not mix a relation write with the unchecked scalar
+    columns the parent update sets."""
+    blocks = []
+    for c in children_data:
+        bv = c.get('bridge_via')
+        if not bv:
+            continue
+        row = f"_{c['child_var']}Bridge"
+        inner = _build_child_nested_update([{**c, 'bridge_via': None}])
+        blocks.append(
+            f"    const {row} = await tx.{model}.findUniqueOrThrow({{ where: {{ id }}, select: {{ {bv['fk']}: true }} }});\n"
+            f"    await tx.{bv['name']}.update({{\n"
+            f"      where: {{ id: {row}.{bv['fk']} }},\n"
+            f"      data: {{\n{inner}\n      }},\n"
+            f"    }});"
+        )
+    return '\n'.join(blocks)
+
+
 def _build_child_nested_create(children_data: list[dict]) -> str:
     lines = []
     for c in children_data:
+        if c.get('bridge_via'):
+            # Written with the bridge row (_build_bridge_child_pre_create).
+            continue
         pn  = c['property_name']
         cv  = c['child_var']
         fmc = c['field_map_create']
@@ -1102,6 +1231,9 @@ def _build_child_nested_create(children_data: list[dict]) -> str:
 def _build_child_nested_update(children_data: list[dict]) -> str:
     lines = []
     for c in children_data:
+        if c.get('bridge_via'):
+            # Written through the bridge row (_build_bridge_child_update).
+            continue
         pn  = c['property_name']
         cv  = c['child_var']
         fmc = c['field_map_create']
@@ -1248,11 +1380,15 @@ def _build_child_fk_check(children_data: list[dict], for_update: bool,
             )
             if model:
                 # Rows of this parent that the nested update's deleteMany removes.
+                _dsel, _dpath = _child_select(
+                    c,
+                    f"{{ where: {{ id: {{ notIn: {cv}Items.map((f) => f.id).filter((x): x is string => Boolean(x)) }} }}, select: {{ {sel} }} }}",
+                )
                 blocks.append(
                     f"  const {dropped} = (await prisma.{model}.findUnique({{\n"
                     f"    where: {{ id }},\n"
-                    f"    select: {{ {c['property_name']}: {{ where: {{ id: {{ notIn: {cv}Items.map((f) => f.id).filter((x): x is string => Boolean(x)) }} }}, select: {{ {sel} }} }} }},\n"
-                    f"  }}))?.{c['property_name']} ?? [];\n"
+                    f"    select: {{ {_dsel} }},\n"
+                    f"  }})){_dpath} ?? [];\n"
                 )
         entries = []
         for k in checks:
@@ -1393,9 +1529,10 @@ def _child_current_value_fallback(c: dict, model: str, id_expr: str, supplied_ex
         )
     else:
         select = ', '.join(f"{p}: true" for p in c['props_with_id'])
+        _csel, _cpath = _child_select(c, f"{{ select: {{ {select} }} }}")
         current = (
             f"(JSON.parse(JSON.stringify((await prisma.{model}.findUnique({{ where: {{ id: {id_expr} }}, "
-            f"select: {{ {pn}: {{ select: {{ {select} }} }} }} }}))?.{pn} ?? [])))"
+            f"select: {{ {_csel} }} }})){_cpath} ?? [])))"
         )
     if supplied_expr is None:
         return current
@@ -1922,50 +2059,6 @@ def _get_entity_options(schema: dict) -> list[dict]:
 # Main builder
 # ---------------------------------------------------------------------------
 
-def canonicalize_bridges(entity_schema: dict, all_defs: dict) -> dict:
-    """Normalize x-bridge into synthetic x-relationship annotations.
-
-    Two forms are supported:
-    - Old array form (list of {role, target, via, kind}): converts each entry
-      into a field-level x-relationship annotation on the `via` field, so the
-      existing one_to_one_rel detection path picks it up unchanged.
-    - New object form (dict with name/child/parentCardinality/parents): FK is on
-      the parent side; nothing to inject here — parent FK injection is handled
-      in build_context() via collect_parent_bridge_fk_props().
-
-    Returns a modified shallow copy of entity_schema, or entity_schema unchanged
-    if no x-bridge is present.
-    """
-    x_bridge = entity_schema.get('x-bridge')
-    if not x_bridge:
-        return entity_schema
-
-    # New object form — FK-on-parent; parent FK injection done in build_context()
-    if isinstance(x_bridge, dict):
-        return entity_schema
-
-    # Old array form: inject x-relationship annotations onto via fields
-    props = dict(entity_schema.get('properties', {}))
-    _KIND_MAP = {
-        'one_to_one_bridge': 'one-to-one_bridge',
-        'one-to-one_bridge': 'one-to-one_bridge',
-    }
-    for entry in x_bridge:
-        via_field = entry.get('via')
-        target = entry.get('target')
-        kind = entry.get('kind', 'one_to_one_bridge')
-        rel_type = _KIND_MAP.get(kind, kind)  # normalize to internal hyphen format
-
-        if not via_field or not target or via_field not in props:
-            continue  # validation.py reports missing required fields
-
-        # Old-form field-level annotation takes precedence
-        if not props[via_field].get('x-relationship'):
-            props[via_field] = {**props[via_field], 'x-relationship': {'type': rel_type, 'target': target}}
-
-    return {**entity_schema, 'properties': props}
-
-
 _PRISMA_SCALAR_FOR_JSON_TYPE = {
     'string': 'String', 'boolean': 'Boolean', 'integer': 'Int', 'number': 'Float',
 }
@@ -2019,8 +2112,9 @@ def build_anonymize_user_context(schema: dict) -> dict:
     Extracts x-pii annotated fields from the user entity definition and computes
     the pii_data_block string (pre-formatted TypeScript lines for the data: {} block).
 
-    Fields not in json_schema but present in schema.prisma (emailVerified, mfa_secret,
-    api_key_hash, api_key_issued_at) are hardcoded after 'image_id' to match the canonical scrub order.
+    Fields not in json_schema but present in schema.prisma (emailVerified, mfa_secret)
+    are hardcoded after 'image_id' to match the canonical scrub order. API keys are
+    rows of their own (api_key) and are deleted by the template itself.
 
     Returns:
         has_pii_user: bool — True when the user entity has at least one x-pii field.
@@ -2065,13 +2159,12 @@ def build_anonymize_user_context(schema: dict) -> dict:
     # FK, or this insertion point silently falls through to the
     # end-of-loop fallback below instead).
     INDENT = '          '
-    # The API key columns are server-managed (Prisma only, not in json_schema), so
-    # no x-pii annotation can reach them; they are always cleared with the account.
+    # These columns are Prisma only (not in json_schema), so no x-pii annotation
+    # can reach them; they are always cleared with the account. The user's API
+    # keys are rows of their own (api_key), deleted by the template (Issue #1124).
     _ANONYMIZE_PRISMA_ONLY_SCRUBS = [
         f"{INDENT}emailVerified: null,",
         f"{INDENT}mfa_secret: null,",
-        f"{INDENT}api_key_hash: null,",
-        f"{INDENT}api_key_issued_at: null,",
     ]
     lines = []
     prisma_only_inserted = False
@@ -2111,10 +2204,7 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
     # 'setting', which proxies the 'user' view). x-readonly-fields is the
     # exception — it lives on the view entity itself (`def_key`), not here;
     # see `_ro_from_entity` below.
-    model_def      = canonicalize_bridges(
-        schema['definitions'].get(f'__{model}', {}) or schema['definitions'].get(model, {}),
-        schema.get('definitions', {}),
-    )
+    model_def      = schema['definitions'].get(f'__{model}', {}) or schema['definitions'].get(model, {})
     # x-state-machines (Issue #696, Stage 1 PR1): a top-level pointer map,
     # `{model}.{field}: path/to.mmd` (state-transition-generator-design.md's
     # input-placement section, finalized Option B). Exposed here as a plain
@@ -2487,103 +2577,10 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
     # code path for free.
     direct_attachment_rels = get_direct_attachment_fk_props(merged_def)
 
-    # Bridge child IR: new-form x-bridge on this entity (as child), with parent targets.
-    # Used by child forms to render parent-entity autocomplete and by service to
-    # resolve parent → <child>able_id.
-    bridge_child_ir = get_new_form_bridge(_raw_def(model, schema))
-
-    # Bridge child service context: extended vars for service template
-    # (parent resolution code and FK data line).
-    bridge_child_params_str = ''
-    bridge_child_pre_create_code = ''
-    bridge_child_fk_data_line = ''
-    if bridge_child_ir:
-        _bc_bridge_name = bridge_child_ir['name']
-        _bc_fk_col = f'{_bc_bridge_name}_id'
-        _bc_parent_targets = bridge_child_ir['parent_targets']
-        bridge_child_params_str = 'selectedParentType: string, selectedParentId: string'
-        bridge_child_fk_data_line = f'        {_bc_fk_col}: _resolvedBridgeFk,'
-        _res_lines = ['    let _resolvedBridgeFk: string;']
-        for _bi, _pt in enumerate(_bc_parent_targets):
-            _pt_pascal = to_pascal_case(_pt)
-            _kw = 'if' if _bi == 0 else '    } else if'
-            _res_lines.extend([
-                f"    {_kw} (selectedParentType === '{_pt}') {{",
-                f"      const _bp = await tx.{_pt}.findUnique({{ where: {{ id: selectedParentId }}, select: {{ {_bc_fk_col}: true }} }});",
-                f"      if (!_bp) throw new Error('{_pt_pascal} does not exist');",
-                f"      _resolvedBridgeFk = _bp.{_bc_fk_col};",
-            ])
-        _res_lines.extend([
-            '    } else {',
-            "      throw new Error('Invalid bridge parent type: ' + selectedParentType);",
-            '    }',
-        ])
-        bridge_child_pre_create_code = '\n'.join(_res_lines)
-
-    # Bridge parent options: for each parent target in x-bridge, collect display metadata.
-    # label_field resolution: AP-1 A+B — x-bridge.parents[].labelField → x-display primary → fallback.
-    bridge_parent_options: list[dict] = []
-    if bridge_child_ir:
-        for _bpo in (bridge_child_ir.get('parents') or []):
-            _bpo_target = _bpo.get('target', '')
-            _bpo_lf = _bpo.get('labelField')  # AP-1-A: schema-specified per-parent labelField
-            if not _bpo_lf:
-                # AP-1-B fallback: target entity's x-display.table primary field
-                _bpo_tdef = _raw_def(_bpo_target, schema)
-                _bpo_xdisp = _bpo_tdef.get('x-display') or {}
-                _bpo_table = (
-                    _bpo_xdisp if isinstance(_bpo_xdisp, list)
-                    else (_bpo_xdisp.get('table') if isinstance(_bpo_xdisp, dict) else None)
-                )
-                if _bpo_table:
-                    for _bpo_col in _bpo_table:
-                        for _fn, _fcfg in _bpo_col.items():
-                            if isinstance(_fcfg, dict) and _fcfg.get('primary'):
-                                _bpo_lf = _fn
-                                break
-                        if _bpo_lf:
-                            break
-            if not _bpo_lf:
-                # Final fallback: name → title → label → id
-                _bpo_tprops = _raw_def(_bpo_target, schema).get('properties') or {}
-                _bpo_lf = next(
-                    (f for f in ('name', 'title', 'label', 'id') if f in _bpo_tprops), 'id'
-                )
-            bridge_parent_options.append({
-                'target': _bpo_target,
-                'role': _bpo.get('role', ''),
-                'label_field': _bpo_lf,
-                'relation_name_on_bridge': _bpo_target,  # Prisma back-relation on bridge model
-            })
-
-    # Stage 2: auto-add bridge FK prop to readonly_fields for bridge child entities.
-    # (referenced later by _base_data_lines' create-time skip below; stays None
-    # for every entity that isn't a new-form-bridge child)
-    _bridge_fk_prop: str | None = None
-    if bridge_child_ir:
-        _bridge_fk_prop = f'{bridge_child_ir["name"]}_id'
-        if _bridge_fk_prop not in readonly_fields and _bridge_fk_prop in filtered_props:
-            readonly_fields = sorted(set(readonly_fields) | {_bridge_fk_prop})
-            if _bridge_fk_prop not in readonly_fields_api:
-                readonly_fields_api = sorted(set(readonly_fields_api) | {_bridge_fk_prop})
-                readonly_fields_api_select = (
-                    '{ ' + ', '.join(f'{f}: true' for f in readonly_fields_api) + ' }'
-                )
-                readonly_fields_create_reject = sorted(
-                    set(readonly_fields_create_reject) | {_bridge_fk_prop}
-                )
-
-    # Collect bridge targets from new-form x-bridge declarations in the schema.
-    _new_form_bridge_targets: set[str] = set()
-    for _ename, _edef in schema.get('definitions', {}).items():
-        if not _ename.startswith('__') or not isinstance(_edef, dict):
-            continue
-        _bridge_ir = get_new_form_bridge(_edef)
-        if _bridge_ir:
-            _new_form_bridge_targets.add(_bridge_ir['name'])
-    # Also include old-form bridge targets (commentable, approvable, attachable) which
-    # are referenced via one-to-one_bridge x-relationship directly on fields.
-    _bridge_cleanup_targets = _new_form_bridge_targets | {
+    # Bridge rows this entity owns: x-bridge bridges (helpers/bridge_direction.py)
+    # and the built-in ones (commentable, approvable, attachable), referenced via
+    # a one-to-one_bridge x-relationship directly on fields.
+    _bridge_cleanup_targets = bridge_names(schema) | {
         r['target'] for r in auto_create_oto_rels
         if r.get('relation_type') == 'one-to-one_bridge'
     }
@@ -2767,8 +2764,7 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
         except ValueError:
             # Malformed/unresolvable labelField path — never silently drop the
             # column (that's the exact failure mode this fix exists for). Fall
-            # back to the target's own display-fallback chain (mirrors
-            # bridge_parent_options' AP-1-B fallback above); 'id' always
+            # back to the target's own display-fallback chain; 'id' always
             # exists, so this second attempt cannot itself raise.
             _xrl_tprops = _raw_def(_target, schema).get('properties') or {}
             _xrl_fallback = next((f for f in ('name', 'title', 'label', 'id') if f in _xrl_tprops), 'id')
@@ -2893,25 +2889,10 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
 
     # ────────────────────────────────────────────────────────────────
     # Import eligibility — SINGLE PLACE (deliberately left open in cmd_328; cmd_330 adds import: flag).
-    # Rule: primary entity AND x-import-key AND import:true AND (new:true OR edit:true)
-    # AND not a new-form x-bridge child.
+    # Rule: primary entity AND x-import-key AND import:true AND (new:true OR edit:true).
     # import:false suppresses (a) own import route/UI/test only.
     # (b) dotted-FK lookups by other entities are unaffected —
     #     import_key_specs is built unconditionally below regardless of this flag.
-    #
-    # New-form x-bridge child exclusion: a bridge child's parent is selected
-    # via selectedParentType/selectedParentId at create time (see
-    # bridge_child_ir above), never through a physical FK column on the
-    # child itself. CSV export therefore never emits a column identifying
-    # the parent (_compute_export_visibility in validate.py excludes every
-    # FK prop, and this bridge selection isn't a real FK column on the child
-    # anyway) — so there is no information a CSV row could carry to satisfy
-    # the parent selection on import. Adding synthetic
-    # selectedParentType/selectedParentId import columns was considered and
-    # rejected: export never emits them, so doing so would make import
-    # require a column export can't produce, breaking the round trip.
-    # Excluding the entity from import_eligible entirely is the only option
-    # that doesn't build a broken import path.
     # ────────────────────────────────────────────────────────────────
     # Import eligibility requires the entity to be a primary entity (not an alias/view).
     # e.g., 'setting' (parent) maps to 'user' (model) — only 'user' should be import-eligible.
@@ -2920,7 +2901,6 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
     _import_flag       = gen_cfg.get('import', True)          # x-generate.import (cmd_330)
     import_eligible    = (
         _is_primary_entity and has_import_key and _import_flag and (can_create or can_update)
-        and not bridge_child_ir
     )
     import_can_create  = import_eligible and can_create   # Tier1: x-generate.new
     import_can_update  = import_eligible and can_update   # Tier1: x-generate.edit
@@ -3286,6 +3266,19 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
             _scalar_props.append(_extra)
     if has_assignee_id and 'assignee_id' not in _scalar_props:
         _scalar_props.append('assignee_id')
+    # Issue #901: only a column the database can search through an index is
+    # sortable/filterable -- in the REST allow-list and therefore in every
+    # panel built from it (Web, mobile, dashboard filters, OpenAPI). See
+    # _searchable_columns().
+    _all_scalar_props = list(_scalar_props)
+    _scalar_props = _searchable_columns(model, _scalar_props, filtered_props)
+    sort_filter_unindexed_fields = [c for c in _all_scalar_props if c not in _scalar_props]
+    # Index-exempt (enum / boolean) columns searched without an index: the list
+    # query runs under a statement timeout when a request filters or sorts by
+    # one (getters_internal.ts.jinja2, UNINDEXED_SEARCH_FIELDS).
+    _indexed_here = _prisma_indexed_columns(model)
+    unindexed_search_fields = [c for c in _scalar_props if _indexed_here is not None and c not in _indexed_here]
+    unindexed_search_fields_quoted = ', '.join(f"'{c}'" for c in unindexed_search_fields)
     sortable_fields_quoted = ', '.join(f"'{c}'" for c in _scalar_props)
     filterable_fields_quoted = sortable_fields_quoted
 
@@ -3451,11 +3444,7 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
     # from client input at all (cmd_945) — not FormData, not a POST/PUT body,
     # not even as a service-function parameter. readonly_fields_create_reject
     # already excludes x-server-value fields (those have their own dedicated,
-    # server-resolved value — see server_value_data_lines below); the
-    # dynamically-added bridge FK prop (_bridge_fk_prop, Stage 2 above) is
-    # exempted too, since bridge_child_fk_data_line writes it with the real
-    # resolved parent id via its own dedicated template line and still needs
-    # it threaded through as a parameter.
+    # server-resolved value — see server_value_data_lines below).
     #
     # parent_prop_infos itself stays the FULL set (readonly fields included):
     # normalizeSnapshot()/getCurrentSnapshot() (snapshot_field_mappings below)
@@ -3471,7 +3460,7 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
     # the service function's own parameter list, the object passed to
     # validate()/validateCustomRules, and the FormData/JSON-body extraction
     # (_build_form_data_gets, REST route body destructuring, service call args).
-    _ro_client_exclude = set(readonly_fields_create_reject) - {_bridge_fk_prop}
+    _ro_client_exclude = set(readonly_fields_create_reject)
     client_prop_infos = [p for p in parent_prop_infos if p['prop'] not in _ro_client_exclude]
     parent_params = ', '.join(p['var_name'] for p in client_prop_infos)
     parent_params_with_types = ', '.join(
@@ -3589,11 +3578,6 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
                 f"    if (_{_svof['var_name']}Overridden) _serverValueOverrides['{_svof['prop']}'] = 'overridden';"
             )
         server_value_overrides_build_code = '\n'.join(_svo_lines)
-    # Explicit pre-create statements for auto-create OTO targets (e.g. const approvable = await tx.approvable.create({ data: {} });)
-    one_to_one_pre_creates = '\n'.join(
-        f"    const {r['relation_name']} = await tx.{r['target']}.create({{ data: {{}} }});"
-        for r in auto_create_oto_rels
-    )
     # FK data lines for auto-create OTO targets (e.g. approvable_id: approvable.id,)
     one_to_one_fk_data_lines = '\n'.join(
         f"        {r['prop_name']}: {r['relation_name']}.id,"
@@ -3790,6 +3774,20 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
 
     child_nested_create = _build_child_nested_create(write_ch)
     child_nested_update = _build_child_nested_update(write_ch)
+    bridge_child_update_code = _build_bridge_child_update(write_ch, model)
+    # Explicit pre-create statements for auto-create OTO targets (e.g. const
+    # approvable = await tx.approvable.create({ data: {} });). An x-bridge
+    # bridge row is created with its child rows nested in it.
+    _bridge_child_creates = _build_bridge_child_pre_create(write_ch, auto_create_oto_rels)
+    one_to_one_pre_creates = '\n'.join(
+        (
+            f"    const {r['relation_name']} = await tx.{r['target']}.create({{\n"
+            f"      data: {{\n{_bridge_child_creates[r['relation_name']]}\n      }},\n"
+            f"    }});"
+        ) if r['relation_name'] in _bridge_child_creates else
+        f"    const {r['relation_name']} = await tx.{r['target']}.create({{ data: {{}} }});"
+        for r in auto_create_oto_rels
+    )
     # Parents that attach THIS entity to themselves through a nullable FK: the
     # search below narrows its options to records that are not attached yet.
     list_child_attach_callers = _list_child_attach_callers(schema, parent)
@@ -3852,13 +3850,21 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
     # an independent child is never touched by update{{parent}}'s own write,
     # so it must not participate in that update's stale-snapshot comparison
     # either (its own route/actions has its own concurrency handling).
+    # An x-bridge child sits under `<bridge>` in the stored row but at the top
+    # level in the snapshot the client sends back (the getter flattens it), so
+    # its mapping reads either shape.
     snapshot_child_mappings = '\n'.join(
+        (
+            f"    {c['property_name']}: normalizeChildRefs(safeSnapshot.{c['property_name']}"
+            f" ?? (safeSnapshot.{c['bridge_via']['relation']} as Record<string, unknown> | null | undefined)"
+            f"?.{c['property_name']}),"
+        ) if c.get('bridge_via') else
         f"    {c['property_name']}: normalizeChildRefs(safeSnapshot.{c['property_name']}),"
         for c in write_ch
     )
     snapshot_include_props = (
         ',\n    include: {\n      ' +
-        ',\n      '.join(f"{c['property_name']}: {{ select: {{ id: true }} }}" for c in write_ch) +
+        ',\n      '.join(_child_select(c, "{ select: { id: true } }")[0] for c in write_ch) +
         '\n    }'
         if write_ch else ''
     )
@@ -3880,8 +3886,6 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
         and _list_child_attach_fk(c, schema, model)
     ]
     # Extend with bridge parent targets so child forms load parent entity autocomplete options
-    if bridge_child_ir:
-        selection_targets = _dedupe_ordered([*selection_targets, *bridge_child_ir.get('parent_targets', [])])
 
     # Required FK relation fields (cmd_516 Option B, page_new blocking check):
     # a required many-to-one FK or required selector-OTO FK whose target the
@@ -4587,10 +4591,25 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
 
                 child_include_entries.append(f"{prop}: {{ include: {{ {', '.join(parts)} }} }}")
 
+    # An x-bridge child is read through its bridge row: its include entry (built
+    # above like any other child's) moves under `<bridge>: { include: ... }`.
+    _bridge_child_include: dict[str, str] = {}
+    for c in children_raw:
+        bv = c.get('bridge_via')
+        if not bv:
+            continue
+        _entry = next(e for e in child_include_entries if e.startswith(f"{c['property_name']}:"))
+        child_include_entries.remove(_entry)
+        _bridge_child_include[bv['name']] = _entry
+
     # Include entries for auto-create one-to-one rels with their nested children
     one_to_one_include_entries = []
     for r in auto_create_oto_rels:
-        if not r['children']:
+        if r['target'] in _bridge_child_include:
+            one_to_one_include_entries.append(
+                f"{r['relation_name']}: {{ include: {{ {_bridge_child_include[r['target']]} }} }}"
+            )
+        elif not r['children']:
             one_to_one_include_entries.append(f"{r['relation_name']}: true")
         else:
             nested_parts = []
@@ -4852,15 +4871,29 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
     decimal_deep_relations = [
         {'key': r['relation_name'], 'source': r['relation_name'], 'is_list': False}
         for r in [*parent_rels, *selector_oto_rels, *auto_create_oto_rels]
-        if _entity_decimal_deep(r['target'], schema)
+        if _entity_decimal_deep(r['target'], schema) and r['target'] not in _bridge_child_include
     ] + [
         {'key': r['prop_name'], 'source': r['relation_name'], 'is_list': False}
         for r in reverse_oto_rels
         if _entity_decimal_deep(r['target'], schema)
     ] + [
-        {'key': c['property_name'], 'source': c['property_name'], 'is_list': True}
+        {'key': c['property_name'], 'source': _child_select(c, 'true')[1].removeprefix('?.'), 'is_list': True}
         for c in children_raw
         if c.get('output_type') != 'comments' and _entity_decimal_deep(c['name'], schema)
+    ]
+    # x-bridge children are read through the bridge row; the detail object
+    # carries them at the top level like any other child, so the form, the
+    # REST response and the snapshot see the same shape (Decimal-bearing ones
+    # are flattened by decimal_deep_relations above).
+    bridge_child_reads = [
+        {'key': c['property_name'], 'source': _child_select(c, 'true')[1].removeprefix('?.')}
+        for c in children_raw
+        if c.get('bridge_via') and not _entity_decimal_deep(c['name'], schema)
+    ]
+    # The bridge row itself goes out as `{ id }`: its children are already at the
+    # top level, and a nested copy would carry raw Decimal values.
+    bridge_rel_reads = [
+        r['relation_name'] for r in auto_create_oto_rels if r['target'] in _bridge_child_include
     ]
     virtual_mapping = '\n'.join(
         f"    {vc['field_name']}: virtualData.get(String({parent_camel}.id ?? ''))?.{vc['field_name']} ?? '',"
@@ -4963,11 +4996,7 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
     # consumed by api_import_route.ts.jinja2) -- "import creates/updates
     # the parent row only" is unchanged, only the path it takes changed.
     #
-    # A bridge-child parent selection (bridge_child_params_str) is no
-    # longer a partial exception here: such an entity is excluded from
-    # import_eligible entirely (see the "Import eligibility" block above),
-    # so it never reaches this point with import_eligible true. Every
-    # entity that reaches here (import_eligible true) always converges
+    # Every entity that reaches here (import_eligible true) always converges
     # through add/update{{parent_pascal}} -- there is no remaining
     # unconverged fallback case, so no separate "is the service call
     # feasible" flag is needed; import_eligible alone answers it.
@@ -5090,6 +5119,7 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
         is_audited=is_audited,
         invalidates_permission_cache=model in PERMISSION_CACHE_MODELS,
         invalidates_api_key_cache=model in API_KEY_CACHE_MODELS,
+        prunes_api_key_roles=API_KEY_ROLE_PRUNE_MODELS.get(model),
         item_context_select=item_context_select,
         sortable_fields_quoted=sortable_fields_quoted,
         filterable_fields_quoted=filterable_fields_quoted,
@@ -5102,9 +5132,17 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
         # SAME source getters.ts.jinja2 renders from, instead of a second,
         # independently-derived guess that could drift out of sync with it.
         sort_filter_fields=_scalar_props,
+        # Issue #901: scalar columns left out of the allow-list for want of an
+        # index (generate.py prints them after the entity loop), and the exempt
+        # enum/boolean columns searched without one.
+        sort_filter_unindexed_fields=sort_filter_unindexed_fields,
+        unindexed_search_fields_quoted=unindexed_search_fields_quoted,
         sort_filter_field_kinds=_field_kinds,
         sort_filter_relation_fields=_relation_filter_fields,
         sort_filter_enum_members=_enum_members,
+        # Decimal scale per 'decimal'-kind column (DECIMAL_SCALES), structured for the dashboard
+        # filter spec (generators.dashboard_filter_spec, Issue #907).
+        sort_filter_decimal_scales=_decimal_scales,
         # Internal bridge FK columns (approvable_id, attachable_id, ...): kept in the REST
         # allow-list above, but the Web and mobile list panels never offer them.
         sort_filter_panel_excluded=sorted(get_internal_bridge_fk_prop_names(model_def, schema)),
@@ -5131,6 +5169,8 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
         decimal_field_names=decimal_field_names,
         decimal_display_columns=decimal_display_columns,
         decimal_deep_relations=decimal_deep_relations,
+        bridge_child_reads=bridge_child_reads,
+        bridge_rel_reads=bridge_rel_reads,
         relationship_mapping_needs_decimal_helper=relationship_mapping_needs_decimal_helper,
         # Children
         children_raw=children_raw,
@@ -5140,11 +5180,6 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
         named_constants=_all_named_constants,
         reaction_value_type=reaction_value_type,
         reaction_batch_query=reaction_batch_query,
-        bridge_parent_options=bridge_parent_options,
-        bridge_child_ir=bridge_child_ir,
-        bridge_child_params_str=bridge_child_params_str,
-        bridge_child_pre_create_code=bridge_child_pre_create_code,
-        bridge_child_fk_data_line=bridge_child_fk_data_line,
         bridge_cleanup_rels=bridge_cleanup_rels,
         bridge_pre_delete_select=bridge_pre_delete_select,
         bridge_post_delete_cleanups=bridge_post_delete_cleanups,
@@ -5163,6 +5198,7 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
         child_args_for_call=child_args_for_call,
         child_nested_create=child_nested_create,
         child_nested_update=child_nested_update,
+        bridge_child_update_code=bridge_child_update_code,
         list_child_attach_callers=list_child_attach_callers,
         list_child_attach_self_fk=list_child_attach_callers.get(parent),
         attach_ancestor_walk_code=(

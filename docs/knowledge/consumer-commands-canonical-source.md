@@ -1,6 +1,6 @@
 # Consumer `.claude/commands/*.md` — canonical source
 
-`docs/consumer-commands/{generate-schema,update-code,update-component}.md`
+`docs/consumer-commands/{generate-schema,update-code,update-component,update-docs}.md`
 in this repo hold the canonical, shared text of the corresponding
 `## Completion gate` (and, for `generate-schema.md`, the `## Scenario &
 Confirmation Protocol`) sections used by consumer repos generated from
@@ -56,6 +56,34 @@ consumer, referencing the canonical file for the shared part only.
   "KEEP LOCAL" in the canonical file because they are measured facts or
   (in one case) a genuine documented behavioral divergence between
   consumers that this change does not resolve.
+
+- `update-docs.md`: canonical in full. Its only required step is the
+  docs-only scope check `app-generator/scripts/check_docs_only_change.sh
+  --profile consumer`, whose path list is pinned by pytest to the
+  `detect-changes` job of `docs/consumer-commands/ci.yml` (see
+  `docs/knowledge/update-docs-gate.md`). A consumer's own check that reads
+  its documentation is the one KEEP LOCAL item.
+
+`update-code.md`, `update-component.md` and `generate-schema.md` also carry
+a conditional "Named specs" step (`npm --prefix app-generator run
+test:e2e:cy:spec -- <spec>`): it re-runs the Cypress specs a task names,
+typically UI specs that failed in the consumer's CI, without making the full
+UI suite a local step (`docs/knowledge/testing-cypress.md` "Re-running named
+specs").
+
+### Rolling these out to a consumer
+
+A consumer picks up changes to the three existing files through its
+submodule pointer, since its thin files only point here. A new canonical
+file needs one thing in the consumer itself: a thin
+`.claude/commands/update-docs.md` (and `.codex/prompts/update-docs.md` if
+the consumer has Codex prompts) in the shape of its `update-code.md` —
+frontmatter, "This is an **update-docs** task", the scope line "Edit only
+documentation paths (see the canonical file); do **not** touch
+`app-generator/`", and "## Completion gate — see
+`app-generator/docs/consumer-commands/update-docs.md`" — plus the
+`update-docs` entry in the consumer's own task-type list (CLAUDE.md /
+AGENTS.md) and in any hook or prompt that lists the task types.
 
 ## What this canonicalization does not do
 

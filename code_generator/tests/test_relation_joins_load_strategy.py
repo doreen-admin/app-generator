@@ -104,7 +104,13 @@ def test_detail_getter_uses_join_strategy_when_relation_is_included():
 
 
 def _list_getter_body(getters_ts: str, model: str) -> str:
-    marker = f'prisma.{model}.findMany({{'
+    # An entity with an unindexed enum / boolean column builds its page query
+    # as findPage()/countPage() so it can run under a statement timeout
+    # (Issue #901); any other entity keeps the inline Promise.all.
+    if 'const findPage = (db: ListQueryDb)' in getters_ts:
+        start = getters_ts.index(f'const findPage = (db: ListQueryDb) => db.{model}.findMany({{')
+        end = getters_ts.index(f'const countPage = (db: ListQueryDb) => db.{model}.count(', start)
+        return getters_ts[start:end]
     start = getters_ts.index('const [rowsRaw, total] = await Promise.all([')
     end = getters_ts.index(f'prisma.{model}.count({{ where }}),', start)
     return getters_ts[start:end]

@@ -18,7 +18,6 @@ import pytest
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE / 'fixtures' / 'mobile_token_storage' / 'harness.mjs'
 TEMPLATE = HERE.parent / 'templates' / 'mobile' / 'lib' / 'token-storage.ts.jinja2'
-APP_JSON = HERE.parent / 'templates' / 'mobile' / 'app.json.jinja2'
 
 
 def _run(tmp_path: Path, **scenario) -> dict:
@@ -77,7 +76,10 @@ def test_web_never_touches_secure_store(tmp_path):
 
 
 def test_the_secure_store_plugin_is_declared_so_standalone_builds_get_the_face_id_text():
-    assert 'expo-secure-store' in APP_JSON.read_text()
+    # app.json is built by mobile_release.build_app_json (Issue #987); the plugin is there whatever the settings.
+    import mobile_release
+    for settings in ({'enabled': True}, {'enabled': True, 'splash': {'image': 'a.png'}}):
+        assert 'expo-secure-store' in mobile_release.build_app_json(settings)['expo']['plugins']
 
 
 def test_the_lock_decision_is_stored_at_save_time_and_reused_on_read(tmp_path):

@@ -4,7 +4,9 @@
 # Builds and RUNS a whole app: the default schema plus a dedicated fixture schema
 # (code_generator/tests/fixtures/security_matrix_e2e_gate/) with organization-scoped entities that
 # refer to each other by foreign key, carry an assignee, and use invalidation, approval, attachments,
-# comments, splitting and an `x-filter-values` view. The default schema has no entity that mixes
+# comments, splitting, an `x-filter-values` view, a state machine, readonly fields, a server-filled
+# field and an x-bridge child. It is also the default home of every opt-in schema key no other gate-run schema declares
+# (docs/knowledge/optin-feature-gate-coverage.md). The default schema has no entity that mixes
 # these, so the generated security tests (permission denied, cross-organization) otherwise never
 # ran against such an entity in the mandatory gate.
 #
@@ -12,7 +14,8 @@
 #
 # After the build it checks that
 #   * the security manifest lists the fixture entities with the operations that prove each feature
-#     is generated (so the fixture cannot silently stop exercising a feature), then
+#     is generated, and the generated output carries each opt-in feature's mark (so the fixture
+#     cannot silently stop exercising a feature), then
 #   * `npm run check:security-matrix` passes on the merged schema, then
 #   * the generated API specs of the fixture entities pass against the running app, then
 #   * the fixture's Server Action flows (flows/*.test.ts, vitest against the same database) pass:
@@ -158,6 +161,7 @@ expected = {
     "sx_split": {"update", "bulk_update"},
     "sx_open_task": {"list", "detail"},
     "sx_entry": {"import", "action_add"},
+    "sx_order": {"create", "update", "bulk_update", "capabilities", "action_update"},
 }
 problems = []
 for entity, operations in expected.items():
@@ -170,6 +174,29 @@ for entity, operations in expected.items():
         problems.append(f"{entity}: missing operations {sorted(operations - have)}")
     if not any(c["case"] == "cross_org" for c in cells) and entity != "sx_open_task":
         problems.append(f"{entity}: no cross-organization cell")
+
+# The opt-in features no other gate-run schema declares (Issue #1120) leave these marks in the
+# generated output; a missing mark means the feature is no longer generated for the fixture.
+generated_marks = {
+    "x-state-machines": ("lib/state_transitions.ts", "sx_order"),
+    "x-readonly": ("app/api/sx_order/route.ts", "Field note is read-only"),
+    "x-readonly-fields": ("app/api/sx_order/route.ts", "Field reference_code is read-only"),
+    "x-server-value": ("lib/sx_order/service.ts", "_serverValueOverrides['requester_id']"),
+    "x-autocomplete-context": ("components/sx_task/FormUpsert.tsx", "formValues: { sx_account_id: "),
+    "x-enum-namespace": ("messages/en.json", '"SxOrderState"'),
+    # x-bridge: the parent writes its children through its own bridge row, and a split part gets a
+    # fresh one.
+    "x-bridge": ("lib/sx_order/service.ts", "await tx.sx_memoable.update({"),
+    "x-bridge (split)": ("app/api/sx_split/[id]/actions/split/route.ts", "await tx.sx_memoable.create({ data: {} })"),
+}
+for key, (path, mark) in generated_marks.items():
+    try:
+        text = open(path, encoding="utf-8").read()
+    except FileNotFoundError:
+        problems.append(f"{key}: {path} was not generated")
+        continue
+    if mark not in text:
+        problems.append(f"{key}: {path} lacks {mark!r}")
 if problems:
     print("security-matrix-e2e-gate: the fixture no longer exercises its features:", *problems, sep="\n  ", file=sys.stderr)
     sys.exit(1)

@@ -269,6 +269,33 @@ test.describe('List: sort and filter by a relation column', () => {
     await expect(titles.first()).toHaveText('Rel eta');
     expect(filters).toContain('Beta');
   });
+
+  test('a list row shows the relation columns of x-display.table by their label (Issue #1447)', async ({ page }) => {
+    // mobile_task's table lists title, mobile_group (required) and mobile_profile (a nullable one-to-one selector).
+    let listBody: { rows: Record<string, unknown>[] } | null = null;
+    page.on('response', async (response) => {
+      if (response.url().includes('/api/mobile_task?') && response.request().method() === 'GET') {
+        listBody = (await response.json()) as { rows: Record<string, unknown>[] };
+      }
+    });
+    await login(page);
+    await page.getByTestId('footer-tab-mobile_task').click();
+    await expect(page.getByTestId('list-mobile_task')).toBeVisible();
+    await page.getByTestId('list-new').click();
+    await page.getByTestId('field-title').fill('Row with labels');
+    await pick(page, 'mobile_group_id', 'group-seed-2');
+    await page.getByTestId('form-save').click();
+    await expect(page.getByTestId('view-mobile_task')).toBeVisible();
+    const id = new URL(page.url()).pathname.split('/').pop()!;
+    await page.getByTestId('view-back').click();
+    await page.getByTestId('list-search').fill('Row with labels');
+    await expect(page.getByTestId(`list-cell-${id}-title`)).toHaveText('Row with labels');
+    await expect(page.getByTestId(`list-cell-${id}-mobile_group_id`)).toHaveText('Mobile Group: Beta Group');
+    // No profile linked: the cell reads `-`, never an id.
+    await expect(page.getByTestId(`list-cell-${id}-mobile_profile_id`)).toHaveText('Mobile Profile: -');
+    // The REST list already embeds the related record under the relation name; the row reads its label from it.
+    await expect.poll(() => listBody?.rows.find((row) => row.id === id)?.mobile_group).toMatchObject({ id: 'group-seed-2', name: 'Beta Group' });
+  });
 });
 
 test.describe('Relation pickers: one-to-many list of the entity\'s own kind', () => {

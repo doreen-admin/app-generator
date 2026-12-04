@@ -18,7 +18,8 @@ copy it is pointed at and never on the repository's own schema files:
     before generate-code so the write-once virtual-column resolver stub is not written over it, and
   * lib/scheduled-tasks/<task_id>/service_scheduled_handler.ts <- scheduled_task_handlers/<task_id>.ts,
     placed before generate-code so the write-once handler stub is not written over it, and
-    a top-level x-scheduled-tasks list (added to the default schema when it declares none), and
+    a top-level x-scheduled-tasks list or x-state-machines map (each added to the default schema
+    when it declares none), and
   * messages/{en,ja}.json            <- messages_validation.json (a consumer
     namespace, as prj_sync would merge it).
 
@@ -42,8 +43,9 @@ def compose_json_schema(fixture_dir: Path, app_dir: Path) -> None:
     with (fixture_dir / "json_schema.yaml").open(encoding="utf-8") as f:
         fixture = yaml.load(f)
 
-    # Optional top-level lists a fixture may add (the scheduled-task-e2e-gate declares tasks).
-    for key in ("x-scheduled-tasks",):
+    # Optional top-level keys a fixture may add: the scheduled-task-e2e-gate declares tasks, the
+    # security-matrix-e2e-gate a state-machine pointer map.
+    for key in ("x-scheduled-tasks", "x-state-machines"):
         if key in fixture:
             if default.get(key):
                 sys.exit(f"fixture declares {key}, which the default schema already has")

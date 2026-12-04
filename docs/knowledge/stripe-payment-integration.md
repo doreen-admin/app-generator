@@ -1,7 +1,7 @@
 # Stripe payment integration — `x-payment` record lifecycle
 
 **Status: Implemented; the generator side is covered by the `payment_gate` fixture, the consumer side is verified against Stripe test mode separately**
-**Date: 2026-08-16 (updated 2026-09-30: Price from `stripe_price_id` only, server-side Price and quantity, promotion codes)**
+**Date: 2026-08-16 (updated 2026-09-30: Price from `stripe_price_id` only, server-side Price and quantity, promotion codes; 2026-12-02: reconciliation task, Issue #789)**
 
 ## Scope decision
 
@@ -91,8 +91,47 @@ of `x-payment`.
 If the webhook is not delivered at all (for example no `stripe listen` in local
 development), a cancel from the cancel page still removes the record and the
 success page still confirms a payment, but an abandoned checkout stays until
-the event arrives. A scheduled job that lists undelivered events is not
-implemented.
+the event arrives, or until the reconciliation task below settles it.
+
+7. **Reconciliation (Issue #789).** Declare the reserved scheduled task
+   `payment_reconciliation` to settle the records whose webhook never arrived
+   (the buyer closed the tab and the `checkout.session.expired` or
+   `checkout.session.completed` event was lost):
+
+   ```yaml
+   x-scheduled-tasks:
+     - task_id: payment_reconciliation
+       handler: reconcilePayments
+       interval: "30 3 * * *"
+   ```
+
+   The generated handler calls `reconcilePendingPayments()`
+   (`lib/payment/reconcile.ts`). It scans the `payable` rows still `pending`
+   whose `expires_at` has passed, plus rows that never got a session (the
+   placeholder `pending:<record id>`, older than one session lifetime), in id
+   order, at most 2000 per run. For each it asks Stripe for the session and
+   settles it through the same functions the webhook and the return pages use:
+
+   | Stripe reports | Result |
+   |---|---|
+   | `payment_status: 'paid'` | `confirmPaidSession()`: the row becomes `paid`, the record stays |
+   | `status: 'expired'` | `removeUnpaidPayable()`: the record (through `delete{Entity}()`) and the row are removed |
+   | `status: 'open'` after its expiry | the session is expired now; removed once Stripe reports it `expired` |
+   | `status: 'complete'`, unpaid (a delayed payment method still processing) | left for the async payment events or a later run |
+   | no session for the row (placeholder) | removed; no Checkout was ever created |
+   | an unknown session id, or Stripe unreachable | left and logged; the run fails so the next call retries it |
+
+   It is a row scan, not a replay of Stripe's undelivered events: it needs no
+   event history (Stripe keeps events 30 days) and works the same with the
+   fake client. A session id Stripe does not know is never taken as "unpaid",
+   so a Stripe key for the wrong account deletes nothing.
+
+   Scheduled tasks run once per business date (the run guard in
+   `docs/knowledge/scheduled-task-operations.md`), so a record whose webhook
+   was lost is settled within a day; a failed run is retried by the next call
+   the same day. Declaring the task without any `x-payment` entity fails
+   `generate-code`. `lib/payment/reconcile.ts` is generated with the rest of
+   the lifecycle whether or not the task is declared.
 
 The pages and the webhook can settle the same record at the same moment (Stripe
 sends the expired event right after the cancel page expires the session), so
@@ -208,6 +247,16 @@ A consumer writes its migration at deploy time.
 | `stripe_checkout_session_id` | Unique; the webhook's lookup key |
 | `amount`, `currency` | Filled from the Checkout Session; on payment they are overwritten with the paid `amount_total` (after any promotion code) and `currency` |
 | `created_at`, `paid_at` | |
+| `expires_at` | When the Checkout Session stops being payable, stored when the session is attached; null until then. The reconciliation task reads it (`@@index([status, expires_at])`) |
+
+An app generated before Issue #789 has a `payable` model without
+`expires_at`. The next `generate-code` replaces the generated `payable` model
+and `PayableStatus` enum in `prisma/schema.prisma` with the current ones (a
+hand-written model in another shape stops generation with a message). The
+consumer writes the migration: a nullable `expires_at timestamptz(0)` column,
+and `payable_status_expires_at_idx` replacing `payable_status_idx`. Existing
+pending rows keep `expires_at` null; the reconciliation task falls back to
+`created_at` for them.
 
 The declaring entity's own table gets no extra column, so every generated list,
 view and export path keeps working: a provisional record is an ordinary row
@@ -253,6 +302,8 @@ Always regenerated (not stubs):
   "Generated specs without a Stripe key").
 - `lib/payment/fake_stripe.ts` — the in-memory Checkout Session fake that
   switch hands out.
+- `lib/payment/reconcile.ts` — `reconcilePendingPayments()`, what the reserved
+  `payment_reconciliation` scheduled task runs (Issue #789).
 - the `payable` model in `prisma/schema.prisma`.
 - `add{Entity}()`, `POST /api/{entity}` and the Server Action of each
   `x-payment` entity carry the lifecycle above.
@@ -623,7 +674,15 @@ the success page confirms a paid session with no webhook delivered and confirms
 nothing for an unpaid, unknown or foreign session; either page and the matching
 webhook event, in either order or at the same moment, remove or confirm the
 record once (one delete, one audit event, one `afterDelete`, one `paid_at`);
-the session is created with an `expires_at` of about 31 minutes. The create-time rollback inside
+the session is created with an `expires_at` of about 31 minutes, and the payable
+row stores it; the reconciliation run (Issue #789) leaves a session that has not
+expired alone, removes the record of an expired session or of a row that never
+got one, confirms a paid session, expires a still-open session and removes the
+record only once Stripe reports it expired, leaves a completed-but-unpaid
+session and an unknown session (counted as failed), never touches a paid row,
+and works through more than one batch in a run. The fixture declares the
+reserved `payment_reconciliation` task, so its generated handler is
+type-checked with `lib/payment/reconcile.ts`. The create-time rollback inside
 `add{Entity}()` is checked structurally by the pytest assertions above, not
 executed. It is a required, unconditional CI job (`payment-gate-fixture`).
 
@@ -650,5 +709,5 @@ Subscriptions, several line items per record (differing weekday and weekend
 rates), a per-record Price that no related entity carries, restricting a record
 after payment, and showing a pending
 record differently in list or view screens (`payable.status` is available for
-it). A record whose Checkout Session never produces an event relies on Stripe
-expiring the session; no scheduled clean-up exists.
+it). Replaying Stripe's undelivered events (`events.list`) is not used: the
+reconciliation task asks Stripe for each pending row's session instead.

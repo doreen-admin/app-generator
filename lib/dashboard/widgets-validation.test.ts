@@ -10,6 +10,14 @@ const catalog = [
       { name: 'status', label: 'Status', kind: 'enum' as const, enum_values: ['open', 'closed'] },
       { name: 'created_at', label: 'Created at', kind: 'datetime' as const, datetime_format: 'date-time' as const },
     ],
+    filter: {
+      fields: [{ key: 'points', label: 'Story points', kind: 'number' as const }],
+      allowed: ['status', 'points'],
+      kinds: { status: 'enum' as const, points: 'number' as const },
+      relations: {},
+      enum_members: { status: ['open', 'closed'] },
+      decimal_scales: {},
+    },
   },
 ];
 
@@ -56,7 +64,14 @@ describe('validateWidgets', () => {
     expect(keyOf({ chart_type: 'line' })).toBe('DashboardWidgetProblem.lineNeedsBucket');
     expect(keyOf({ stack_mode: 'stacked' })).toBe('DashboardWidgetProblem.stackNeedsSeries');
     expect(keyOf({ timezone: 'asia_tokyo' })).toBe('DashboardWidgetProblem.timezoneNeedsDatetime');
-    expect(keyOf({ filter_field: 'status', filter_value: 'archived' })).toBe('DashboardWidgetProblem.invalidFilterValue');
+    expect(keyOf({ filter_conditions: [{ field: 'status', value: 'archived' }] })).toBe('DashboardWidgetProblem.invalidFilterValue');
+    expect(keyOf({ filter_conditions: [{ field: 'status', operator: '>', value: 'open' }] })).toBe('DashboardWidgetProblem.invalidFilterOperator');
+    expect(keyOf({ filter_conditions: [{ field: 'gone', value: 'x' }] })).toBe('DashboardWidgetProblem.unknownField');
+  });
+
+  it('names a filter field by the label the filter panel shows', () => {
+    const error = rejection([{ ...good, filter_conditions: [{ field: 'points', value: 'many' }] }]);
+    expect(error.messageArgs).toMatchObject({ field: 'Story points', kind: 'number', value: 'many' });
   });
 
   it('does not re-judge a stored widget that is saved unchanged', () => {
@@ -69,7 +84,29 @@ describe('validateWidgets', () => {
     expect(rejection([{ ...legacy, id: 'new' }], [legacy]).messageKey).toBe('DashboardWidgetProblem.dataSourceUnavailable');
   });
 
+  it('compares stored filter conditions by content', () => {
+    const stored = { id: 'w1', ...good, entity_name: 'removed_entity', filter_conditions: [{ field: 'x', value: '1' }] };
+    expect(() => validateWidgets(catalog, [{ ...stored, filter_conditions: [{ field: 'x', value: '1' }] }], [stored])).not.toThrow();
+    expect(rejection([{ ...stored, filter_conditions: [{ field: 'x', value: '2' }] }], [stored]).messageKey)
+      .toBe('DashboardWidgetProblem.dataSourceUnavailable');
+    // A missing list is the same as an empty one.
+    const empty = { id: 'w2', ...good, entity_name: 'removed_entity', filter_conditions: [] };
+    expect(() => validateWidgets(catalog, [{ ...empty, filter_conditions: undefined }], [empty])).not.toThrow();
+  });
+
   it('rejects nothing when the schema offers no data source to judge against', () => {
     expect(() => validateWidgets([], [{ ...good, entity_name: 'anything' }])).not.toThrow();
+  });
+
+  it('rejects filter_conditions that is not a condition list, even with no data source and on an unchanged widget', () => {
+    for (const bad of [null, 'status=open', { field: 'status' }, [{ field: '', value: 'x' }]]) {
+      const widget = { id: 'w1', ...good, filter_conditions: bad };
+      expect(() => validateWidgets([], [widget], [widget])).toThrow(AppError);
+      try {
+        validateWidgets([], [widget], [widget]);
+      } catch (e) {
+        expect(e).toMatchObject({ code: 'VALIDATION', field: 'widgets', messageKey: 'DashboardWidgetProblem.malformedFilter' });
+      }
+    }
   });
 });

@@ -62,10 +62,11 @@ def test_spec_follows_the_rest_list_allow_list_and_kinds(out):
     literal = _spec_literal(_page(out, 'mobile_note'))
     sort_keys = _keys(literal, 'sortKeys')
     filter_keys = _keys(literal, 'filterKeys')
-    # Every scalar column the REST list sorts on, including the audit dates; no record id.
-    assert sort_keys == ['title', 'details', 'status', 'priority', 'amount', 'is_done', 'due_on', 'created_at', 'updated_at']
+    # Every scalar column the REST list sorts on; no record id. The audit dates have no index in the
+    # fixture, so the list does not search them (Issue #901).
+    assert sort_keys == ['title', 'details', 'reference', 'status', 'priority', 'amount', 'is_done', 'due_on']
     # A date column is sort-only; the rest take a filter control.
-    assert filter_keys == ['title', 'details', 'status', 'priority', 'amount', 'is_done']
+    assert filter_keys == ['title', 'details', 'reference', 'status', 'priority', 'amount', 'is_done']
     assert "key: 'status', label: tf.has('status') ? tf('status') : 'Status', kind: 'enum', options: ['open', 'closed']" in literal
     assert "kind: 'number' }" in literal and "kind: 'decimal' }" in literal and "kind: 'boolean' }" in literal
     assert 'id' not in sort_keys
@@ -96,7 +97,7 @@ def test_internal_bridge_fk_columns_are_left_out_of_the_panel(out):
     for entity, column in (('mobile_asset', 'attachable_id'), ('mobile_thread', 'commentable_id')):
         literal = _spec_literal(_page(out, entity))
         assert column not in literal, entity
-        assert _keys(literal, 'sortKeys') == ['title', 'created_at', 'updated_at'], entity
+        assert _keys(literal, 'sortKeys') == ['title'], entity  # unindexed audit dates are not searchable (Issue #901)
         assert _keys(literal, 'filterKeys') == ['title'], entity
 
 

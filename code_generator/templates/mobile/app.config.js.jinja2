@@ -1,0 +1,9 @@
+// Generated from code_generator/templates/mobile/app.config.js.jinja2. Do not edit by hand.
+// app.json holds the static config (x-generator.mobile). This file only sets the display name from
+// NEXT_PUBLIC_APP_TITLE, the variable that also titles the Web app (lib/site-config.ts). Unset, the
+// name in app.json stays. Set it where the app is bundled: mobile/.env for a local build, the build
+// profile's env or an EAS environment variable for EAS Build.
+module.exports = ({ config }) => ({
+  ...config,
+  name: process.env.NEXT_PUBLIC_APP_TITLE || config.name,
+});

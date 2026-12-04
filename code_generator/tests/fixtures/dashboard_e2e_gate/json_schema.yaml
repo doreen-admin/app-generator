@@ -1,0 +1,99 @@
+# Fixture entities for the dashboard-e2e-gate. ONLY the entities this gate needs:
+# scripts/check_dashboard_e2e_gate_fixture.sh merges them into a COPY of the default
+# code_generator/json_schema.yaml inside a disposable build directory. The default schema (which
+# opts no entity into the dashboard, so its aggregate route is never generated), its generated output
+# and every other fixture stay untouched.
+#
+#   dg_ticket     the dashboard data source (x-display.dashboard: true), scoped by organization, with
+#                 one column of every kind a widget filter handles: text (title), native enum (status),
+#                 number (points), decimal (amount), yes/no (is_urgent), date (due_on), and two foreign
+#                 keys: project_id (labelled by dg_project.name) and milestone_id, whose labelField runs
+#                 through a relation (project.name, Issue #1450).
+#   dg_project    the label source of both foreign keys.
+#   dg_milestone  the intermediate entity of the dotted labelField.
+#
+# `api: true` lets the specs create records through the REST routes; `test: true` puts the entities in
+# the generated test helpers' permission grant (`db:grantAllPermissions`).
+definitions:
+  dg_project:
+    x-generate:
+      list: true
+      view: true
+      new: true
+      edit: true
+      delete: true
+      invalidate: false
+      api: true
+      test: true
+    x-display:
+      table:
+        - name:
+            primary: true
+    properties:
+      name: {}
+      organization_id:
+        x-relationship:
+          labelField: name
+
+  dg_milestone:
+    x-generate:
+      list: true
+      view: true
+      new: true
+      edit: true
+      delete: true
+      invalidate: false
+      api: true
+      test: true
+    x-display:
+      table:
+        - title:
+            primary: true
+        - project:
+            width: 160
+    properties:
+      title: {}
+      project_id:
+        x-relationship:
+          labelField: name
+      organization_id:
+        x-relationship:
+          labelField: name
+
+  dg_ticket:
+    x-generate:
+      list: true
+      view: true
+      new: true
+      edit: true
+      delete: true
+      invalidate: false
+      api: true
+      test: true
+    x-display:
+      dashboard: true
+      table:
+        - title:
+            primary: true
+        - status:
+            width: 120
+        - project:
+            width: 160
+    properties:
+      title: {}
+      status:
+        enum: ["open", "closed", "blocked"]
+      points: {}
+      amount: {}
+      is_urgent: {}
+      due_on:
+        format: date
+      project_id:
+        x-relationship:
+          labelField: name
+      milestone_id:
+        x-relationship:
+          labelField: project.name
+      organization_id:
+        x-relationship:
+          labelField: name

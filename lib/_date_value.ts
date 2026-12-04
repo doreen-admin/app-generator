@@ -10,12 +10,16 @@
  *   date       YYYY-MM-DD
  *   date-time  ISO 8601 UTC instant, e.g. 2026-10-09T12:30:00Z
  *   time       HH:mm:ss
+ *
+ * A person enters and reads a date-time in local time (`YYYY-MM-DD HH:mm:ss`); the instant is what is
+ * stored and sent. A date has no time zone: it is the same calendar day everywhere.
  */
 export type DateValueFormat = 'date' | 'date-time' | 'time';
 
+/** The format a date / date-time / time input shows; a date-time is typed in local time. */
 export const DATE_VALUE_HINTS: Record<DateValueFormat, string> = {
   date: 'YYYY-MM-DD',
-  'date-time': 'YYYY-MM-DDTHH:mm:ssZ',
+  'date-time': 'YYYY-MM-DD HH:mm:ss',
   time: 'HH:mm:ss',
 };
 
@@ -117,4 +121,38 @@ export function instantToTimeOfDay(value: string): string {
   const instant = new Date(value);
   if (Number.isNaN(instant.getTime())) return value;
   return `${pad(instant.getHours())}:${pad(instant.getMinutes())}:${pad(instant.getSeconds())}`;
+}
+
+/**
+ * A stored date-time instant as the screens display it: `YYYY-MM-DD HH:mm` in the viewer's local time zone,
+ * the text the Web list and read-only fields show (`formatLabelValue` in lib/_format.ts). Text that is not
+ * an instant is returned as is.
+ */
+export function instantToLocalDateTime(value: string): string {
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) return value;
+  return localDateTimeText(instant).slice(0, 16);
+}
+
+function localDateTimeText(instant: Date): string {
+  return `${pad(instant.getFullYear(), 4)}-${pad(instant.getMonth() + 1)}-${pad(instant.getDate())} ${pad(instant.getHours())}:${pad(instant.getMinutes())}:${pad(instant.getSeconds())}`;
+}
+
+/**
+ * A date-time to the instant it names (`2026-10-09T12:30:00Z`), or null when it is not a valid date-time.
+ * Text without an offset (`2026-10-09 21:30`, or a bare date, read as local midnight) is local time; text
+ * with one (`...Z`, `+09:00`) is that moment.
+ */
+export function localDateTimeToInstant(text: string): string | null {
+  const trimmed = text.trim();
+  return normalizeDateValue('date-time', /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed} 00:00:00` : trimmed);
+}
+
+/**
+ * A date-time as an input shows it: local `YYYY-MM-DD HH:mm:ss`, from a stored instant or from typed text
+ * (see localDateTimeToInstant). Null when the text is not a valid date-time.
+ */
+export function toLocalDateTimeText(value: string): string | null {
+  const instant = localDateTimeToInstant(value);
+  return instant === null ? null : localDateTimeText(new Date(instant));
 }

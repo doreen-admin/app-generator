@@ -34,8 +34,8 @@ export async function anonymizeUser(userId: string): Promise<AnonymizeUserResult
   // An object, so that TypeScript keeps the assignment made inside the transaction callback.
   const avatar = { path: null as string | null };
 
-  // The hash of the API key the erasure removes, so its cache entry can be dropped after the commit.
-  let previousApiKeyHash: string | null = null;
+  // The hashes of the API keys the erasure removes, so their cache entries can be dropped after the commit.
+  let removedApiKeyHashes: string[] = [];
 
   // Unique placeholder email to satisfy @unique constraint after scrub
   const placeholderEmail = `${userId}@deleted.invalid`;
@@ -46,10 +46,9 @@ export async function anonymizeUser(userId: string): Promise<AnonymizeUserResult
       // whatever related records an earlier call left behind.
       const current = await tx.user.findUnique({
         where: { id: userId },
-        select: { anonymized_at: true, invalidated_at: true, api_key_hash: true, image_id: true },
+        select: { anonymized_at: true, invalidated_at: true, image_id: true },
       });
       if (!current) throw new Error(`User ${userId} not found`);
-      previousApiKeyHash = current.api_key_hash;
       if (current.anonymized_at) anonymizedAt = current.anonymized_at;
       const invalidatedAt = current.invalidated_at ?? anonymizedAt;
 
@@ -62,6 +61,12 @@ export async function anonymizeUser(userId: string): Promise<AnonymizeUserResult
       // 3. Delete MFA recovery codes (contain hashed TOTP secrets)
       await tx.mfa_recovery_code.deleteMany({ where: { user_id: userId } });
 
+      // 3b. Delete every API key of the user (Issue #1124): none of them may
+      // authenticate after the erasure. authenticateApiKey() also refuses a key
+      // of an invalidated user, so a key that survived would still be refused.
+      removedApiKeyHashes = (await tx.api_key.findMany({ where: { user_id: userId }, select: { key_hash: true } })).map((k) => k.key_hash);
+      await tx.api_key.deleteMany({ where: { user_id: userId } });
+
       // 4. Scrub PII fields on the user row
       await tx.user.update({
         where: { id: userId },
@@ -72,8 +77,6 @@ export async function anonymizeUser(userId: string): Promise<AnonymizeUserResult
           image_id: null,
           emailVerified: null,
           mfa_secret: null,
-          api_key_hash: null,
-          api_key_issued_at: null,
           mfa_enabled: false,
           anonymized_at: anonymizedAt,
           invalidated_at: invalidatedAt,
@@ -115,8 +118,8 @@ export async function anonymizeUser(userId: string): Promise<AnonymizeUserResult
     return { success: false, userId, anonymizedAt, errors };
   }
 
-  // The key is gone from the row; stop the per-process cache from still accepting it.
-  invalidateApiKeyCache(previousApiKeyHash);
+  // The keys are gone; stop the per-process cache from still accepting them.
+  for (const hash of removedApiKeyHashes) invalidateApiKeyCache(hash);
 
   // The stored file goes after the commit: a failure here leaves the erasure
   // in place and is reported instead of rolling it back.

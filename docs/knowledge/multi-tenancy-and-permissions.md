@@ -71,7 +71,7 @@ The `should_filter_by_org` flag is threaded into every generated getter and API 
 
 ### `audit_log` is exempt from org-scoped filtering
 
-`audit_log` is not a schema-defined entity (it has no `code_generator/json_schema.yaml` `definitions` entry) and carries no `organization_id` column, so the `should_filter_by_org` mechanism above never applies to it. Reading it is gated purely by role: `lib/authz.ts`'s `getModelPermissions()` grants users holding the `Administrator` role a read-only shortcut for this model with no organization restriction, before it ever consults the `permission` table (see "Default deny" below). No other role has a permission row for `audit_log`, so every other user is denied outright -- there is no partial, per-organization view.
+`audit_log` is not a schema-defined entity (it has no `code_generator/json_schema.yaml` `definitions` entry) and carries no `organization_id` column, so the `should_filter_by_org` mechanism above never applies to it. Reading it is gated by an ordinary `audit_log` permission row, with no organization restriction (Issue #1124; before, holding the `Administrator` role was enough). The baseline seed grants `audit_log` read to `Administrator`; a role without such a row is denied outright -- there is no partial, per-organization view. Only `read` is ever granted: `getModelPermissions()` drops any other flag of an `audit_log` row, since the database client refuses every write to the table.
 
 This is a deliberate design choice, not an oversight: audit records exist to let an administrator review activity across the whole deployment. If per-organization narrowing is ever added, it must be keyed on the organization of the *target record* each entry is about (the same basis mentions and approval-flow notifications already use), which would require a column copied at write time -- not the viewer's own organization membership, which is unrelated to what a given audit entry concerns.
 
@@ -175,7 +175,16 @@ This function:
    - All `Creator` and `Assignee` role definitions (fetched for deferred item-level resolution)
 4. Merges flags into `general`, `creator`, `assignee` sub-objects
 
-**Default deny**: if no permission rows match the model at all, `deriveRichPermissionsFromRows` returns all-false flags, so every operation is denied. A new entity is unusable until a role is granted permission rows for it (see [authorization-default-deny.md](authorization-default-deny.md)); the only exceptions are the read-only shortcuts for the `Administrator` role on `audit_log` and on `x-self-only` entities with `admin_bypass: true`.
+For a request authenticated by an API key limited to roles (Issue #1124), step 3 asks only for the rows of the roles
+associated with the key that the user still holds (Creator / Assignee only when associated), without the global rows;
+a key with no such role gets no row. See [api-key-scope.md](api-key-scope.md).
+
+**Default deny**: if no permission rows match the model at all, `deriveRichPermissionsFromRows` returns all-false flags, so every operation is denied. A new entity is unusable until a role is granted permission rows for it (see [authorization-default-deny.md](authorization-default-deny.md)); the only exception is the read-only shortcut for the `Administrator` role on `x-self-only` entities with `admin_bypass: true`. `audit_log` is read through an ordinary permission row (the baseline seed grants it to Administrator), and only its `read` flag is ever granted.
+
+**Role checks outside permission rows**: a check on role membership that no permission row expresses (the Administrator
+bypass of `x-self-only` entities, the `ScheduledTaskRunner` role) uses `actorHoldsRole(userId, roleName)`, and the
+approval role checks use `getUserRoleIds()`. Both follow an API key limited to roles. Never count role membership
+directly (`role.count({ where: { users: { some: … } } })`).
 
 ### Creator and Assignee roles
 
@@ -275,7 +284,9 @@ Two layers of caching are in place (production-only, gated by `process.env.NODE_
 | React `cache()` | Per request | Deduplicates concurrent calls within one render |
 | `TtlLruCache` (`lib/_ttl_lru.ts`) | 30 seconds, 1000 entries | Per-process; spans multiple requests |
 
-The cache is held on `globalThis`, so every bundle of `lib/authz.ts` in a process shares it. `invalidatePermissionCache()` from `lib/authz.ts` clears it. The generated `service.ts` of `role`, `permission` and `user` (whose `roles` field sets role membership) calls it after each create, update or delete commits, so these writes apply at once on the instance that handled them (`PERMISSION_CACHE_MODELS` in `code_generator/build_context.py` lists the entities). Code that changes permissions, roles or role membership outside those service functions must call it too.
+The cache is held on `globalThis`, so every bundle of `lib/authz.ts` in a process shares it. `invalidatePermissionCache()` from `lib/authz.ts` clears it. The generated `service.ts` of `role`, `permission` and `user` (whose `roles` field sets role membership) calls it after each create, update or delete commits, so these writes apply at once on the instance that handled them (`PERMISSION_CACHE_MODELS` in `code_generator/build_context.py` lists the entities). Code that changes permissions, roles or role membership outside those service functions must call it too. The cache key carries the API key scope (`full`, or the id of a key limited to roles), so a limited key never reads an answer cached for the user's full permissions.
+
+The generated `update` of `user` and `role` also removes, in its transaction, the association of an API key with a role its user no longer holds (`pruneStaleApiKeyRoles()` in `lib/api-key-scope.ts`, `API_KEY_ROLE_PRUNE_MODELS` in `code_generator/build_context.py`). Code that changes role membership outside those service functions must call it too.
 
 ---
 
@@ -504,7 +515,7 @@ A role, permission or role-membership write clears the permission cache of the p
 
 ### API key cache has a 5-minute lag
 
-Issuing a new key through the settings page (`issueApiKey()` in `lib/setting/api-key-actions.ts`) calls `invalidateApiKeyCache(oldHash)` in the same process, so the old key stops working there at once. Another server process keeps accepting the old key until its own cache entry ages out, up to 5 minutes in production. Erasing a user (`anonymizeUser()`) drops the cached entry for the removed key the same way, and so does deleting a `user` row through the generated service (`deleteUser()`, which collects the deleted rows' `api_key_hash` inside the transaction and drops them after it commits; `API_KEY_CACHE_MODELS` in `code_generator/build_context.py`, Issue #1397). Any other code that replaces or clears `user.api_key_hash` must call `invalidateApiKeyCache()` with the old hash.
+Revoking a key, or changing its scope or expiry, through the settings page (`lib/setting/api-key-actions.ts`) calls `invalidateApiKeyCache(hash)` in the same process, so the change applies there at once. Another server process keeps its cached entry until it ages out, up to 5 minutes in production. Erasing a user (`anonymizeUser()`) drops the cached entries for the user's removed keys the same way, and so does deleting a `user` row through the generated service (`deleteUser()`, which collects the hashes of the deleted rows' `api_key` rows inside the transaction and drops them after it commits; `API_KEY_CACHE_MODELS` in `code_generator/build_context.py`, Issue #1397). Any other code that deletes or changes an `api_key` row must call `invalidateApiKeyCache()` with its hash.
 
 ### No approval-flow permission integration
 

@@ -113,6 +113,13 @@ def _clean_field_schema(defn: dict) -> dict:
     rather than emitting an empty, meaningless `{}` schema object.
     """
     cleaned = {k: v for k, v in defn.items() if k in _STANDARD_SCHEMA_KEYS}
+    if defn.get('_prisma_json_type'):
+        # A Prisma Json column holds any JSON value; its nominal `type: object`
+        # (schema_deriver) would misdescribe an array such as
+        # dashboard_widget.filter_conditions (Issue #907).
+        cleaned.pop('type', None)
+        cleaned.setdefault('description', 'Any JSON value.')
+        return cleaned
     return cleaned or {'type': 'string'}
 
 
@@ -178,11 +185,11 @@ def _param_schema_for_field(field: str, record_properties: dict) -> dict:
     reuses the SAME cleaned field schema the record schema itself carries
     (cmd_1198 gap 1), so a filter param's declared type can never drift
     from the field's own declared type. `id`/`created_at`/`updated_at`/
-    `creator_id`/`assignee_id` are always sort/filterable
-    (build_context.py's `_scalar_props`) even though the first four are
-    never actual json_schema.yaml properties (they're pure Prisma-level
-    base fields) -- `record_properties` won't have an entry for them, so
-    a small, explicit fallback covers exactly that gap.
+    `creator_id`/`assignee_id` are added to build_context.py's
+    `_scalar_props` (and kept when indexed, Issue #901) even though the
+    first four are never actual json_schema.yaml properties (they're pure
+    Prisma-level base fields) -- `record_properties` won't have an entry for
+    them, so a small, explicit fallback covers exactly that gap.
     """
     if field in record_properties:
         # readOnly (gap 2) is a response/record-schema concept -- stripped

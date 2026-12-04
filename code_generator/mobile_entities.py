@@ -50,6 +50,7 @@ further schema key. An entity is no longer left out of the mobile app only becau
 """
 from __future__ import annotations
 
+from helpers.naming import to_camel_case
 from helpers.schema_helpers import _get_actual_type, is_write_only_prop
 
 # Field kinds the native form widgets know how to draw.
@@ -122,6 +123,38 @@ _APPROVAL_LOCKDOWN_FLAGS = ('has_edit_guard', 'has_delete_guard', 'write_locked_
 
 # At most this many columns appear on a list row.
 MAX_LIST_COLUMNS = 3
+
+
+def field_label_key(name: str) -> str:
+    """The `messages/<locale>.json` key of a field's label: the key the Web screens read (`tf('<camelCase>')`).
+
+    `name` is the name the label is derived from: the column name, or for a foreign key the relation name
+    (the column without `_id`), as `generators_i18n._collect_field_keys` writes them.
+    """
+    return f'Fields.{to_camel_case(name)}'
+
+
+def entity_label_key(name: str) -> str:
+    """The `messages/<locale>.json` key of an entity's name (`EntityLabel.<camelCase>`)."""
+    return f'EntityLabel.{to_camel_case(name)}'
+
+
+def _is_nullable(defn: dict) -> bool:
+    types = defn.get('type')
+    return isinstance(types, list) and 'null' in types
+
+
+def _blank_value(defn: dict, kind: str) -> str | None:
+    """What the form sends for a blank, non-nullable column, or None when a blank is sent as null.
+
+    A non-nullable text column takes the empty string, as the Web Server Action keeps it (`data.get()`
+    is `''`); null would be refused by the database. Any other non-nullable column the form may leave
+    blank has a schema default (a required one is stopped by the required-field check first), so the
+    key is left out and the server keeps the default (create) or the stored value (update).
+    """
+    if _is_nullable(defn) or kind in (KIND_BOOLEAN, KIND_RELATION, KIND_RELATION_MANY, KIND_ATTACHMENT, KIND_CHILD_ROWS):
+        return None
+    return 'empty' if kind == KIND_TEXT else 'omit'
 
 
 def _picker_children(ctx: dict) -> list[dict]:
@@ -414,6 +447,7 @@ def _field_entry(name: str, defn: dict, kind: str, ctx: dict, required: set[str]
     entry = {
         'key': name,
         'label': title(name),
+        'label_key': field_label_key(name),
         'kind': kind,
         'required': name in required,
         'readonly': name in readonly,
@@ -467,9 +501,11 @@ def _relation_entry(rel: dict, ctx: dict, required: set[str], readonly: set[str]
                     relation_name: str, many_to_one: bool = False) -> dict:
     """Field entry for a foreign key or one-to-one selector."""
     name = rel['prop_name']
+    base = name[:-3] if name.endswith('_id') else name
     return {
         'key': name,
-        'label': title(name[:-3] if name.endswith('_id') else name),
+        'label': title(base),
+        'label_key': field_label_key(base),
         'kind': KIND_RELATION,
         'required': name in required,
         'readonly': name in readonly,
@@ -495,6 +531,7 @@ def _attachment_entry(rel: dict, required: set[str], readonly: set[str], title) 
     return {
         'key': name,
         'label': title(rel['relation_name']),
+        'label_key': field_label_key(rel['relation_name']),
         'kind': KIND_ATTACHMENT,
         'required': name in required or bool(rel.get('required')),
         'readonly': name in readonly,
@@ -518,6 +555,7 @@ def _relation_many_entry(child: dict, readonly: set[str], title, parent: str | N
     return {
         'key': name,
         'label': title(name),
+        'label_key': field_label_key(name),
         'kind': KIND_RELATION_MANY,
         'required': False,
         'readonly': name in readonly,
@@ -562,6 +600,7 @@ def _child_rows_entry(child: dict, kinds: dict[str, str], title) -> dict:
     return {
         'key': name,
         'label': title(name),
+        'label_key': field_label_key(name),
         'kind': KIND_CHILD_ROWS,
         'required': False,
         'readonly': False,
@@ -590,15 +629,43 @@ def _split_entry(ctx: dict, entries: dict[str, dict], required: set[str], title)
             parts.append({**entry, 'required': True, 'readonly': False})
         else:
             parts.append({
-                'key': name, 'label': title(name), 'kind': KIND_TEXT, 'required': name in required,
+                'key': name, 'label': title(name), 'label_key': field_label_key(name), 'kind': KIND_TEXT, 'required': name in required,
                 'readonly': False, 'options': [],
             })
     return {
         'quantity_field': quantity,
         'quantity_label': title(quantity),
+        'quantity_label_key': field_label_key(quantity),
         'parts': parts,
         'context_fields': list(ctx['split_config'].get('context_fields') or []),
     }
+
+
+def _list_keys(fields: list[dict], table: list[str], scalar_keys: list[str]) -> list[str]:
+    """The columns of a list row: those of `x-display.table` the row can show, else a fallback.
+
+    A row shows scalar columns and many-to-one / one-to-one relations: the REST list embeds each such
+    related record (the list getter's include), so a relation is shown by its label, as on the Web
+    DataGrid. A table column names a relation by its relation name (`stage`) or its column (`stage_id`).
+    Many-to-many lists, attachments, child rows and credentials are never listed.
+
+    Without a usable table column the row falls back to the plain scalar columns, then the relations,
+    and last the columns a hand-written component draws: such a column (a JSON blob, say) is only
+    meaningful through its component, which the list does not mount, so it never becomes the row title
+    while anything else is there.
+    """
+    by_column: dict[str, str] = {}
+    for f in fields:
+        if f['key'] in scalar_keys or f['kind'] == KIND_RELATION:
+            by_column[f['key']] = f['key']
+            if f['kind'] == KIND_RELATION:
+                by_column.setdefault(f['relation_name'], f['key'])
+    keys = list(dict.fromkeys(by_column[c] for c in table if c in by_column))
+    if not keys:
+        custom = {f['key'] for f in fields if f.get('custom')}
+        relations = [f['key'] for f in fields if f['kind'] == KIND_RELATION]
+        keys = ([k for k in scalar_keys if k not in custom] + relations + [k for k in scalar_keys if k in custom]) or [fields[0]['key']]
+    return keys[:MAX_LIST_COLUMNS]
 
 
 def build_mobile_entity_spec(ctx: dict, validation_ctx: dict, title, api_entities: set[str] | None = None) -> dict | None:
@@ -638,6 +705,9 @@ def build_mobile_entity_spec(ctx: dict, validation_ctx: dict, title, api_entitie
         # A credential field (upsert-only string, e.g. a password) is never read back: the screens do not list it.
         if is_write_only_prop(props[name]):
             entry['write_only'] = True
+        blank = _blank_value(props[name], entry['kind'])
+        if blank:
+            entry['blank_value'] = blank
     # Foreign keys and one-to-one selectors are columns of the entity, so they take
     # their place among the scalar fields; the Prisma relation field the REST detail
     # embeds is the column name without `_id` (a selector carries its own name).
@@ -662,29 +732,32 @@ def build_mobile_entity_spec(ctx: dict, validation_ctx: dict, title, api_entitie
         return None
 
     table = [next(iter(col)) for col in (ctx.get('xdisplay_table') or []) if isinstance(col, dict) and col]
-    # A list row shows scalar columns only: a relation column holds an id, and the
-    # REST list does not embed the related record's label.
     scalar_keys = [f['key'] for f in fields
                    if f['kind'] not in (KIND_RELATION, KIND_RELATION_MANY, KIND_ATTACHMENT, KIND_CHILD_ROWS) and not f.get('write_only')]
-    list_keys = [k for k in table if k in kind_by_field and k in scalar_keys] or scalar_keys or [fields[0]['key']]
-    list_keys = list_keys[:MAX_LIST_COLUMNS]
+    list_keys = _list_keys(fields, table, scalar_keys)
     # The REST list sorts and filters on scalar columns, and on the relation display columns
     # of getters.ts (`sort_filter_relation_fields`): a foreign key shown in x-display.table whose
     # target has a single-column labelField sorts and filters by the related record's label, keyed by
     # the relation name (`room_type`, not `room_type_id`). Those columns are list-only entries that
     # the form never draws, and they take the same text control the Web list panel gives them.
     # Internal bridge FK columns (`approvable_id`, `attachable_id`, ...) stay out of the panel, as on the Web.
+    # Only what the REST allow-list accepts (`sort_filter_fields`): since Issue #901 a column with no
+    # index of its own (other than an enum or boolean one) is not sortable or filterable.
     panel_excluded = set(ctx.get('sort_filter_panel_excluded') or [])
-    sort_keys = [k for k in scalar_keys if k not in panel_excluded]
+    # (A hand-built context without the key, in a unit test, narrows nothing.)
+    _allowed = ctx.get('sort_filter_fields')
+    searchable = None if _allowed is None else set(_allowed)
+    sort_keys = [k for k in scalar_keys if k not in panel_excluded and (searchable is None or k in searchable)]
     filter_keys = [f['key'] for f in fields
-                   if f['kind'] in _FILTERABLE_KINDS and not f.get('write_only') and f['key'] not in panel_excluded]
+                   if f['kind'] in _FILTERABLE_KINDS and not f.get('write_only') and f['key'] not in panel_excluded
+                   and (searchable is None or f['key'] in searchable)]
     fk_names = {f['key'] for f in fields if f['kind'] == KIND_RELATION}
     relation_columns = []
     for relation, _label_column in ctx.get('sort_filter_relation_fields') or []:
         if f'{relation}_id' not in fk_names:
             continue
         relation_columns.append({
-            'key': relation, 'label': title(relation), 'kind': KIND_TEXT, 'required': False,
+            'key': relation, 'label': title(relation), 'label_key': field_label_key(relation), 'kind': KIND_TEXT, 'required': False,
             'readonly': True, 'options': [],
         })
         sort_keys.append(relation)
@@ -698,6 +771,7 @@ def build_mobile_entity_spec(ctx: dict, validation_ctx: dict, title, api_entitie
         'name': ctx['parent'],
         'pascal': ctx['parent_pascal'],
         'title': title(ctx['parent']),
+        'title_key': entity_label_key(ctx['parent']),
         'fields': fields,
         'list_keys': list_keys,
         'relation_columns': relation_columns,

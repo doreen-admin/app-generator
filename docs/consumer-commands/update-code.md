@@ -31,6 +31,7 @@ Required, in this order:
 3. `npm run check:generated` — must run after step 1 (needs the generated `lib/`/`app/` tree on disk); see below for why
 4. `npm run lint` — must run after step 1, not before (see below for why)
 5. `npm run test:e2e:cy:api` — API Cypress specs only (mandatory dev-time gate)
+5a. `npm --prefix app-generator run test:e2e:cy:spec -- <spec> [<spec> ...]` — **conditional**: only the Cypress specs the task names (see "Named specs" below)
 6. `npm --prefix app-generator audit --omit=dev --audit-level=high` — production-dependency vulnerability scan
 
 Not a local step — enforced by CI instead:
@@ -39,6 +40,21 @@ Not a local step — enforced by CI instead:
    Runs automatically on push/PR to this consumer's own default integration
    branch via this repo's own `.github/workflows/ci.yml` (`e2e-tests` job).
    Do not run this locally as a gate; it's covered before merge regardless.
+
+### Named specs (step 5a) — re-running what failed in CI
+
+The full suite stays a CI-only step, but a UI spec that fails in this
+consumer's CI can be re-run on its own. Step 5a applies when the task
+text names spec files, or quotes or links a CI run whose Cypress log
+names failing specs (the `cypress/e2e/...cy.ts` rows of the "Run
+Finished" table; the paths are relative to `app-generator/`, exactly as
+the command takes them): run all of them in one call, after step
+1 (`test:e2e:build`). If the task says an E2E or UI test failed in
+CI but no spec can be identified from what you have, ask the user for the
+spec or the CI log — do not drop the step. Otherwise it does not apply;
+say so in the report. A skipped or pending test in a named spec is a
+failure. Details: `app-generator/docs/knowledge/testing-cypress.md`
+"Re-running named specs".
 
 ### check:generated — why it's a required step here, not just generate-schema's
 

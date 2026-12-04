@@ -51,9 +51,9 @@ IGNORED_PREFIXES = ('.claude/worktrees/',)
 INVESTIGATE_RE = re.compile(
     r"^\s*/investigate\b|<command-name>/?investigate</command-name>|This is an \*\*investigate\*\* task")
 OTHER_TASK_RE = re.compile(
-    r"^\s*/(?:generate-schema|update-generator|add-component|update-code)\b"
-    r"|<command-name>/?(?:generate-schema|update-generator|add-component|update-code)</command-name>"
-    r"|This is an \*\*(?:generate-schema|update-generator|add-component|update-code)\*\* task")
+    r"^\s*/(?:generate-schema|update-generator|add-component|update-code|update-docs)\b"
+    r"|<command-name>/?(?:generate-schema|update-generator|add-component|update-code|update-docs)</command-name>"
+    r"|This is an \*\*(?:generate-schema|update-generator|add-component|update-code|update-docs)\*\* task")
 
 
 # --------------------------------------------------------------------------- helpers
@@ -168,6 +168,39 @@ def guard_generated(payload: dict) -> int:
         )
         return 2
     return 0
+
+
+# --------------------------------------------------------------------------- guard-gate-run
+
+def guard_gate_run(payload: dict) -> int:
+    """PreToolUse (Edit/Write/MultiEdit/NotebookEdit): no edit of a file the running gate step reads.
+
+    The step would go on testing the old code (or a mix of old and new), and its result would not count
+    (gate_plan.py records nothing for a step whose inputs changed while it ran). Stopping it first is what
+    makes the fix start a new gate run on the new tree (docs/knowledge/gate-reverification.md).
+    """
+    root = project_dir(payload)
+    rels = [rel for rel in (relative(root, raw) for raw in edited_paths(payload)) if rel]
+    if not rels:
+        return 0
+    gate_plan = load_gate_plan(root)
+    if gate_plan is None or not hasattr(gate_plan, 'running_step'):
+        return 0
+    info = gate_plan.running_step(root)
+    if not info or info.get('command', '?') == '?':
+        return 0
+    read = [rel for rel in rels if gate_plan.step_reads(root, info['command'], rel)]
+    if not read:
+        return 0
+    print(
+        f'Blocked: gate step {info.get("step")} (`{info["command"]}`) is running since {info.get("started")} and '
+        f'reads {read[0]}. Editing it now leaves that step testing the old code, and its result would not '
+        f'count. Stop the gate first: `python3 scripts/gate_plan.py stop` (ends the step; further runs wait '
+        f'for the fix). After the fix, run the steps `python3 scripts/gate_plan.py plan <type>` lists, in run '
+        f'order. Files the step does not read (docs, another fixture) can be edited while it runs.',
+        file=sys.stderr,
+    )
+    return 2
 
 
 # --------------------------------------------------------------------------- check-written-file
@@ -301,14 +334,93 @@ def investigate_verify(payload: dict) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- gate ledger check
+
+GATE_TASK_RE = re.compile(
+    r"^\s*/(generate-schema|update-generator|add-component|update-code|update-docs)\b"
+    r"|<command-name>/?(generate-schema|update-generator|add-component|update-code|update-docs)</command-name>"
+    r"|This is an \*\*(generate-schema|update-generator|add-component|update-code|update-docs)\*\* task")
+
+
+def gate_task_file(root: Path, session_id: str) -> Path:
+    git_dir = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-dir').strip())
+    safe = re.sub(r'[^A-Za-z0-9_.-]', '_', session_id or 'unknown')
+    return git_dir / 'claude-hooks' / f'gate-task-{safe}.json'
+
+
+def gate_task(payload: dict) -> int:
+    """UserPromptSubmit: remember the task type of a gate task; any other prompt ends it.
+
+    The Stop prompt hook judges only the latest user request, so a follow-up request ("commit it") is not
+    held to the gate of the task before it.
+    """
+    root = project_dir(payload)
+    target = gate_task_file(root, payload.get('session_id', ''))
+    match = GATE_TASK_RE.search(payload.get('prompt') or '')
+    if match:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({'type': next(g for g in match.groups() if g)}), encoding='utf-8')
+    elif target.exists():
+        target.unlink()
+    return 0
+
+
+def load_gate_plan(root: Path):
+    import importlib.util
+    path = root / 'scripts' / 'gate_plan.py'
+    if not path.exists():
+        return None
+    sys.dont_write_bytecode = True  # no __pycache__ in the work tree the ledger hashes
+    spec = importlib.util.spec_from_file_location('gate_plan', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def gate_verify(payload: dict) -> int:
+    """Stop: a gate task must not stop while the ledger says a gate step has no pass on the current tree.
+
+    Blocks once (stop_hook_active lets the next stop through), so stopping to ask the user, to report an
+    environmental failure or to wait for approval stays possible after saying so.
+    """
+    if payload.get('stop_hook_active'):
+        return 0
+    root = project_dir(payload)
+    target = gate_task_file(root, payload.get('session_id', ''))
+    if not target.exists():
+        return 0
+    task_type = json.loads(target.read_text(encoding='utf-8')).get('type')
+    gate_plan = load_gate_plan(root)
+    if gate_plan is None or task_type not in gate_plan.TASK_TYPES:
+        return 0
+    todo = gate_plan.pending(gate_plan.plan(root, task_type))
+    if not todo:
+        return 0
+    listing = '; '.join(f'{e["id"]} `{gate_plan.command_for(e)}` ({e["reason"]})' for e in todo[:12])
+    more = f' (+{len(todo) - 12} more)' if len(todo) > 12 else ''
+    print(json.dumps({
+        'decision': 'block',
+        'reason': f'Gate ledger ({task_type}): these steps have no pass that carries over to the current work '
+                  f'tree: {listing}{more}. Run them with `python3 scripts/gate_plan.py run {task_type} <step>` '
+                  f'(or gate-runner), then report the gate. If you are stopping on purpose (a question or '
+                  f'decision for the user, an environmental failure, a step the user approved skipping), say '
+                  f'so and which steps did not run; `python3 scripts/gate_plan.py plan {task_type}` shows the '
+                  f'plan. See docs/knowledge/gate-reverification.md.',
+    }))
+    return 0
+
+
 # --------------------------------------------------------------------------- entry point
 
 COMMANDS = {
     'session-env': session_env,
     'guard-generated': guard_generated,
+    'guard-gate-run': guard_gate_run,
     'check-written-file': check_written_file,
     'investigate-snapshot': investigate_snapshot,
     'investigate-verify': investigate_verify,
+    'gate-task': gate_task,
+    'gate-verify': gate_verify,
 }
 
 

@@ -529,3 +529,106 @@ console.log(JSON.stringify(results));
     assert got['prod_unset'].startswith('THROWS: NEXTAUTH_URL is not set')
     assert got['prod_blank'].startswith('THROWS: NEXTAUTH_URL is not set')
     assert got['dev_unset'] == 'http://localhost:3000'
+
+
+# ---------------------------------------------------------------------------
+# Issue #789: payment reconciliation (payable.expires_at + the reserved
+# `payment_reconciliation` scheduled task)
+# ---------------------------------------------------------------------------
+
+_PRE_789_PAYABLE = """// x-payment record lifecycle (generated when any entity declares
+// x-payment: true). One row per payable record: `pending` from the moment the
+// record is created until Stripe confirms payment, then `paid` (kept as the
+// permanent payment record). A record that is never paid is deleted together
+// with its row here. entity_name/record_id point at the paying entity's row by
+// value, deliberately without a foreign key, because the table serves every
+// x-payment entity at once. See lib/payment/.
+enum PayableStatus {
+  pending
+  paid
+}
+
+model payable {
+  id                         String        @id @default(cuid())
+  entity_name                String
+  record_id                  String
+  status                     PayableStatus @default(pending)
+  stripe_checkout_session_id String        @unique
+  amount                     Int?
+  currency                   String        @default("usd")
+  created_at                 DateTime      @default(now()) @db.Timestamptz(0)
+  paid_at                    DateTime?     @db.Timestamptz(0)
+
+  @@unique([entity_name, record_id])
+  @@index([status])
+}
+"""
+
+
+def test_payable_carries_the_session_expiry_and_an_index_for_the_reconciliation_scan(tmp_path):
+    out = _run_pipeline(PAYMENT_FIXTURE_DIR, tmp_path)
+    schema = (out / 'prisma' / 'schema.prisma').read_text()
+    assert re.search(r'^\s*expires_at\s+DateTime\?\s+@db\.Timestamptz\(0\)$', schema, re.MULTILINE)
+    assert '@@index([status, expires_at])' in schema
+    checkout = (out / 'lib' / 'payment' / 'checkout.ts').read_text()
+    assert 'expires_at: new Date(expiresAt * 1000)' in checkout
+
+
+def test_an_older_generated_payable_model_is_replaced_in_place(tmp_path):
+    from generate import inject_payable_into_schema, _PAYABLE_PRISMA
+
+    path = tmp_path / 'schema.prisma'
+    before = 'model user {\n  id String @id\n}\n\n'
+    after = '\nmodel later {\n  id String @id\n}\n'
+    path.write_text(before + _PRE_789_PAYABLE + after)
+    inject_payable_into_schema(path)
+    text = path.read_text()
+    assert text == before + _PAYABLE_PRISMA + after
+    assert text.count('model payable {') == 1
+    # A second run leaves the current model alone.
+    inject_payable_into_schema(path)
+    assert path.read_text() == text
+
+
+def test_an_unrecognised_payable_model_stops_generation(tmp_path):
+    import pytest
+    from generate import inject_payable_into_schema
+
+    path = tmp_path / 'schema.prisma'
+    path.write_text('model payable {\n  id String @id\n}\n')
+    with pytest.raises(SystemExit) as exc:
+        inject_payable_into_schema(path)
+    assert 'does not recognise' in str(exc.value)
+
+
+def test_reserved_reconciliation_task_gets_a_working_handler(tmp_path):
+    out = _run_pipeline(PAYMENT_FIXTURE_DIR, tmp_path)
+    handler = (out / 'lib' / 'scheduled-tasks' / 'payment_reconciliation' / 'service_scheduled_handler.ts').read_text()
+    assert "import { reconcilePendingPayments } from '@/lib/payment/reconcile';" in handler
+    assert 'export async function reconcilePayments(systemActorId: string)' in handler
+    assert 'TODO' not in handler
+    reconcile = (out / 'lib' / 'payment' / 'reconcile.ts').read_text()
+    # Settled only through the functions the webhook and the return pages use.
+    assert "import { confirmPaidSession, removeUnpaidPayable } from './payment_webhook_dispatch';" in reconcile
+    assert 'prisma.payable.delete' not in reconcile
+
+
+def test_reconcile_module_is_emitted_with_the_lifecycle_even_without_the_task(tmp_path):
+    out = _run_pipeline(PAYMENT_FIXTURE_DIR, tmp_path)
+    assert (out / 'lib' / 'payment' / 'reconcile.ts').exists()
+
+
+def test_reserved_reconciliation_task_requires_an_x_payment_entity():
+    import pytest
+    from validate import validate_schema, SchemaValidationError
+
+    task = [{'task_id': 'payment_reconciliation', 'handler': 'reconcilePayments', 'interval': '30 3 * * *'}]
+    no_payment = {'definitions': {'thing': {'x-generate': {'list': True}, 'properties': {'name': {'type': 'string'}}}},
+                  'x-scheduled-tasks': task}
+    with pytest.raises(SchemaValidationError) as exc:
+        validate_schema(no_payment)
+    assert "'payment_reconciliation' is a reserved task id" in str(exc.value)
+
+    with_payment = _payment_schema({'stripe_price_id': {'type': 'string', 'default': 'price_x'}})
+    with_payment['x-scheduled-tasks'] = task
+    validate_schema(with_payment)  # must not raise

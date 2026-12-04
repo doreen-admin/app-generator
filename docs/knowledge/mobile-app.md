@@ -6,7 +6,8 @@ navigation is built from the **same source as the desktop sidebar** — `x-nav` 
 further mobile-specific key. `mobile/` is generated output: it is git-ignored, except for the hand-written
 Playwright files in `mobile/e2e/`, `mobile/playwright.config.ts` and `mobile/scripts/`.
 
-To build an installable Android `.apk`, see [mobile-executable.md](mobile-executable.md).
+To build the app for development or release (Expo Go, a debug APK, a development build, a release APK, EAS and the
+stores), see [mobile-executable.md](mobile-executable.md), which starts with the route for each goal.
 
 ## Turning generation on
 
@@ -20,8 +21,12 @@ x-generator:
 
 - The key is read by `generate.py` at generation time (`validate.mobile_generation_enabled`). Absent or
   `false` means no `mobile/` output at all: no entity screens, no nav, no Expo dependencies.
-- `validate_generator_config` rejects a non-boolean `enabled`, a non-mapping `mobile` and any other
-  sub-key under `x-generator.mobile`.
+- `validate_generator_config` rejects a non-boolean `enabled`, a non-mapping `mobile` and any sub-key under
+  `x-generator.mobile` other than `enabled` and the optional release settings (application ids, icon, splash,
+  EAS project, updates, development client, API URL per build profile). Those settings and the files they
+  produce (`mobile/app.json`, `mobile/app.config.js`, `mobile/eas.json`) are described in
+  [mobile-executable.md](mobile-executable.md#release-settings-x-generatormobile); each one is optional, and
+  `enabled: true` alone gives the development app.
 - Mobile generation is controlled only by `x-generator.mobile.enabled`. There is no per-entity mobile switch:
   a `mobile` key under an entity's `x-generate` is not read.
 - This repository's own schema leaves the flag off. The mobile tests and fixtures
@@ -91,8 +96,11 @@ without an icon uses `folder`. Both defaults are constants in `mobile_nav.py`
 ### Labels and language
 
 Labels come from the same derivation as the sidebar (`to_title_case` of the entity or group name) and,
-per locale, from `messages/<locale>.json` (`Nav.groups.<slug>`, `Nav.<camelCaseEntity>`). The language
+per locale, from `messages/<locale>.json` (`Nav.groups.<slug>`, `Nav.<camelCaseEntity>`). The fixed Search tab
+reads `Nav.search` when a project defines it, else `Common.search`, the word every locale file has. The language
 button in the header cycles through the locales found in `messages/`; the choice is stored on the device.
+The entity screens follow the same choice for entity and field names (see
+[Field and entity names](#field-and-entity-names)).
 
 ## Header
 
@@ -224,7 +232,15 @@ The service still refuses an attach that would break these rules, and the form s
 have native screens of its own.
 
 The detail screen names a relation by the label column (`labelField` of the relationship) of the record the
-REST detail embeds. A list row shows scalar columns only: the REST list does not embed related labels.
+REST detail embeds. A list row does the same for a many-to-one foreign key or a one-to-one selector listed in
+`x-display.table` (by its relation name, `stage`, or its column, `stage_id`): the REST list
+(`GET /api/<entity>`) already embeds each such related record under the relation name (the list getter's
+`include`, the one the Web list uses), so the row shows its label with `toRecordDisplayText()`, as the detail
+screen does, and `-` when the relation is empty (Issue #1447). Many-to-many lists, attachments, child rows and
+credentials are never listed. When no `x-display.table` column can be shown, the row falls back to the plain
+scalar columns, then the relations, and only last to a column a hand-written field component draws (such a column,
+a JSON blob for example, means nothing without its component, which the list does not mount). At most three
+columns are shown; the rule is `_list_keys()` in `code_generator/mobile_entities.py`.
 
 A required foreign key is checked by the same `form_validation.ts` the Web form runs (`Mobile Group is
 required`), before any request. Form state, submit and error mapping stay in `use_entity_form.ts`; the picker
@@ -541,9 +557,8 @@ hook runs the save inside a transition.
 ### Date, date-time and time fields
 
 `components/native/FieldInput.tsx` draws a date, date-time or time field with `DateValueInput`: a text box showing
-the format (`YYYY-MM-DD`, `YYYY-MM-DDTHH:mm:ssZ`, `HH:mm:ss`) and a *Today* / *Now* button. There is no native
-calendar or clock picker. When the box loses focus, a valid value is rewritten to the shared shape (a date-time
-typed with an offset becomes a UTC instant, one typed without an offset is read as local time) and an invalid
+the format (`YYYY-MM-DD`, `YYYY-MM-DD HH:mm:ss`, `HH:mm:ss`) and a *Today* / *Now* button. There is no native
+calendar or clock picker. When the box loses focus, a valid value is rewritten to the input's shape and an invalid
 one shows a field error and stays in the box. `form_validation.ts` then refuses to submit it, so no request is
 sent. The rules are `lib/_date_value.ts`; the Web form validation, the server write guard
 (`service_validation.ts`) and the mobile input all call it, so the three agree on what a valid value is. A value
@@ -553,8 +568,56 @@ sends an instant): the form edits the local time of day as `HH:mm:ss`, and `form
 of that time today (`timeOfDayToInstant()`), while a stored value is shown back as local `HH:mm:ss`. A blank value is not this check's concern: a required field is
 rejected by the required-field check.
 
+**Time zones** (Issue #1448), as on the desktop app:
+
+| Field | Typed and shown on the form | Sent and stored |
+|---|---|---|
+| date-time | local time, `YYYY-MM-DD HH:mm:ss` (seconds may be left out; *Now* is the local time; text with an offset, `...Z` or `+09:00`, is accepted and rewritten to local time) | the UTC instant (`localDateTimeToInstant()` in `formDataToBody()`) |
+| date | `YYYY-MM-DD`, with no time zone conversion: the same calendar day on every device | `YYYY-MM-DDT00:00:00.000Z`, the Web form's shape |
+| time | local `HH:mm:ss` | the instant of that time today |
+
+The edit form opens a stored date-time in local time (`toLocalDateTimeText()`), so a value saved without being touched
+is the same instant again.
+
+On the list and detail screens a date-time value is shown as `YYYY-MM-DD HH:mm` in the device's time zone, the
+text the Web list and read-only fields show in the browser's time zone (`formatLabelValue()` in `lib/_format.ts`);
+the REST JSON carries the UTC instant (`2026-11-29T03:15:00.000Z`), which is no longer printed as is (Issue #1448).
+The rule is `instantToLocalDateTime()` in `lib/_date_value.ts`, so it travels with the copied module. The app has no
+per-user time zone to apply: the schema's `Timezone` columns (`app_setting.timezone`, a dashboard widget's) are the
+business-date and chart zones, not a display preference, and the Web display does not use them either. A date is
+shown as its `YYYY-MM-DD` text and a time as local `HH:mm:ss`, as before; an empty value shows `-`.
+
+### Blank values of non-nullable columns
+
+A blank field is sent as `null`, except for a column the database does not let be null. Such a column can be left blank
+only when it has a schema default (otherwise it is required and the required-field check stops the save), and the field
+spec says what a blank becomes (`blankValue`, set by `_blank_value()` in `mobile_entities.py`):
+
+| Column | Blank is sent as |
+|---|---|
+| Nullable | `null` |
+| Non-nullable text (for example `stripe_price_id String @default("")`) | `''`, what the Web Server Action saves for an empty text box |
+| Non-nullable number, decimal, enum, date, date-time or time | left out of the body: the server keeps the default (create) or the stored value (update) |
+
+Before this rule a blank non-nullable text was sent as `null`, which Prisma refused, and the save failed with the
+generic "An unexpected error occurred" (Issue #1437). Child rows already leave a blank field with a default out.
+
+### Field and entity names
+
+Field labels and entity names come from the same dictionary words the Web screens show: each field spec carries
+`labelKey` (`Fields.<camelCase>`; a foreign key uses its relation name, `Fields.roomType` for `room_type_id`, as
+`generators_i18n._collect_field_keys` writes the keys) next to its English `label`, and the entity carries
+`EntityLabel.<camelCase>`. The screens resolve them through `mobile/lib/messages.ts`: `useLocalizedFields()` gives the
+list, detail and form screens (and the split section) their field specs with each label in the current language,
+child-row fields included, and `tl(key, fallback)` gives the entity name on the list title and the delete confirmation.
+A word the dictionary does not have falls back to the English title. `generate-code` bundles exactly the `Fields` and
+`EntityLabel` words the screens use (`mobile_label_keys()` in `generate.py`); for a fixture or a new entity the
+non-English files hold the English placeholder until someone translates it (the build log lists those keys). Option
+values of an enum and the built-in validation sentences (`Title is required`, shared with the Web form) are not
+translated by this.
+
 Messages come from `messages/<locale>.json` (`Common`, `Errors`, `ValidationMessages`) through
-`mobile/lib/messages.ts`; field labels are the title-cased column names.
+`mobile/lib/messages.ts`.
 
 ### Permissions
 
@@ -697,7 +760,7 @@ schema's tabs and the entity specs need the fixture entities:
 
 | Mode | Schema of the copy | Specs | Tests |
 |------|--------------------|-------|-------|
-| `fixture` | default plus `code_generator/tests/fixtures/mobile_entity_e2e_gate/` | `entity-crud`, `relation-pickers`, `list-capabilities`, `inline-create-checkout`, `comments`, `approval-actions`, `split-action`, `reservation`, `attachments`, `child-rows`, `entity-select`, `bridge-attachments`, `custom-components` (13 specs) | 103 |
+| `fixture` | default plus `code_generator/tests/fixtures/mobile_entity_e2e_gate/` | `entity-crud`, `relation-pickers`, `list-capabilities`, `inline-create-checkout`, `comments`, `approval-actions`, `split-action`, `reservation`, `attachments`, `child-rows`, `entity-select`, `bridge-attachments`, `custom-components`, `url-fields` (14 specs) | 116 |
 | `default` | default, unmodified | `audit-log`, `auth`, `drill-down`, `footer-nav`, `header` (5 specs) | 17 |
 | `scheduled` | default plus `code_generator/tests/fixtures/scheduled_task_e2e_gate/`, the test user holds the `ScheduledTaskRunner` role | `scheduled-task` (1 spec) | 6 |
 
@@ -766,18 +829,23 @@ footer with that notice is a connection problem, not missing permissions. `mobil
 these screens.
 
 The fixture mode merges `code_generator/tests/fixtures/mobile_entity_e2e_gate/` (`mobile_note` with full
-CRUD, `mobile_log` list-and-view only, `mobile_task` with a required foreign key, a many-to-many and a one-to-one
-selector to `mobile_group` / `mobile_tag` / `mobile_profile`, `mobile_org_item` with a foreign key to `organization`, `mobile_ticket` with an `x-create-inline` foreign key to `mobile_category`, `mobile_order` with `x-payment`, `mobile_request` with `x-approval`, `mobile_shipment` with `x-approval` and `x-splittable`, `mobile_thread` commentable and list-and-view only, `mobile_invoice` with a child collection) into the copy's schema, as `scripts/compose_child_datagrid_e2e_fixture.py`
+CRUD and a non-nullable `reference` text with an empty default, `mobile_log` list-and-view only with a seeded
+date-time `logged_at` on its list row, `mobile_task` with a required foreign key, a many-to-many and a one-to-one
+selector to `mobile_group` / `mobile_tag` / `mobile_profile` (the foreign key and the selector are list columns), `mobile_org_item` with a foreign key to `organization`, `mobile_ticket` with an `x-create-inline` foreign key to `mobile_category`, `mobile_order` with `x-payment`, `mobile_request` with `x-approval`, `mobile_shipment` with `x-approval` and `x-splittable`, `mobile_thread` commentable and list-and-view only, `mobile_invoice` with a child collection) into the copy's schema, as `scripts/compose_child_datagrid_e2e_fixture.py`
 does for the other end-to-end fixtures, and signs in as the seeded administrator.
 
 - `mobile/e2e/entity-crud.spec.ts` covers list paging, create, edit, delete with confirmation, the shared
   validation (no request is sent for an invalid form), a server-side rejection, and every permission-hidden
   action (New, the form without `create`, Edit and Delete on a record the caller cannot change, a
-  list-and-view-only entity).
+  list-and-view-only entity); a blank non-nullable text saved as `''` on create and on edit; date-time values on the
+  list row and the detail screen in local time and typed in local time on the form, saved as the UTC instant and reopened
+  in local time (run with `timezoneId: 'Asia/Tokyo'`), a date saved as the same calendar day, and an empty value shown
+  as `-`; and the field, entity and Search tab names following the language.
 - `mobile/e2e/list-capabilities.spec.ts` covers sorting (the request parameter and the row order), a filter and
   its clearing, the search box, the selection mode with its confirmation, the bulk route call, a refused record and
   the missing `delete` permission.
-- `mobile/e2e/relation-pickers.spec.ts` covers the pickers and the detail screen's links to related records: select, search with the current selection kept,
+- `mobile/e2e/relation-pickers.spec.ts` covers the pickers, the relation columns of a list row (the label of the
+  embedded record, `-` for an empty selector) and the detail screen's links to related records: select, search with the current selection kept,
   the hosting entity and form values sent with the search, the shared required-field check, edit, a
   disabled field without read on the target, clear, a one-to-one already linked elsewhere, adding and
   removing many-to-many records, an emptied set sent as an empty list, a self-referencing one-to-many list
@@ -888,8 +956,8 @@ entities with no rows.
   with `maestro test`. The caller prepares the rest: the API (with the seeded database) at the URL the APK was built with
   (`EXPO_PUBLIC_API_BASE_URL`, baked in at build time; an emulator reaches the host as `10.0.2.2`) and the APK itself
   (`expo prebuild` plus `gradle assembleDebug`; see `docs/knowledge/mobile-executable.md`). `E2E_APP_ID` defaults to
-  `com.anonymous.<slug>`, the application id `expo prebuild` assigns when `app.json` declares none; set it when the project
-  declares its own.
+  `android.package` of `mobile/app.json` (`x-generator.mobile.android_package`), else `com.anonymous.<slug>`, the
+  application id `expo prebuild` assigns when `app.json` declares none.
 
 The script never passes silently: a missing CLI, adb, APK or attached device exits with status 3 and the word `UNAVAILABLE`, and a
 missing or invalid flow exits with status 1. The Android emulator needs hardware acceleration: the user must be able to open
@@ -907,8 +975,11 @@ The Playwright specs under `mobile/e2e/` already cover each of these on the web 
 ## Dependency audit in CI
 
 The generated `mobile/` has its own `package.json` and commits no lock file, so the root `audit` and
-`audit-full-scope` jobs of `.github/workflows/ci.yml` do not see it. The job `audit-mobile` covers it: it switches
-`x-generator.mobile.enabled` on in the runner's copy of the default schema, runs `npm run generate-code`, resolves
+`audit-full-scope` jobs of `.github/workflows/ci.yml` do not see it. The job `audit-mobile` covers it on every push and
+pull request, whatever the committed schema says about mobile: `scripts/enable_mobile_generation.py` switches
+`x-generator.mobile.enabled` on in the runner's copy of the default schema (it inserts the key, flips `enabled: false`,
+or leaves an already-enabled schema unchanged, so a committed `enabled: true` does not produce a duplicate `mobile` key
+that `build_user_schema.py` would reject), then the job runs `npm run generate-code`, resolves
 the tree with `npm install --package-lock-only --ignore-scripts` in `mobile/` and runs `npm audit --json` over it,
 `devDependencies` included.
 
@@ -925,14 +996,13 @@ undecided. See [dependency-and-resource-controls.md](dependency-and-resource-con
 - Entity screens for an entity that declares anything beyond plain fields, the relation pickers, direct attachment
   fields, the attachments of an `attachable` bridge, the approval section, the comment thread with its comment box and
   mentions, creating the referenced record in place, payment checkout and the insertion points for
-  [hand-written components](#hand-written-components): child grids.
+  [hand-written components](#hand-written-components): child grids (an `x-bridge` child is one).
 - Submitting a record for approval (the "(re)submit" button). Resubmitting is a Server Action
   (`submit_for_approval.ts`) with no REST route, so the app has nothing to call.
-- The one-to-one bridge grid (`x-bridge`).
 - The paid / waiting status of an `x-payment` record (no REST route exposes it).
 - Native calendar and clock pickers (date, date-time and time fields are typed text with a *Today* / *Now* button).
+- Translated enum option values (a nativeEnum's namespace words) on the entity screens.
 - CSV export and import: the export and import routes accept a mobile access token (`resolveActorId()` in
   `lib/api-auth.ts` dispatches a bearer token by shape), but the app has no CSV screens. Bulk import and export
   stay in the Web admin screens.
-- Translated field labels.
 - A blocking dependency audit of `mobile/` (the `audit-mobile` CI job only reports; see [Dependency audit in CI](#dependency-audit-in-ci)).

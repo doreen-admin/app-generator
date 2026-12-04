@@ -257,52 +257,6 @@ class TestFormerCaseIII_ImportConvergenceNoLongerGatesStateMachines:
         with pytest.raises(SchemaValidationError, match='E_IMPORT_KEY_NOT_ELIGIBLE'):
             validate_schema(schema)
 
-    def test_new_form_bridge_no_longer_errors(self, tmp_path):
-        """A structurally valid new-form x-bridge (name/child/parents, per
-        validate.py's own object-form requirements — unrelated to state
-        machines) used to still trip Case E purely because
-        get_new_form_bridge() returned truthy. It no longer does.
-
-        with_import=False here: a bridge child declaring x-import-key with
-        import left enabled is now its own, separate, correctly-firing
-        E_IMPORT_KEY_NOT_ELIGIBLE case (cmd_1127 — see
-        validate_import_eligibility's bridge-child branch) — orthogonal to
-        this test's actual concern (state-machine governability doesn't
-        care whether the entity is a bridge child), so it's kept out of
-        this fixture the same way test_not_import_eligible_passes above
-        keeps import out of its own orthogonal concern."""
-        _write_mmd(tmp_path, 'sm/x.mmd')
-        schema = {
-            'definitions': {
-                'widget': _widget(
-                    status_field=_ENUM_STATUS,
-                    with_import=False,
-                    extra={'x-bridge': {
-                        'name': 'widgetable',
-                        'child': 'widget',
-                        'parentCardinality': 'exactlyOne',
-                        'parents': [{'role': 'owner_hub', 'target': 'owner', 'labelField': 'name'}],
-                    }},
-                ),
-                'widgetable': {
-                    'type': 'object',
-                    'required': ['id'],
-                    'properties': {'id': {'type': 'string', 'pattern': '^c[a-z0-9]{24,}$'}},
-                },
-                'owner': {
-                    'type': 'object',
-                    'required': ['id', 'name'],
-                    'properties': {
-                        'id': {'type': 'string', 'pattern': '^c[a-z0-9]{24,}$'},
-                        'name': {'type': 'string'},
-                    },
-                    'x-generate': {'list': True, 'view': True, 'new': True, 'edit': True, 'delete': True, 'api': True},
-                },
-            },
-            'x-state-machines': {'widget.status': 'sm/x.mmd'},
-        }
-        validate_schema(schema)  # must not raise
-
     def test_writable_embedded_child_no_longer_errors(self, tmp_path):
         """widget.lines embeds widget_line, which has no x-generate of its
         own (no independent write path) — the parent's own service function

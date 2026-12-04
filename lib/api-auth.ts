@@ -3,12 +3,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { hashApiKey } from '@/lib/api-key';
 import prisma from '@/lib/prisma';
 import { getRateLimiter } from '@/lib/rate-limit';
-import { requireEntityPermission, requireRecordPermission, getSessionUserId, type RichPermissions, type Operation, type RecordContext } from '@/lib/authz';
+import { requireEntityPermission, requireRecordPermission, getSessionUserId, actorHoldsRole, type RichPermissions, type Operation, type RecordContext } from '@/lib/authz';
 import { TtlLruCache } from '@/lib/_ttl_lru';
 import { cacheOnGlobal } from '@/lib/global-singleton';
 import { AppError } from '@/lib/_errors';
 import { SCHEDULED_TASK_ROLE_NAME } from '@/lib/scheduled-tasks/system-actor';
-import { enterRequestScope, runAsActor } from '@/lib/_request_scope';
+import { enterRequestScope, runAsActor, setApiKeyScope } from '@/lib/_request_scope';
 import { isAllowedHost } from '@/lib/auth/external-url';
 import { APP_ERROR_STATUS_MAP, logSecurityEventForError } from '@/lib/security-event';
 import { ApiError } from '@/lib/api-error';
@@ -16,11 +16,11 @@ import { isMobileJwt, verifyMobileAccessToken, MobileAuthError } from '@/lib/mob
 
 export { ApiError };
 
-// Per-process cache of SHA-256(api key) → userId | null (Phase 2 #4 from
-// performance-plan-session.md). The negative-result cache (`null`) lets
-// repeated bad-key probes short-circuit without hammering the DB; the
-// LRU cap keeps unknown-key probing bounded. Rotations invalidate via
-// `invalidateApiKeyCache()` from settings/account mutations.
+// Per-process cache of SHA-256(api key) → the key's row facts | null (Phase 2
+// #4 from performance-plan-session.md). The negative-result cache (`null`)
+// lets repeated bad-key probes short-circuit without hammering the DB; the
+// LRU cap keeps unknown-key probing bounded. Revocation, a scope or expiry
+// change and a user's erasure invalidate via `invalidateApiKeyCache()`.
 //
 // Gated on NODE_ENV === 'production' — which is always true here: `next build`
 // bakes NODE_ENV=production into the bundle regardless of the runtime env
@@ -38,11 +38,19 @@ const apiKeyCacheEnabled = process.env.NODE_ENV === 'production';
 // Caching the expiry alongside the userId (rather than just the userId)
 // means a key that expires mid-TTL is still caught: expiry is compared
 // against the current time on every lookup, not just when the entry was
-// cached.
-type ApiKeyCacheEntry = { userId: string; expiresAt: Date | null } | null;
+// cached. Only the key's mode (`restricted`) is cached: the roles a
+// restricted key acts with are joined in by the permission queries of
+// lib/authz.ts, so a role, membership or association change needs no entry
+// here to be dropped.
+type ApiKeyCacheEntry = {
+  userId: string;
+  apiKeyId: string;
+  expiresAt: Date | null;
+  restricted: boolean;
+} | null;
 // Held on globalThis so the route handlers and the Server Actions that
 // invalidate it share one instance even when the build bundles this module
-// separately for each of them; otherwise a reissued key's old hash would stay
+// separately for each of them; otherwise a revoked key's hash would stay
 // accepted by the route bundle's copy until the TTL ran out.
 const apiKeyCache = cacheOnGlobal(
   globalThis as unknown as Record<string, unknown>,
@@ -67,7 +75,7 @@ export function clearApiKeyCache(): void {
 }
 
 /**
- * Rejects a presented key that matches no user. Each rejection spends one
+ * Rejects a presented key that matches no usable key. Each rejection spends one
  * attempt from the `auth:apikey` bucket, keyed by a hash of the presented key
  * (never the raw secret), so a key that keeps failing is answered with 429
  * instead of 401. Only failures are counted: a valid key is never throttled
@@ -95,6 +103,17 @@ export async function enforceApiRateLimit(userId: string, bucket: 'api:read' | '
   }
 }
 
+/**
+ * Authenticates the `X-API-Key` / `Authorization: Bearer` key of the request
+ * and returns its user. The key's id and mode (Issue #1124) are recorded in
+ * the request scope (`setApiKeyScope`), where permission resolution in
+ * lib/authz.ts and the audit log read them, so the rest of the request acts
+ * with the key's permissions only.
+ *
+ * Rejected with 401 like an unknown key: a key of an invalidated or erased user
+ * (`invalidated_at` / `anonymized_at` set). Rejected with `401 API key
+ * expired.`: a key past its `expires_at`.
+ */
 export async function authenticateApiKey(request: NextRequest): Promise<{ userId: string }> {
   enterRequestScope();
   const apiKey =
@@ -107,35 +126,43 @@ export async function authenticateApiKey(request: NextRequest): Promise<{ userId
 
   const apiKeyHash = hashApiKey(apiKey);
 
-  if (apiKeyCacheEnabled) {
-    const cached = apiKeyCache.get(apiKeyHash);
-    if (cached !== undefined) {
-      if (cached === null) return rejectUnknownApiKey(apiKeyHash);
-      if (cached.expiresAt && cached.expiresAt <= new Date()) {
-        throw new ApiError(401, 'API key expired.');
-      }
-      return { userId: cached.userId };
-    }
+  let entry: ApiKeyCacheEntry | undefined = apiKeyCacheEnabled ? apiKeyCache.get(apiKeyHash) : undefined;
+  if (entry === undefined) {
+    const row = await prisma.api_key.findUnique({
+      where: { key_hash: apiKeyHash },
+      select: {
+        id: true,
+        user_id: true,
+        expires_at: true,
+        restricted: true,
+        user: { select: { invalidated_at: true, anonymized_at: true } },
+      },
+    });
+    // A key of an invalidated or erased user is cached as unknown: it is not
+    // usable whatever its own state is.
+    entry = row && !row.user.invalidated_at && !row.user.anonymized_at
+      ? {
+          userId: row.user_id,
+          apiKeyId: row.id,
+          expiresAt: row.expires_at,
+          restricted: row.restricted,
+        }
+      : null;
+    if (apiKeyCacheEnabled) apiKeyCache.set(apiKeyHash, entry);
   }
 
-  const user = await prisma.user.findFirst({
-    where: { api_key_hash: apiKeyHash },
-    select: { id: true, api_key_expires_at: true },
-  });
+  if (entry === null) return rejectUnknownApiKey(apiKeyHash);
 
-  if (apiKeyCacheEnabled) {
-    apiKeyCache.set(apiKeyHash, user ? { userId: user.id, expiresAt: user.api_key_expires_at } : null);
-  }
-
-  if (!user) {
-    return rejectUnknownApiKey(apiKeyHash);
-  }
-
-  if (user.api_key_expires_at && user.api_key_expires_at <= new Date()) {
+  if (entry.expiresAt && entry.expiresAt <= new Date()) {
     throw new ApiError(401, 'API key expired.');
   }
 
-  return { userId: user.id };
+  setApiKeyScope({
+    userId: entry.userId,
+    apiKeyId: entry.apiKeyId,
+    restricted: entry.restricted,
+  });
+  return { userId: entry.userId };
 }
 
 /**
@@ -267,10 +294,9 @@ export async function requireDualAuth(request: NextRequest): Promise<{ userId: s
  * ApiError(403) when authenticated but not a member of the dedicated role. */
 export async function requireScheduledTaskRole(request: NextRequest): Promise<{ userId: string }> {
   const { userId } = await requireDualAuth(request);
-  const roleCount = await prisma.role.count({
-    where: { name: SCHEDULED_TASK_ROLE_NAME, users: { some: { id: userId } } },
-  });
-  if (roleCount === 0) {
+  // Through the API key's scope: a key that is not limited to this role
+  // cannot act as a member of it (Issue #1124).
+  if (!(await actorHoldsRole(userId, SCHEDULED_TASK_ROLE_NAME))) {
     throw new ApiError(403, `Scheduled task access requires the '${SCHEDULED_TASK_ROLE_NAME}' role.`);
   }
   return { userId };

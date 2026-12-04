@@ -5,7 +5,6 @@ import { AppError } from '@/lib/_errors';
 import { WidgetProblemError, type WidgetProblem } from './widget-problem';
 import {
   aggregateForWidgetCore,
-  type AggregateFilter,
   type FilterCondition,
   type BucketGranularity,
   type AggregateOutput,
@@ -14,7 +13,6 @@ import {
 // Re-export types so existing importers (DashboardWidget.tsx etc.) need no changes.
 export type {
   AggregateBucket,
-  AggregateFilter,
   BucketGranularity,
   FilterCondition,
   AggregateOutput,
@@ -32,15 +30,14 @@ export type AggregateResult =
 export async function aggregateForWidget(
   entityName: string,
   groupByField: string,
-  filter: AggregateFilter = null,
   seriesField?: string,
-  conditions?: FilterCondition[],
+  filterConditions?: FilterCondition[],
   groupByBucket?: BucketGranularity,
   timezone?: string | null,
 ): Promise<AggregateResult> {
   const userId = await getSessionUserIdOrThrow();
   try {
-    const output = await aggregateForWidgetCore(userId, entityName, groupByField, filter, seriesField, conditions, groupByBucket, timezone);
+    const output = await aggregateForWidgetCore(userId, entityName, groupByField, seriesField, filterConditions, groupByBucket, timezone);
     return { ok: true, output };
   } catch (e) {
     if (e instanceof WidgetProblemError) return { ok: false, problem: e.problem };

@@ -21,8 +21,6 @@ import yaml
 from jinja2 import Environment, FileSystemLoader
 
 from helpers.naming import to_pascal_case, to_camel_case
-from helpers.bridge_direction import get_new_form_bridge
-from helpers.bridge_prisma import emit_bridge_model, emit_parent_bridge_fk, emit_child_bridge_fk
 from helpers.schema_helpers import get_flatten_rels
 from generate_types import extract_entities, extract_named_constants
 from mobile_e2e import FLOW_DIR as MOBILE_E2E_FLOW_DIR, build_flows as build_mobile_e2e_flows
@@ -42,6 +40,7 @@ from helpers.schema_helpers import derive_text_fields as _derive_text_fields
 from helpers.schema_helpers import resolve_trigram_search_fields as _resolve_trigram_search_fields
 from helpers.schema_helpers import trigram_filter_true_fields as _trigram_filter_true_fields
 from helpers.schema_helpers import get_splittable_bridge_field
+from helpers.bridge_direction import collect_parent_bridge_fk_props
 from helpers.schema_helpers import resolve_ledger_domain
 from helpers.timezones import TIMEZONES, DEFAULT_MEMBER
 from helpers.schema_helpers import get_entity_properties
@@ -65,6 +64,7 @@ from generators import (
     form_view_context,
     form_upsert_context,
     build_dashboard_catalog,
+    dashboard_filter_spec,
     build_attachable_owners,
     attachment_type_ts,
     attachment_type_values,
@@ -94,9 +94,10 @@ from validate import (
     validate_direct_attachment_prerequisite,
     validate_direct_attachment_reverse_fields,
     validate_write_once_stub_asymmetry,
-    validate_generator_config, mobile_generation_enabled, audit_log_storage_enabled,
+    validate_generator_config, mobile_generation_enabled, audit_log_storage_enabled, mobile_settings,
     SchemaValidationError,
 )
+import mobile_release
 from generators_doc import build_doc_entity_context, build_doc_index_context, convert_md_to_mdx
 from generators_openapi import build_entity_openapi, assemble_openapi_document
 from generators_test import (
@@ -134,141 +135,6 @@ def _make_env() -> Environment:
     env.filters['camel_case'] = to_camel_case
     env.filters['tojson'] = json.dumps
     return env
-
-
-# ---------------------------------------------------------------------------
-# Bridge Prisma schema emission
-# ---------------------------------------------------------------------------
-
-def _collect_bridges(schema: dict) -> dict[str, dict]:
-    """Collect all new-form x-bridge object declarations from the schema."""
-    defs = schema.get('definitions', {})
-    bridges: dict[str, dict] = {}
-    for entity_name, entity_def in defs.items():
-        if not entity_name.startswith('__') or not isinstance(entity_def, dict):
-            continue
-        bridge = get_new_form_bridge(entity_def)
-        if bridge:
-            bridges[bridge['name']] = bridge
-    return bridges
-
-
-def build_bridge_prisma_additions(schema: dict) -> str:
-    """Generate Prisma model additions for all new-form FK-on-parent bridge models.
-
-    Returns a Prisma-compatible string block with bridge model blocks and FK comment
-    lines documenting required parent/child additions. Used as reference documentation
-    (bridge_additions.prisma). The actual injection into schema.prisma is done by
-    inject_bridge_into_schema().
-    """
-    bridges = _collect_bridges(schema)
-    if not bridges:
-        return ''
-
-    blocks: list[str] = []
-    for bridge_name, bridge in sorted(bridges.items()):
-        child = bridge['child']
-        parent_targets = bridge['parent_targets']
-
-        blocks.append(emit_bridge_model(bridge_name, child, parent_targets))
-
-        for parent in parent_targets:
-            scalar, relation = emit_parent_bridge_fk(bridge_name, parent)
-            blocks.append(f'// [parent:{parent}] {scalar.strip()}')
-            blocks.append(f'// [parent:{parent}] {relation.strip()}')
-
-        child_scalar, child_relation = emit_child_bridge_fk(bridge_name)
-        blocks.append(f'// [child:{child}] {child_scalar.strip()}')
-        blocks.append(f'// [child:{child}] {child_relation.strip()}')
-
-    return '\n\n'.join(blocks)
-
-
-def _inject_into_model_block(content: str, model_name: str,
-                              scalar_line: str, relation_line: str,
-                              fk_field_name: str) -> str:
-    """Inject FK scalar+relation lines into a Prisma model block (idempotent)."""
-    pat = re.compile(
-        rf'^(model {re.escape(model_name)} \{{)(.*?)(^\}})',
-        re.MULTILINE | re.DOTALL,
-    )
-    m = pat.search(content)
-    if not m:
-        return content
-
-    body = m.group(2)
-    if re.search(rf'^\s+{re.escape(fk_field_name)}\b', body, re.MULTILINE):
-        return content  # field already present — idempotent
-
-    lines = body.split('\n')
-    insert_before = len(lines)
-    for i, line in enumerate(lines):
-        if line.strip().startswith('@@'):
-            insert_before = i
-            break
-
-    new_body = '\n'.join(lines[:insert_before] + [scalar_line, relation_line, ''] + lines[insert_before:])
-    return content[:m.start(2)] + new_body + content[m.end(2):]
-
-
-def _inject_index_into_model_block(content: str, model_name: str, fk_col: str) -> str:
-    """Ensure `@@index([fk_col])` exists in a Prisma model block (idempotent).
-
-    Needed for the child-side bridge FK (e.g. `commentable_id` on `comment`),
-    which has no `@unique` (unlike the parent-side FK) and so gets no implicit
-    index from Prisma/Postgres — see docs/knowledge/prisma-schema-conventions.md.
-    """
-    pat = re.compile(
-        rf'^(model {re.escape(model_name)} \{{)(.*?)(^\}})',
-        re.MULTILINE | re.DOTALL,
-    )
-    m = pat.search(content)
-    if not m:
-        return content
-
-    body = m.group(2)
-    for decl in re.findall(r'@@index\(\s*\[([^\]]+)\]', body):
-        if decl.split(',', 1)[0].strip() == fk_col:
-            return content  # already indexed — idempotent
-
-    new_body = body.rstrip('\n') + f'\n  @@index([{fk_col}])\n'
-    return content[:m.start(2)] + new_body + content[m.end(2):]
-
-
-def inject_bridge_into_schema(schema_prisma_path: Path, bridges: dict) -> None:
-    """Inject bridge models and parent/child FK fields into schema.prisma (idempotent).
-
-    For each bridge:
-      1. Injects parent FK scalar + relation into each parent model
-      2. Injects child FK scalar + relation into the child model
-      3. Appends the bridge model block at the end if not already present
-    """
-    content = schema_prisma_path.read_text()
-    modified = content
-
-    for bridge_name, bridge in sorted(bridges.items()):
-        child = bridge['child']
-        parent_targets = bridge['parent_targets']
-
-        for parent_name in parent_targets:
-            scalar, relation = emit_parent_bridge_fk(bridge_name, parent_name)
-            modified = _inject_into_model_block(
-                modified, parent_name, scalar, relation, f'{bridge_name}_id'
-            )
-
-        child_scalar, child_relation = emit_child_bridge_fk(bridge_name)
-        modified = _inject_into_model_block(
-            modified, child, child_scalar, child_relation, f'{bridge_name}_id'
-        )
-        modified = _inject_index_into_model_block(modified, child, f'{bridge_name}_id')
-
-        if f'model {bridge_name} {{' not in modified:
-            bridge_block = emit_bridge_model(bridge_name, child, parent_targets)
-            modified = modified.rstrip('\n') + f'\n\n{bridge_block}\n'
-
-    if modified != content:
-        schema_prisma_path.write_text(modified)
-        print(f'  Injected bridge models/FKs → prisma/schema.prisma')
 
 
 # (template, output path) for the scheduled-task admin page; see nav_config.EXTRA_NAV_PARENT.
@@ -310,7 +176,7 @@ model scheduled_task_run {
 
 def inject_scheduled_task_run_into_schema(schema_prisma_path: Path) -> None:
     """Append the `scheduled_task_run` completion-record model to schema.prisma
-    (idempotent), same injection pattern as `inject_bridge_into_schema`.
+    (idempotent).
 
     Emitted only when the schema declares at least one scheduled task, so a
     consumer with none gets no table. Generated rather than hand-written into
@@ -332,7 +198,10 @@ _PAYABLE_PRISMA = """// x-payment record lifecycle (generated when any entity de
 // permanent payment record). A record that is never paid is deleted together
 // with its row here. entity_name/record_id point at the paying entity's row by
 // value, deliberately without a foreign key, because the table serves every
-// x-payment entity at once. See lib/payment/.
+// x-payment entity at once. expires_at is when the Checkout Session stops
+// being payable (null until a session is attached); the reserved
+// `payment_reconciliation` scheduled task settles pending rows past it whose
+// webhook never arrived. See lib/payment/.
 enum PayableStatus {
   pending
   paid
@@ -348,11 +217,20 @@ model payable {
   currency                   String        @default("usd")
   created_at                 DateTime      @default(now()) @db.Timestamptz(0)
   paid_at                    DateTime?     @db.Timestamptz(0)
+  expires_at                 DateTime?     @db.Timestamptz(0)
 
   @@unique([entity_name, record_id])
-  @@index([status])
+  @@index([status, expires_at])
 }
 """
+
+# The region inject_payable_into_schema() owns: from the header comment (or,
+# in a schema that dropped the comment, the enum) through the end of the
+# `model payable` block.
+_PAYABLE_REGION = re.compile(
+    r'(?:// x-payment record lifecycle[^\n]*\n(?://[^\n]*\n)*)?'
+    r'enum PayableStatus \{[^}]*\}\s*model payable \{[^}]*\}\n?',
+)
 
 
 def inject_payable_into_schema(schema_prisma_path: Path) -> None:
@@ -368,6 +246,21 @@ def inject_payable_into_schema(schema_prisma_path: Path) -> None:
         return
     content = schema_prisma_path.read_text()
     if 'model payable {' in content:
+        # A schema.prisma written by an earlier generator carries an older
+        # payable model (before Issue #789 it had no expires_at). Replace the
+        # generated region so the column and index reach existing apps; the
+        # consumer writes the migration, as for the first injection.
+        if _PAYABLE_PRISMA in content:
+            return
+        updated, count = _PAYABLE_REGION.subn(lambda _m: _PAYABLE_PRISMA, content, count=1)
+        if count == 0:
+            raise SystemExit(
+                'prisma/schema.prisma declares `model payable` in a shape generate.py does not '
+                'recognise (it expects the generated PayableStatus enum followed by the model). '
+                'Remove the hand-written payable model and enum and re-run generate-code.'
+            )
+        schema_prisma_path.write_text(updated)
+        print('  Updated payable model → prisma/schema.prisma')
         return
     schema_prisma_path.write_text(content.rstrip('\n') + '\n\n' + _PAYABLE_PRISMA)
     print('  Injected payable model → prisma/schema.prisma')
@@ -607,6 +500,14 @@ def _write(path: Path, content: str) -> None:
     print(f'  Wrote {path}')
 
 
+def _write_bytes(path: Path, content: bytes) -> None:
+    """_write for a binary file (an image copied into the generated tree)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    _manifest.record_bytes(path, content, 'overwrite')
+    print(f'  Wrote {path}')
+
+
 _VERCEL_JSON_DEFAULTS = {
     '$schema': 'https://openapi.vercel.sh/vercel.json',
     'framework': 'nextjs',
@@ -772,11 +673,28 @@ def _get_primary_display_field(entity_defs: list) -> str | None:
     return None
 
 
+def search_child_join_on(child: dict, model: str) -> str:
+    """SQL condition joining a searchable embedded child (alias `child`) to its
+    parent (alias `parent`) in the global search union.
+
+    An x-bridge child has no column naming the parent: it hangs off the
+    parent's bridge row, so both sides carry `<bridge>_id` (Issue #1453)."""
+    bv = child.get('bridge_via')
+    if bv:
+        return f"child.{bv['fk']} = parent.{bv['fk']}"
+    return f"child.{model}_id = parent.id"
+
+
 def _append_no_page_child(
-    lst: list, child_name: str, parent_id_field: str,
+    lst: list, child_name: str, join_on: str,
     text_fields: list, child_base_def: dict
 ) -> None:
     """Build no_page_child context dict and append to lst.
+
+    `join_on` is the SQL condition joining the `child` alias to `parent`:
+    `child.<parent>_id = parent.id` for a direct child, and
+    `child.<bridge>_id = parent.<bridge>_id` for an x-bridge child, which
+    reaches its parent only through the bridge row (Issue #1453).
 
     All field references are qualified with the `child.` alias — the child
     subquery JOINs "child" against "parent", and unqualified column names
@@ -811,7 +729,7 @@ def _append_no_page_child(
 
     lst.append({
         'child_name':                 child_name,
-        'parent_id_field':            parent_id_field,
+        'join_on':                    join_on,
         'text_fields':                text_fields,
         'snippet_field':              snippet,
         'ts_vector_fields_sql':       ts_parts,
@@ -1062,6 +980,8 @@ def _validate_x_approval_combinations(
 _MOBILE_STATIC_TEMPLATES = [
     ('package.json.jinja2', 'package.json'),
     ('app.json.jinja2', 'app.json'),
+    ('app.config.js.jinja2', 'app.config.js'),
+    ('eas.json.jinja2', 'eas.json'),
     ('tsconfig.json.jinja2', 'tsconfig.json'),
     ('babel.config.js.jinja2', 'babel.config.js'),
     ('env.d.ts.jinja2', 'env.d.ts'),
@@ -1120,6 +1040,7 @@ _MOBILE_MESSAGE_NAMESPACES = ('Common', 'Errors', 'ValidationMessages', 'Payment
 
 # Single keys of the namespaces too large to ship whole (`Fields` holds every field label, `EntityLabel`
 # every entity name): the comment thread, the approval section and the built-in audit log screens read these.
+# The labels of the entity screens' own fields and the entity names are added per app (`mobile_label_keys`).
 _MOBILE_MESSAGE_KEYS = {
     'EntityLabel': ('auditLog',),
     'Fields': (
@@ -1134,10 +1055,44 @@ def _render_timezone_ts(env: Environment) -> str:
     return _render(env, 'timezone.ts.jinja2', {'timezones': TIMEZONES, 'default_member': DEFAULT_MEMBER})
 
 
-def _mobile_messages_json(messages: dict, entity_label_keys: tuple[str, ...] = ()) -> str:
-    """The messages the app ships. `entity_label_keys` adds the EntityLabel words of the entity names an
-    `x-entity-select` field offers, on top of the single keys every app reads."""
-    keys_by_ns = {**_MOBILE_MESSAGE_KEYS, 'EntityLabel': (*_MOBILE_MESSAGE_KEYS['EntityLabel'], *entity_label_keys)}
+def mobile_label_keys(mobile_specs: list[dict]) -> dict[str, tuple[str, ...]]:
+    """The `Fields` and `EntityLabel` keys the entity screens look up, by namespace (without the prefix).
+
+    Every field label (including child-row fields, the list-only relation columns and the split section's
+    fields) and every entity name; `x-entity-select` option words are `EntityLabel` keys too.
+    """
+    keys: dict[str, set[str]] = {'Fields': set(), 'EntityLabel': set()}
+
+    def add(dotted: str | None) -> None:
+        if not dotted or '.' not in dotted:
+            return
+        namespace, key = dotted.split('.', 1)
+        if namespace in keys:
+            keys[namespace].add(key)
+
+    def add_field(f: dict) -> None:
+        add(f.get('label_key'))
+        for option_key in f.get('option_label_keys', []):
+            add(option_key)
+        for row in f.get('row_fields') or []:
+            add_field(row)
+
+    for spec in mobile_specs:
+        add(spec.get('title_key'))
+        for f in [*spec['fields'], *spec.get('relation_columns', []), *((spec.get('split') or {}).get('parts') or [])]:
+            add_field(f)
+        add((spec.get('split') or {}).get('quantity_label_key'))
+    return {ns: tuple(sorted(v)) for ns, v in keys.items()}
+
+
+def _mobile_messages_json(messages: dict, entity_label_keys: tuple[str, ...] = (), field_keys: tuple[str, ...] = ()) -> str:
+    """The messages the app ships. `entity_label_keys` adds EntityLabel words (the entity names of the screens
+    and of the options an `x-entity-select` field offers) and `field_keys` the Fields words of the screens'
+    field labels, on top of the single keys every app reads."""
+    keys_by_ns = {
+        'EntityLabel': (*_MOBILE_MESSAGE_KEYS['EntityLabel'], *entity_label_keys),
+        'Fields': (*_MOBILE_MESSAGE_KEYS['Fields'], *field_keys),
+    }
     return json.dumps({
         locale: {
             **{ns: bundle[ns] for ns in _MOBILE_MESSAGE_NAMESPACES if isinstance(bundle.get(ns), dict)},
@@ -1188,7 +1143,8 @@ def resolve_mobile_view_links(mobile_specs: list[dict]) -> None:
 def _mobile_field_json(f: dict) -> dict:
     """A field entry of the mobile spec as the `FieldSpec` the app reads."""
     return {
-        'key': f['key'], 'label': f['label'], 'kind': f['kind'], 'required': f['required'],
+        'key': f['key'], 'label': f['label'], **({'labelKey': f['label_key']} if f.get('label_key') else {}),
+        'kind': f['kind'], 'required': f['required'],
         'readonly': f['readonly'], 'options': f['options'], 'optionLabels': f.get('option_labels', []), 'optionLabelKeys': f.get('option_label_keys', []), 'numericEnum': f.get('numeric_enum', False),
         **(
             {
@@ -1205,6 +1161,8 @@ def _mobile_field_json(f: dict) -> dict:
         **({'custom': f['custom']} if f.get('custom') else {}),
         **({'writeOnly': True} if f.get('write_only') else {}),
         **({'defaultValue': f['default_value']} if 'default_value' in f else {}),
+        # A blank value of a non-nullable column: sent as '' (text) or left out (the server keeps the default).
+        **({'blankValue': f['blank_value']} if f.get('blank_value') else {}),
         # A one-to-many child collection: the row editor draws these fields for each row.
         **(
             {'relationName': f['relation_name'], 'bodyKey': f['body_key'], 'rowFields': [_mobile_field_json(r) for r in f['row_fields']]}
@@ -1231,6 +1189,7 @@ def generate_mobile_entity(spec: dict, ctx: dict, schema: dict, mobile_dir: Path
             {
                 'quantityField': split['quantity_field'],
                 'quantityLabel': split['quantity_label'],
+                'quantityLabelKey': split['quantity_label_key'],
                 'parts': [_mobile_field_json(f) for f in split['parts']],
                 'contextFields': split['context_fields'],
             },
@@ -1336,27 +1295,34 @@ def generate_mobile_target(
     mobile_specs: list | None = None, has_mention: bool = False, search_entity_types: list | None = None,
 ) -> None:
     """Render the Expo Router mobile/ project (footer tabs + drill-down)."""
-    app_name = 'Generated App'
+    release = mobile_settings(schema)
+    app_name = mobile_release.DEFAULT_APP_NAME
     messages = _read_messages(output_dir)
     has_scheduled_tasks = schema_declares_scheduled_tasks(schema)
     nav = build_mobile_nav(
         entities, schema, messages, include_audit_log=True, include_scheduled_tasks=has_scheduled_tasks,
     )
     search_label_keys = {t: to_camel_case(t) for t in search_entity_types or []}
+    label_keys = mobile_label_keys(mobile_specs or [])
     locales = sorted(messages) or ['en']
     if 'en' in locales:
         locales = ['en'] + [loc for loc in locales if loc != 'en']
     ctx = {
         'app_name': app_name,
-        'app_slug': re.sub(r'[^a-z0-9]+', '-', app_name.lower()).strip('-'),
+        'app_slug': mobile_release.mobile_slug(release),
+        # Release settings of x-generator.mobile (Issue #987); see mobile_release.py.
+        'app_json': mobile_release.dump(mobile_release.build_app_json(release)).rstrip('\n'),
+        'eas_json': mobile_release.dump(mobile_release.build_eas_json(release)).rstrip('\n'),
+        **mobile_release.mobile_dependency_flags(release),
         'app_title_json': json.dumps(app_name),
         'tabs_json': json.dumps(nav['tabs'], indent=2, ensure_ascii=False),
         'search_tab_json': json.dumps(nav['search_tab'], indent=2, ensure_ascii=False) if has_search else 'null',
         'locales_json': json.dumps(locales),
-        'messages_json': _mobile_messages_json(messages, tuple(sorted({
-            key.removeprefix('EntityLabel.')
-            for spec in mobile_specs or [] for f in spec['fields'] for key in f.get('option_label_keys', [])
-        } | set(search_label_keys.values())))),
+        'messages_json': _mobile_messages_json(
+            messages,
+            tuple(sorted(set(label_keys['EntityLabel']) | set(search_label_keys.values()))),
+            label_keys['Fields'],
+        ),
         # Search result entity type -> the EntityLabel key naming it on the result row.
         'search_labels_json': json.dumps(search_label_keys, indent=2),
         'entities': mobile_specs or [],
@@ -1390,6 +1356,21 @@ def generate_mobile_target(
             target.unlink()
     for tmpl_name, rel_out in _MOBILE_STATIC_TEMPLATES:
         _write(mobile_dir / rel_out, _render(env, f'mobile/{tmpl_name}', ctx))
+    # Icon and splash images: copied from the repository path x-generator.mobile names, else removed.
+    splash = release.get('splash') or {}
+    for source, rel_out in ((release.get('icon'), mobile_release.ICON_ASSET),
+                            (splash.get('image'), mobile_release.SPLASH_ASSET)):
+        target = mobile_dir / rel_out
+        if source:
+            src = output_dir / source
+            if not src.is_file():
+                raise SchemaValidationError(
+                    f"x-generator.mobile names the image {source!r}, but {src} does not exist "
+                    "(paths are relative to the repository root)."
+                )
+            _write_bytes(target, src.read_bytes())
+        elif target.exists():
+            target.unlink()
     # The list panel's state and query logic is the Web's own module, copied unchanged so the
     # Web and Expo lists cannot disagree on what a sort, a filter or the search box means.
     _write(mobile_dir / 'lib' / '_list_query.ts',
@@ -1538,6 +1519,27 @@ def _security_fk_shape_flags(model: str, entity: dict, schema: dict, filters_by_
     return flags
 
 
+def split_fresh_bridges(model: str, props: dict, schema: dict, inventory_bridge_field: str | None) -> list[dict]:
+    """One-to-one bridge FKs a split part gets a fresh, empty bridge row for.
+
+    Every one-to-one bridge FK other than approvable_id (handled by the split
+    route's approval block) and the inventory transactionable bridge -- an
+    x-bridge `<bridge>_id` (synthesized by collect_parent_bridge_fk_props),
+    commentable_id, attachable_id -- is @unique, so a part never shares the
+    parent's row. The parent's comments, attachments and x-bridge children stay
+    with the parent; each part starts with none (Issue #1453).
+    """
+    out = []
+    for fk, prop in {**props, **collect_parent_bridge_fk_props(model, schema)}.items():
+        rel = (prop or {}).get('x-relationship') if isinstance(prop, dict) else None
+        if not rel or rel.get('type') != 'one-to-one_bridge' or not rel.get('target'):
+            continue
+        if fk in ('approvable_id', inventory_bridge_field):
+            continue
+        out.append({'fk': fk, 'target': rel['target'], 'var': f'_childBridge_{fk}'})
+    return out
+
+
 def generate(schema_path: str, output_dir: str) -> None:
     with open(schema_path) as f:
         schema = yaml.safe_load(f)
@@ -1607,17 +1609,8 @@ def generate(schema_path: str, output_dir: str) -> None:
     set_messages_namespaces(_merged_ns)
     set_entity_labels((_file_msgs or {}).get('EntityLabel'))
 
-    # --- Bridge Prisma schema emission ---
-    bridges = _collect_bridges(schema)
-    if bridges:
-        inject_bridge_into_schema(out / 'prisma' / 'schema.prisma', bridges)
-        bridge_additions = build_bridge_prisma_additions(schema)
-        _write(out / 'prisma' / 'bridge_additions.prisma', bridge_additions)
-        print(f'  Bridge Prisma additions (reference) → prisma/bridge_additions.prisma')
-
     # Prisma uniqueness facts (@unique / @@unique) for the Cypress populate
-    # helpers' find-or-create idempotency. Read after the bridge injection
-    # above so freshly injected bridge models are included. Uniqueness is not
+    # helpers' find-or-create idempotency. Uniqueness is not
     # part of the derived JSON schema (see schema_deriver.collect_unique_columns),
     # so it is threaded in here rather than through `schema`.
     _prisma_models = parse_prisma_schema(out / 'prisma' / 'schema.prisma')
@@ -1634,6 +1627,9 @@ def generate(schema_path: str, output_dir: str) -> None:
 
     # Per-entity record lookups for the mention candidate search (lib/mention/record_org.ts).
     mention_record_resolvers: list[str] = []
+    # Issue #901: per entity, the scalar columns its list no longer sorts or
+    # filters by because they have no index; reported after the loop.
+    unsearchable_columns: list[tuple[str, list[str]]] = []
 
     doc_dir = out / 'docs' / 'generated'
     entity_doc_summaries: list[dict] = []
@@ -1648,6 +1644,9 @@ def generate(schema_path: str, output_dir: str) -> None:
     # Per-entity read-scope facts (organization isolation, x-self-only, x-filter-values) for the
     # dashboard aggregate, which applies the same scope as the entity's own list getters.
     dashboard_access_scopes: dict[str, dict] = {}
+    # Per-entity filter allow-list for dashboard widget conditions (Issue #907): the list's own
+    # buildFilter inputs, taken from the same per-entity context (generators.dashboard_filter_spec).
+    dashboard_filter_specs: dict[str, dict] = {}
     # State-transition gatekeeper table (Issue #696, lib/state_transitions.ts)
     # -- collected across every model in the per-entity loop below (each
     # ctx['state_machine_transitions'] entry already carries the parsed
@@ -1718,6 +1717,8 @@ def generate(schema_path: str, output_dir: str) -> None:
 
         # Base context for all other generators
         ctx = build_context(entity, schema, has_reactions=bool(named_constants))
+        if ctx.get('sort_filter_unindexed_fields'):
+            unsearchable_columns.append((parent, list(ctx['sort_filter_unindexed_fields'])))
         if ctx.get('mention_record_resolver'):
             mention_record_resolvers.append(ctx['mention_record_resolver'])
         # List panel search box: the entity's search trigram columns (a search target)
@@ -1770,6 +1771,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             'self_only_admin_bypass': bool(ctx.get('self_only_admin_bypass')),
             'filter_values': dict(ctx.get('filter_values') or {}),
         }
+        dashboard_filter_specs[parent] = dashboard_filter_spec(ctx)
         # State-transition entries: gated on can_update the same way
         # service.ts.jinja2/service_validation.ts.jinja2 gate their own
         # transition-check codegen -- a governed field on a can_update=false
@@ -2233,52 +2235,6 @@ def generate(schema_path: str, output_dir: str) -> None:
         elif mobile_enabled:
             mobile_ineligible.append((parent, mobile_ineligible_reason(ctx, api_entities)))
 
-        # --- <Child>BridgeGrid.tsx (parent-embedded DataGrid, cmd_167 §4) ---
-        # Emitted for bridge children (entities with new-form x-bridge); the
-        # component is embedded on each parent's FormView (see form_view_context).
-        _self_bridge = get_new_form_bridge(_raw_def(model, schema))
-        if _self_bridge:
-            _bg_cols = (_raw_def(model, schema).get('x-display') or {}).get('table') or []
-            _model_props = _raw_def(model, schema).get('properties', {}) or {}
-            _df_entries = []
-            for _col in _bg_cols:
-                for _fname, _fcfg in _col.items():
-                    _w = (_fcfg or {}).get('width')
-                    _prop_def = _model_props.get(_fname, {})
-                    _enum_vals = _prop_def.get('enum') if isinstance(_prop_def.get('enum'), list) and _prop_def.get('type') in ('integer', 'number') else None
-                    if _enum_vals:
-                        _enum_map = ', '.join(f"{i}: tf('{_fname}_{v}')" for i, v in enumerate(_enum_vals))
-                        _df_entries.append(
-                            "{ field: '%s', headerName: tf('%s')%s, enumLabels: { %s } }"
-                            % (_fname, _fname, f', width: {_w}' if _w else '', _enum_map)
-                        )
-                    else:
-                        from build_context import get_uri_kind
-                        _uri_kind_attr = ", uriKind: 'link'" if get_uri_kind(_prop_def) == 'link' else ''
-                        _df_entries.append(
-                            "{ field: '%s', headerName: tf('%s')%s%s }"
-                            % (_fname, _fname, f', width: {_w}' if _w else '', _uri_kind_attr)
-                        )
-            if not _df_entries:
-                _df_entries = ["{ field: 'id', headerName: 'id' }"]
-            # The child's own declared primary column (if any) is the link column;
-            # a child that declares none gets no link column (no implicit 'name').
-            _bg_primary = next(
-                (_fname for _col in _bg_cols for _fname, _fcfg in _col.items()
-                 if (_fcfg or {}).get('primary')),
-                '',
-            )
-            _write(
-                components_dir / f'{parent_pascal}BridgeGrid.tsx',
-                _render(env, 'bridge_grid.tsx.jinja2', {
-                    'child': parent,
-                    'child_pascal': parent_pascal,
-                    'bridge_fk': f"{_self_bridge['name']}_id",
-                    'display_fields': ', '.join(_df_entries),
-                    'primary_field': _bg_primary,
-                }),
-            )
-
         # --- Determine which pages to generate (x-display) ---
         xdisplay        = ctx.get('xdisplay')
         xdisplay_table  = ctx.get('xdisplay_table')
@@ -2300,12 +2256,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             print(f'  Chart → app/[locale]/{parent}/chart/')
 
         # --- page new ---
-        # AP-2=A: creation is parent-context only. Bridge children set new:false to
-        # suppress the *standalone* create path, but still need a new page driven by
-        # parent context from the URL (?parentType=&parentId=) supplied by the
-        # parent-embedded grid (cmd_167 §4); the form binds the parent implicitly
-        # and never shows a parent picker.
-        if can_new or ctx.get('bridge_child_ir'):
+        if can_new:
             _write(app_dir / 'new' / 'page.tsx', _render(
                 env, 'page_new.tsx.jinja2', {**ctx, 'version_of_new': version_of_for(parent, schema)},
             ))
@@ -2464,8 +2415,11 @@ def generate(schema_path: str, output_dir: str) -> None:
             else [f for f in _per_part_req if f in _entity_required]
         )
 
+        _split_fresh_bridges = split_fresh_bridges(_def_key, _split_entity_props, schema, _bridge_field)
+
         _always_exclude = {
             'id', 'status', 'approvable_id', _bridge_field,
+            *(b['fk'] for b in _split_fresh_bridges),
             *([_qty_field] if _qty_field else []),
             *([_parent_f] if _parent_f else []),
             *([_split_r_f] if _split_r_f else []),
@@ -2549,6 +2503,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             'parent_field': _parent_f,
             'split_result_field': _split_r_f,
             'inherited_fields': [f for f in _split_entity_props if f not in _always_exclude],
+            'fresh_bridges': _split_fresh_bridges,
             'has_inventory_bridge': _has_inventory_bridge,
             'split_reserves_inventory': _split_reserves_inventory,
             'split_item_field': _split_item_f,
@@ -2620,7 +2575,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             print(f'  SplitActionSection.tsx → components/{_def_key}/')
 
     # --- Dashboard catalog (lib/dashboard/catalog.ts) ---
-    dashboard_catalog = build_dashboard_catalog(schema)
+    dashboard_catalog = build_dashboard_catalog(schema, dashboard_filter_specs)
     if True:
         _write(
             out / 'lib' / 'dashboard' / 'catalog.ts',
@@ -2892,6 +2847,10 @@ def generate(schema_path: str, output_dir: str) -> None:
             ('payment_stripe_client.ts.jinja2', 'stripe_client.ts'),
             ('payment_fake_stripe.ts.jinja2', 'fake_stripe.ts'),
             ('payment_webhook_dispatch.ts.jinja2', 'payment_webhook_dispatch.ts'),
+            # Issue #789: what the reserved `payment_reconciliation` scheduled
+            # task runs. Emitted with the rest of the lifecycle whether or not
+            # the task is declared, so the module always type-checks.
+            ('payment_reconcile.ts.jinja2', 'reconcile.ts'),
         ):
             _write(out / 'lib' / 'payment' / _pay_out, _render(env, _pay_tpl, _payment_ctx))
         print(f'  Payment lifecycle → lib/payment/ ({len(payment_entities)} entities)')
@@ -3611,7 +3570,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             if not child_text_fields:
                 continue  # no searchable text
             _append_no_page_child(
-                no_page_children, child_name, f'{model}_id',
+                no_page_children, child_name, search_child_join_on(child, model),
                 child_text_fields, child_base_def
             )
 
@@ -3631,7 +3590,7 @@ def generate(schema_path: str, output_dir: str) -> None:
             if not target_text_fields:
                 continue
             _append_no_page_child(
-                no_page_children, target, f'{model}_id',
+                no_page_children, target, f"child.{model}_id = parent.id",
                 target_text_fields, target_base_def
             )
 
@@ -3809,7 +3768,12 @@ def generate(schema_path: str, output_dir: str) -> None:
     # Prisma models invisible to `schema['definitions']` (Issue #614)
     # — see db_helpers_context's own docstring/comments for the full design.
     db_ctx = db_helpers_context(schema, test_entity_names=_test_entity_names, prisma_models=_prisma_models)
-    _test_entity_count = len(db_ctx['test_entity_names'])
+    # Permission rows db:grantAllPermissions seeds: one per test entity, plus the
+    # Administrator's audit_log read row (Issue #1124: audit_log access comes
+    # from a permission row, test_db_helpers.ts.jinja2 grantAllEntityPermissions).
+    _test_entity_count = len(db_ctx['test_entity_names']) + (
+        0 if 'audit_log' in db_ctx['test_entity_names'] else 1
+    )
     cypress_support = out / 'cypress' / 'support'
     cypress_e2e    = out / 'cypress' / 'e2e'
     registry_infos = []
@@ -4010,6 +3974,16 @@ def generate(schema_path: str, output_dir: str) -> None:
     # touched by update_i18n_and_config above are intentionally not listed.
     manifest_path = _manifest.write(out, schema_path)
     print(f'\nWrote manifest: {manifest_path} ({len(_manifest)} files)')
+
+    if unsearchable_columns:
+        # Issue #901: a list sorts and filters only by a column with an index of
+        # its own (or an enum / boolean column). Printed every run so a schema
+        # change that drops a column from search shows up in the gate log.
+        print('\nList search: columns without an index are not sortable or filterable '
+              '(add @@index([col]) to schema.prisma to make one searchable; '
+              'docs/knowledge/list-filter-sort-column-type-dispatch.md):')
+        for _entity_name, _cols in unsearchable_columns:
+            print(f"  {_entity_name}: {', '.join(_cols)}")
 
     if _handwritten_notices:
         bar = '=' * 72

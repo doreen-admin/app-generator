@@ -32,7 +32,9 @@ user, role, organization, permission, setting,
 approval_request, approval_flow, dashboard
 ```
 
-Plus a 9th, read-only permission row on `audit_log` (create/update/delete: false).
+Plus a 9th, read-only permission row on `audit_log` (create/update/delete: false). This row is what lets an
+administrator read the audit log: holding the `Administrator` role alone is not enough (Issue #1124,
+[api-key-scope.md](api-key-scope.md)). The test helper `grantAllEntityPermissions` adds the same row.
 
 This is a **fixed enumeration, not schema-derived**: consumer-added entities
 (see "Adding Tests for a New Entity" below) are never in this list, so the

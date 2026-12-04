@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useMessages } from '@/lib/messages';
+import { useLocalizedFields, useMessages } from '@/lib/messages';
 import type { ActionFailure } from '@/lib/_errors';
 import type { SplitConfig, SplitFailure } from '@/lib/entity-http';
 import { RelationPicker } from '@/components/native/RelationPicker';
@@ -39,7 +39,9 @@ const toNumber = (text: string): number => {
  * REST route, which re-checks the parts and which records may still be split.
  */
 export function SplitSection({ entity, config, record, split, describeError, onChanged }: Props) {
-  const { t } = useMessages();
+  const { t, tl } = useMessages();
+  // The part fields' labels in the current language.
+  const partFields = useLocalizedFields(config.parts);
   const [open, setOpen] = useState(false);
   const [parts, setParts] = useState<Part[]>(() => [emptyPart(config), emptyPart(config)]);
   const [busy, setBusy] = useState(false);
@@ -95,7 +97,7 @@ export function SplitSection({ entity, config, record, split, describeError, onC
       {error ? <Text style={styles.error} testID="split-error">{error}</Text> : null}
       {parts.map((part, index) => (
         <View key={index} style={styles.part} testID={`split-part-${index}`}>
-          <Text style={styles.label}>{config.quantityLabel}</Text>
+          <Text style={styles.label}>{tl(config.quantityLabelKey, config.quantityLabel)}</Text>
           <TextInput
             style={styles.input}
             value={part.quantity}
@@ -103,7 +105,7 @@ export function SplitSection({ entity, config, record, split, describeError, onC
             keyboardType="numeric"
             testID={`split-quantity-${index}`}
           />
-          {config.parts.map((field) =>
+          {partFields.map((field) =>
             field.kind === 'relation' ? (
               <View key={field.key} testID={`split-field-${index}-${field.key}`}>
                 <RelationPicker

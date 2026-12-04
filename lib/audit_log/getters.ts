@@ -95,6 +95,7 @@ export async function searchAuditLogOptions(
     actor_user_id: auditLog.actor_user_id,
     metadata: auditLog.metadata as Record<string, unknown> | null,
     request_id: auditLog.request_id,
+    api_key_id: auditLog.api_key_id,
     created_at: auditLog.created_at,
   }));
 }

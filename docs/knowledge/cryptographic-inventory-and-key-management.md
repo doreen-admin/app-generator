@@ -27,7 +27,7 @@ This document lists every cryptographic key, algorithm and use in the generated 
 | Payment cancel proof (only when the schema has a payable entity) | HMAC-SHA256 over `payment-cancel:<id>` | `AUTH_SECRET` | `cancelToken()` in `code_generator/templates/payment_checkout.ts.jinja2` | Query value inside the `cancel_url` given to Stripe; returns no token (fails closed) when `AUTH_SECRET` is unset |
 | Password | bcrypt (`bcryptjs`), cost `BCRYPT_COST` (10 to 15, default 10); a sign-in rehashes a hash at another cost | Per-hash salt, no server key | `lib/auth/bcrypt-cost.ts`, `lib/auth/password-rehash.ts`, `lib/auth/password-check.ts` | `user.password` |
 | MFA recovery codes | bcrypt, cost 10 | Per-hash salt, no server key | `lib/mfa/recovery.ts` | Hash per code, single use |
-| API key, stored form | SHA-256, unsalted, deterministic | None | `lib/api-key.ts` | `user.api_key_hash`. The key is `mk_` + 32 random bytes in hex and is shown once. See [api-key-hashing.md](api-key-hashing.md). |
+| API key, stored form | SHA-256, unsalted, deterministic | None | `lib/api-key.ts` | `api_key.key_hash`, one row per key. The key is `mk_` + 32 random bytes in hex and is shown once. See [api-key-hashing.md](api-key-hashing.md). |
 | Secret comparison | SHA-256 of both sides, then `timingSafeEqual` | None | `lib/_secret_compare.ts` | Not stored |
 | Idempotency request fingerprint | SHA-256 over the JSON body | None | `lib/idempotency.ts` | Hex digest next to the idempotency key |
 | Audit-log digest chain | SHA-256, chained per closed period | None | `lib/audit-log-integrity/digest.ts`, `partition-export.ts` | `audit_log_digest` and write-once storage. See [audit-log-append-only.md](audit-log-append-only.md). |

@@ -83,7 +83,12 @@ function newAccount(org: string, extra: Record<string, unknown> = {}): Cypress.C
 
 function newRow(model: string, org: string, extra: Record<string, unknown> = {}): Cypress.Chainable<Row> {
   if (model === 'sx_account') return newAccount(org, extra);
-  if (model === 'sx_split') return seedRow<Row>('sx_split', { title: uniq('split'), organization_id: org, ...audit(), ...extra });
+  if (model === 'sx_split') {
+    // sx_split is an x-bridge parent: every row owns a bridge row (sx_memoable_id is required).
+    return seedRow<Row>('sx_memoable', {}).then((b) =>
+      seedRow<Row>('sx_split', { title: uniq('split'), organization_id: org, sx_memoable_id: b.id, ...audit(), ...extra }),
+    );
+  }
   return seedRow<Row>(model, { name: uniq(model), organization_id: org, ...audit(), ...extra });
 }
 
