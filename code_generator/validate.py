@@ -227,9 +227,11 @@ def derive_ui_exposed_index_columns(schema: dict) -> dict[str, set[str]]:
 
 def _simple_label_column(label_field) -> str | None:
     """The single target column a labelField names, or None for a dotted
-    (`approver_role.name`) or composite (`[a, b]`) labelField -- the same
-    "simple labelField" guard build_context.py uses for
-    RELATION_FILTER_FIELDS."""
+    (`approver_role.name`) or composite (`[a, b]`) labelField. A dotted
+    labelField is sortable and filterable since Issue #1459
+    (build_context._relation_label_path), but the column at its end is not
+    required to have an index here: it sits on a model two or more joins
+    away, and the list query's statement timeout bounds the scan."""
     if isinstance(label_field, str) and label_field and '.' not in label_field:
         return label_field
     return None

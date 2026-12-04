@@ -24,7 +24,12 @@ export type FilterMap = Record<string, FilterEntry>;
  */
 export type ColumnFilterKind = 'string' | 'enum' | 'boolean' | 'number' | 'decimal' | 'date';
 
-/** relation display name -> the target column its FK label is derived from. */
+/**
+ * relation display name -> the target column its FK label is derived from.
+ * `field` is a column of the related row (`name`) or a dotted path through
+ * to-one relations to one (`test_plan.name`, app-generator#1459); the
+ * generator checks every hop against schema.prisma.
+ */
 export type RelationFilterMap = Record<string, { field: string }>;
 
 /**
@@ -107,12 +112,27 @@ function ownRelation(relations: RelationFilterMap, name: string): { field: strin
 }
 
 /**
+ * Nest `leaf` under the relation `name` and the labelField path `field`:
+ * ('progress_snapshot', 'test_plan.name', v) ->
+ * { progress_snapshot: { test_plan: { name: v } } }. A to-one relation takes
+ * this shape in both `where` and `orderBy`, required or optional; a row whose
+ * relation is not set does not match a filter, and sorts as a null label.
+ */
+function nestRelationPath(name: string, field: string, leaf: unknown): Record<string, unknown> {
+  const parts = field.split('.');
+  let out: unknown = leaf;
+  for (let i = parts.length - 1; i >= 0; i--) out = { [parts[i]]: out };
+  return { [name]: out };
+}
+
+/**
  * Build a Prisma orderBy[] from sort items. Caller passes the allow-list of
  * field names; entries outside the allow-list (and not a key of `relations`)
  * are silently dropped to avoid accepting arbitrary column names from
- * external input. A field that is a key of `relations` (an FK display column
- * with a simple labelField, app-generator#753) sorts by the related row's
- * labelField column via a nested one-hop orderBy.
+ * external input. A field that is a key of `relations` (an FK display column,
+ * app-generator#753) sorts by the related row's
+ * labelField column via a nested orderBy, one level per segment of a dotted
+ * labelField (app-generator#1459).
  */
 export function buildOrderBy(
   sort: SortItem[] | undefined,
@@ -125,7 +145,7 @@ export function buildOrderBy(
     .map(s => {
       const dir = s.dir === 'desc' ? ('desc' as const) : ('asc' as const);
       const rel = ownRelation(relations, s.field);
-      return rel ? { [s.field]: { [rel.field]: dir } } : { [s.field]: dir };
+      return rel ? nestRelationPath(s.field, rel.field, dir) : { [s.field]: dir };
     });
   return out.length > 0 ? out : [{ id: 'asc' }];
 }
@@ -246,9 +266,10 @@ function buildClauseForKind(
  * generator#753) picks the Prisma clause shape per column -- a plain
  * `contains` (the pre-existing default, still used for 'string' and for any
  * column absent from `kinds`) crashes against a native enum/DateTime/Decimal
- * column. A field that is a key of `relations` (an FK display column with a
- * simple labelField) filters by the related row's labelField column via a
- * nested one-hop `contains`, independent of `allowed`/`kinds` (relation
+ * column. A field that is a key of `relations` (an FK display column)
+ * filters by the related row's labelField column via a
+ * nested `contains`, one level per segment of a dotted labelField
+ * (app-generator#1459), independent of `allowed`/`kinds` (relation
  * columns were never eligible for the flat allow-list) -- the MUI filter
  * operator is ignored for this case, as before.
  *
@@ -284,7 +305,7 @@ export function buildFilter(
     const rel = ownRelation(relations, field);
     if (rel) {
       const relValue = Array.isArray(value) ? value[0] : value;
-      clauses.push({ [field]: { [rel.field]: { contains: String(relValue), mode: 'insensitive' } } });
+      clauses.push(nestRelationPath(field, rel.field, { contains: String(relValue), mode: 'insensitive' }));
       continue;
     }
     if (!allowed.has(field)) continue;

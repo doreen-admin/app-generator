@@ -534,14 +534,24 @@ def test_filter_spec_offers_the_list_panel_fields_plus_date_columns():
         assert key not in fields
 
 
-def test_filter_spec_filters_every_simple_label_reference_by_its_label():
+def test_filter_spec_filters_every_single_column_or_dotted_label_reference_by_its_label():
     from generators import dashboard_filter_spec
     spec = dashboard_filter_spec(_list_ctx())
-    # The list's relation display column, any other FK with a single-column labelField, creator and updater.
-    assert spec['relations'] == {'project': 'name', 'owner': 'email', 'creator': 'name', 'updater': 'name'}
+    # The list's relation display column, any other FK with a single-column or dotted labelField (Issue #1459),
+    # creator and updater. A composite labelField is not filterable.
+    assert spec['relations'] == {
+        'project': 'name', 'owner': 'email', 'snapshot': 'test_plan.name', 'creator': 'name', 'updater': 'name',
+    }
     relation_fields = [f for f in spec['fields'] if f.get('relation')]
-    assert [f['key'] for f in relation_fields] == ['project', 'owner', 'creator', 'updater']
+    assert [f['key'] for f in relation_fields] == ['project', 'owner', 'snapshot', 'creator', 'updater']
     assert all(f['kind'] == 'text' for f in relation_fields)
+
+
+def test_filter_spec_takes_build_contexts_checked_label_paths():
+    """build_context's `relation_label_paths` (checked against schema.prisma) decides which FKs are filterable."""
+    from generators import dashboard_filter_spec
+    spec = dashboard_filter_spec(_list_ctx(relation_label_paths={'project': 'name', 'owner': 'email'}))
+    assert spec['relations'] == {'project': 'name', 'owner': 'email', 'creator': 'name', 'updater': 'name'}
 
 
 def test_catalog_entry_carries_its_filter_spec_or_an_empty_one():
@@ -562,7 +572,8 @@ def test_catalog_template_renders_the_filter_spec_as_typed_data():
     assert "import type { DashboardFilterSpec } from './filter-conditions';" in result
     assert '  filter: DashboardFilterSpec;' in result
     # tojson sorts the keys.
-    assert '"relations": {"creator": "name", "owner": "email", "project": "name", "updater": "name"}' in result
+    assert ('"relations": {"creator": "name", "owner": "email", "project": "name", "snapshot": "test_plan.name", '
+            '"updater": "name"}') in result
 
 
 def test_aggregate_route_takes_filter_conditions_and_refuses_the_former_fields():

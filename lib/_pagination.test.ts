@@ -265,6 +265,19 @@ describe('buildFilter', () => {
       ).toEqual([{ assignee: { name: { contains: 'Ann', mode: 'insensitive' } } }]);
     });
 
+    it('filters a dotted labelField (2 and 3 hops) via nested contains clauses (#1459)', () => {
+      const relations = {
+        progress_snapshot: { field: 'test_plan.name' },
+        test_case_run: { field: 'test_plan_case.test_case_version.title' },
+      };
+      expect(buildFilter({ progress_snapshot: 'Plan' }, new Set([]), {}, relations)).toEqual([
+        { progress_snapshot: { test_plan: { name: { contains: 'Plan', mode: 'insensitive' } } } },
+      ]);
+      expect(buildFilter({ test_case_run: { operator: 'equals', value: 'Login' } }, new Set([]), {}, relations)).toEqual([
+        { test_case_run: { test_plan_case: { test_case_version: { title: { contains: 'Login', mode: 'insensitive' } } } } },
+      ]);
+    });
+
     it('drops a field named after an inherited Object.prototype member (not an own relation key)', () => {
       const relations = { assignee: { field: 'name' } };
       for (const field of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
@@ -302,6 +315,26 @@ describe('buildOrderBy', () => {
     const relations = { assignee: { field: 'name' } };
     expect(buildOrderBy([{ field: 'assignee', dir: 'asc' }], new Set([]), relations)).toEqual([
       { assignee: { name: 'asc' } },
+    ]);
+  });
+
+  it('sorts a dotted labelField (2 and 3 hops) via a nested orderBy (#1459)', () => {
+    const relations = {
+      progress_snapshot: { field: 'test_plan.name' },
+      test_case_run: { field: 'test_plan_case.test_case_version.title' },
+    };
+    expect(
+      buildOrderBy(
+        [
+          { field: 'progress_snapshot', dir: 'desc' },
+          { field: 'test_case_run', dir: 'asc' },
+        ],
+        new Set([]),
+        relations,
+      ),
+    ).toEqual([
+      { progress_snapshot: { test_plan: { name: 'desc' } } },
+      { test_case_run: { test_plan_case: { test_case_version: { title: 'asc' } } } },
     ]);
   });
 

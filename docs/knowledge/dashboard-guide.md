@@ -193,8 +193,10 @@ saved.
 list's own filter inputs into the catalog entry's `filter`: the allow-list and column kinds `getters.ts` hands to
 `buildFilter` (`FILTERABLE_FIELDS`, `FIELD_KINDS`, `RELATION_FILTER_FIELDS`, `ENUM_MEMBERS`, `DECIMAL_SCALES`), and the
 panel's fields. The relations are the list's relation display columns plus every `many-to-one` / `one-to-one` foreign key
-with a single-column `labelField` and the `creator` / `updater` relations (by `user.name`). A reference whose `labelField`
-is dotted or composite cannot be filtered by label, as in the list. Record ids, foreign-key columns, internal bridge
+whose `labelField` is one column or a dotted path of to-one relations (`test_plan.name`, Issue #1459; build_context's
+`relation_label_paths`), and the `creator` / `updater` relations (by `user.name`). A reference whose `labelField` is
+composite cannot be filtered by label, as in the list. A dotted path is filtered through nested relation clauses
+(`docs/knowledge/list-filter-sort-column-type-dispatch.md` §2). Record ids, foreign-key columns, internal bridge
 columns and `format: time` columns are not offered in the panel (the REST API still accepts a condition on an id or
 foreign-key column, as the list does).
 

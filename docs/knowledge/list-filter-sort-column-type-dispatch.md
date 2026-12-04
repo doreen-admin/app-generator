@@ -68,25 +68,50 @@ generated `RELATION_FILTER_FIELDS` map (`getters.ts.jinja2`):
 ```ts
 const RELATION_FILTER_FIELDS: RelationFilterMap = {
   'requestor_role': { field: 'name' },
-  'approver_role': { field: 'name' },
+  'progress_snapshot': { field: 'test_plan.name' },
 };
 ```
 
-`buildFilter` emits a nested one-hop `contains` clause for a relation
-field (`{ [field]: { [relations[field].field]: { contains: value, mode:
-'insensitive' } } }`); `buildOrderBy` emits a nested `orderBy`
-(`{ [field]: { [relations[field].field]: dir } }`). A relation field's
-membership in `relations` does not depend on `allowed`/`FILTERABLE_FIELDS`
-— relation columns were never eligible for that flat allow-list, so they
-get their own gate.
+`buildFilter` emits a nested `contains` clause for a relation field and
+`buildOrderBy` a nested `orderBy`, one object level per segment of `field`
+(`nestRelationPath()` in `lib/_pagination.ts`):
 
-**Scope**: only a relation column with a plain, single-column labelField
-(no dot, e.g. `entity_name`, not `approver_role.name`) qualifies —
-composite/dotted labelFields are excluded, matching the same
-"simple labelField" guard `build_context.py` already uses for
-searchable-relation-fields. `build_context.py` computes
-`relation_filter_fields_quoted` itself, from `x-display.table` membership
-and the parent's own relation list — this is *not* computed in
+| `field` | filter clause | orderBy |
+|---|---|---|
+| `name` | `{ requestor_role: { name: { contains: v, mode: 'insensitive' } } }` | `{ requestor_role: { name: dir } }` |
+| `test_plan.name` | `{ progress_snapshot: { test_plan: { name: { contains: v, mode: 'insensitive' } } } }` | `{ progress_snapshot: { test_plan: { name: dir } } }` |
+
+A to-one relation takes this shape in both `where` and `orderBy`, required
+or optional (Prisma reads the plain object as the relation's `is` filter).
+A row whose relation (at any hop) is not set never matches a relation
+filter, and sorts as a null label (PostgreSQL puts nulls last in ascending
+order). A relation field's membership in `relations` does not depend on
+`allowed`/`FILTERABLE_FIELDS` — relation columns were never eligible for
+that flat allow-list, so they get their own gate.
+
+**Which relations** (`build_context.py`, `relation_label_paths` and
+`sort_filter_relation_fields`): a many-to-one / one-to-one (selector)
+relation column shown in `x-display.table` whose labelField is one column
+(`entity_name`) or a dotted path of to-one relations (`test_plan.name`,
+`test_plan_case.test_case_version.title`; Issue #1459). A composite (list)
+labelField is not filterable.
+
+`_relation_label_path()` checks a dotted labelField against
+`prisma/schema.prisma` for every FK of the entity (shown in the table or
+not, since the dashboard offers all of them): every segment but the last
+must be a to-one relation field of the model reached so far, and the last a
+column of the final model. A missing segment, a to-many hop or a relation as
+the last segment fails `generate-code` with a message naming the entity,
+the property and the segment. A last column that is not `String` leaves the
+relation unfilterable with a warning (the relation filter is a text
+`contains`); a single-column labelField is not checked, as before.
+The column at the end of a dotted path is not required to have an index
+(the Issue #900 rule counts only an undotted labelField); the list query's
+statement timeout bounds the scan.
+
+`build_context.py` computes `relation_filter_fields_quoted` itself, from
+`x-display.table` membership and the parent's own relation list — this is
+*not* computed in
 `generators.py`'s `page_list_context()` (which also derives relation
 display formatting), because `generate.py` snapshots the render context
 `getters.ts.jinja2` uses before `page_list_context()` ever runs for a

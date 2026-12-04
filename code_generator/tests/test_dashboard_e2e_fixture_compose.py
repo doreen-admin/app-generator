@@ -83,7 +83,8 @@ def test_composed_schema_gives_the_catalog_and_filter_spec_the_specs_read(app_co
     # fixture forgot to index (Issue #901) would pass here and fail only in the browser gate.
     set_prisma_models(parse_prisma_schema(app_copy / 'prisma' / 'schema.prisma'))
     try:
-        spec = dashboard_filter_spec(build_context(entity, schema))
+        ctx = build_context(entity, schema)
+        spec = dashboard_filter_spec(ctx)
     finally:
         set_prisma_models({})
     catalog = build_dashboard_catalog(schema, {'dg_ticket': spec})
@@ -96,7 +97,10 @@ def test_composed_schema_gives_the_catalog_and_filter_spec_the_specs_read(app_co
     assert kinds == {**kinds, 'title': 'text', 'status': 'enum', 'points': 'number', 'amount': 'decimal',
                      'is_urgent': 'boolean', 'due_on': 'date', 'project': 'text'}
     assert spec['relations']['project'] == 'name'
-    # A labelField through a relation is not filterable by label (as in the list).
-    assert 'milestone' not in spec['relations']
+    # Issue #1459: a labelField through a relation is filterable by label (as in the list).
+    assert spec['relations']['milestone'] == 'project.name'
+    # The list (RELATION_FILTER_FIELDS / the panel): the table's relation columns.
+    assert ctx['sort_filter_relation_fields'] == [('project', 'name'), ('milestone', 'project.name')]
+    assert "'milestone': { field: 'project.name' }" in ctx['relation_filter_fields_quoted']
     assert spec['enum_members']['status'] == ['open', 'closed', 'blocked']
     assert spec['decimal_scales'] == {'amount': 2}

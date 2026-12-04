@@ -3,8 +3,8 @@
 // dg_ticket: one condition per kind the entity list filters (text, enum, foreign key by label, number, decimal, date,
 // yes/no), several conditions together, the refusals of a value / operator / field / shape that does not fit, and the
 // former `filter` / `conditions` fields. Also the foreign-key labels whose labelField runs through a relation
-// (dg_ticket.milestone_id -> project.name, Issue #1450), and that a filter never reaches past the caller's permission
-// or organization.
+// (dg_ticket.milestone_id -> project.name, Issue #1450), filtering and sorting by them in the widget and the entity
+// list (Issue #1459), and that a filter never reaches past the caller's permission or organization.
 import { TEST_API_KEY } from '../../support/test-credentials';
 
 const asKey = (key = TEST_API_KEY) => ({ 'X-API-Key': key });
@@ -88,6 +88,9 @@ describe('API: dashboard widget filter conditions', () => {
       countWith([{ field: 'status', operator: 'isAnyOf', value: ['open', 'blocked'] }]).should('eq', 2);
       // Foreign key by the referenced record's label.
       countWith([{ field: 'project', value: 'apol' }]).should('eq', 2);
+      // Issue #1459: a labelField through a relation (milestone -> project.name); a ticket without one never matches.
+      countWith([{ field: 'milestone', value: 'zeph' }]).should('eq', 1);
+      countWith([{ field: 'milestone', value: 'apol' }]).should('eq', 1);
       // Number and decimal, as text the way the list's query parameters arrive.
       countWith([{ field: 'points', operator: '>=', value: '5' }]).should('eq', 2);
       countWith([{ field: 'points', value: '3' }]).should('eq', 1);
@@ -185,6 +188,23 @@ describe('API: dashboard widget filter conditions', () => {
         const apollo = (res.body.series as Array<{ label: string; data: number[] }>).find((s) => s.label === 'Apollo');
         expect(apollo?.data).to.deep.equal([1, 0]);
       });
+    });
+  });
+
+  // Issue #1459: the entity list (REST) filters and sorts that foreign key by project.name too.
+  it('filters and sorts the entity list by a labelField that runs through a relation', () => {
+    seedTickets().then(() => {
+      const titles = (query: string) =>
+        cy.request({ url: `/api/dg_ticket?${query}`, headers: asKey() }).then((res) => {
+          expect(res.status, JSON.stringify(res.body)).to.eq(200);
+          return (res.body.rows as Array<{ title: string }>).map((r) => r.title);
+        });
+      titles('f.milestone=ZEPH').should('deep.equal', ['Logout crash']);
+      titles('f.milestone=apol&f.project=apol').should('deep.equal', ['Login bug']);
+      // A ticket without a milestone sorts with a null label; only the order of the other two is asserted.
+      const order = (rows: string[]) => rows.filter((t) => t !== 'Signup form');
+      titles('sort=milestone:asc').then((rows) => expect(order(rows)).to.deep.equal(['Login bug', 'Logout crash']));
+      titles('sort=milestone:desc').then((rows) => expect(order(rows)).to.deep.equal(['Logout crash', 'Login bug']));
     });
   });
 });

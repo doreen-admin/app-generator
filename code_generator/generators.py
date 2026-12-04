@@ -504,10 +504,12 @@ def dashboard_filter_spec(ctx: dict) -> dict:
     - `fields` (what the widget editor's filter panel offers) includes the date columns, which the
       list panel only sorts by; a widget filters them by a From / To day range. A `format: time`
       column (a time of day) is left out: a day range means nothing for it.
-    - `relations` adds every many-to-one / one-to-one foreign key with a single-column labelField
-      (whether or not `x-display.table` shows it) and the `creator` / `updater` relations (labelled
-      by `user.name`, prisma-schema-conventions.md), so any reference the catalog offers can be
-      filtered by its label. A dotted or composite labelField is not filterable, as in the list.
+    - `relations` adds every many-to-one / one-to-one foreign key whose labelField is a single
+      column or a dotted path of to-one relations (`test_plan.name`, Issue #1459), whether or not
+      `x-display.table` shows it, and the `creator` / `updater` relations (labelled by `user.name`,
+      prisma-schema-conventions.md), so any reference the catalog offers can be filtered by its
+      label. build_context's `relation_label_paths` holds the filterable ones (checked against
+      schema.prisma, `_relation_label_path`); a composite labelField is not filterable, as in the list.
     """
     kinds: dict = ctx.get('sort_filter_field_kinds') or {}
     enum_members: dict = ctx.get('sort_filter_enum_members') or {}
@@ -537,10 +539,15 @@ def dashboard_filter_spec(ctx: dict) -> dict:
         fields.append(entry)
 
     relations: dict[str, str] = {name: label for name, label in (ctx.get('sort_filter_relation_fields') or [])}
-    for r in rels:
-        label = r.get('label_field')
-        if r['prop_name'].endswith('_id') and isinstance(label, str) and '.' not in label:
-            relations.setdefault(r['prop_name'][:-3], label)
+    label_paths = ctx.get('relation_label_paths')
+    if label_paths is None:
+        # A hand-built context (unit test) without build_context's checked paths.
+        label_paths = {
+            r['prop_name'][:-3]: r['label_field'] for r in rels
+            if r['prop_name'].endswith('_id') and isinstance(r.get('label_field'), str)
+        }
+    for name, label in label_paths.items():
+        relations.setdefault(name, label)
     relations.setdefault('creator', 'name')
     relations.setdefault('updater', 'name')
     for name in relations:

@@ -79,6 +79,9 @@ definitions:
             width: 120
         - project:
             width: 160
+        # Issue #1459: a dotted labelField column is sortable and filterable on the list.
+        - milestone:
+            width: 160
     properties:
       title: {}
       status:
