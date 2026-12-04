@@ -2255,6 +2255,7 @@ everywhere. Each case has its own message:
 | `invalidFilterOperator`: a filter condition's operator that does not apply to its field | Filter | remove the condition and set it again |
 | `malformedFilter`: `filter_conditions` is not a list of conditions | Filter | clear it and set it again |
 | `seriesSameAsGroup`: the series is the group-by field | Series field | choose another |
+| `duplicateLabels`: distinct group-by or series values have the same label in the data (found by the aggregate only) | Group by or Series field | choose another field, or make the label unique |
 
 A filter that matches no rows is not a problem: the widget says "No data matches this chart."
 

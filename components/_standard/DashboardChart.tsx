@@ -41,6 +41,26 @@ type MultiSeriesLineProps = {
 
 type Props = SingleSeriesProps | MultiSeriesBarColumnProps | MultiSeriesLineProps;
 
+// Category axes (Issue #1462). The axis data are the category indices, and `valueFormatter` shows the label. MUI X
+// Charts' band scale drops a value it already has, so two categories with the same label would become one band, with
+// the bars drawn on top of each other and the tooltip reading another category's numbers. Indices are always unique.
+function indexedCategories(labels: string[]) {
+  return {
+    data: labels.map((_, i) => i),
+    valueFormatter: (value: number) => labels[value] ?? '',
+  };
+}
+
+/** A horizontal category axis (column and line X axis). */
+export function xCategoryAxis(labels: string[]) {
+  return indexedCategories(labels);
+}
+
+/** A vertical category axis (horizontal bar Y axis). */
+export function yCategoryAxis(labels: string[]) {
+  return indexedCategories(labels);
+}
+
 // Normalize each category bucket to 100% for standardized stacking.
 function toPercent(
   series: { label: string; data: number[] }[],
@@ -73,7 +93,7 @@ export default function DashboardChart({ type, data, multiSeries, stackMode, hei
       return (
         <LineChart
           height={height}
-          xAxis={[{ scaleType: 'point', data: multiSeries.categories }]}
+          xAxis={[{ scaleType: 'point', ...xCategoryAxis(multiSeries.categories) }]}
           series={multiSeries.series.map((s) => ({ label: s.label, data: s.data }))}
         />
       );
@@ -92,7 +112,7 @@ export default function DashboardChart({ type, data, multiSeries, stackMode, hei
         <BarChart
           height={height}
           layout="horizontal"
-          yAxis={[{ scaleType: 'band', data: multiSeries.categories }]}
+          yAxis={[{ scaleType: 'band', ...yCategoryAxis(multiSeries.categories) }]}
           series={chartSeries}
         />
       );
@@ -101,7 +121,7 @@ export default function DashboardChart({ type, data, multiSeries, stackMode, hei
     return (
       <BarChart
         height={height}
-        xAxis={[{ scaleType: 'band', data: multiSeries.categories }]}
+        xAxis={[{ scaleType: 'band', ...xCategoryAxis(multiSeries.categories) }]}
         series={chartSeries}
       />
     );
@@ -137,7 +157,7 @@ export default function DashboardChart({ type, data, multiSeries, stackMode, hei
       <BarChart
         height={height}
         layout="horizontal"
-        yAxis={[{ scaleType: 'band', data: singleData.map((d) => d.label) }]}
+        yAxis={[{ scaleType: 'band', ...yCategoryAxis(singleData.map((d) => d.label)) }]}
         series={[{ data: singleData.map((d) => d.count) }]}
       />
     );
@@ -148,7 +168,7 @@ export default function DashboardChart({ type, data, multiSeries, stackMode, hei
     return (
       <LineChart
         height={height}
-        xAxis={[{ scaleType: 'point', data: singleData.map((d) => d.label) }]}
+        xAxis={[{ scaleType: 'point', ...xCategoryAxis(singleData.map((d) => d.label)) }]}
         series={[{ label: t('count'), data: singleData.map((d) => d.count) }]}
       />
     );
@@ -158,7 +178,7 @@ export default function DashboardChart({ type, data, multiSeries, stackMode, hei
   return (
     <BarChart
       height={height}
-      xAxis={[{ scaleType: 'band', data: singleData.map((d) => d.label) }]}
+      xAxis={[{ scaleType: 'band', ...xCategoryAxis(singleData.map((d) => d.label)) }]}
       series={[{ data: singleData.map((d) => d.count) }]}
     />
   );

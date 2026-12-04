@@ -493,6 +493,7 @@
     "invalidFilterOperator": "{where}The Filter operator “{operator}” does not apply to “{field}” ({kind}). Remove the condition and add it again from the filter panel.",
     "malformedFilter": "{where}The Filter is not a list of conditions. Clear it and set it again from the filter panel.",
     "seriesSameAsGroup": "{where}Series field “{field}” is the same as Group by. Choose a different Series field.",
+    "duplicateLabels": "{where}Several values of “{field}” have the same label ({labels}), so the chart cannot tell them apart. Choose another field, or make the labels of “{field}” unique.",
     "noMatchingData": "No data matches this chart.",
     "loadFailed": "The chart could not be loaded. Reload the page; if it keeps failing, contact an administrator."
   },

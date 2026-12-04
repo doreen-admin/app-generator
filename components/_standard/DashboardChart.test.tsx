@@ -11,10 +11,27 @@ vi.mock('@mui/x-charts/PieChart', () => ({
   ),
 }));
 
+// The last props each cartesian chart was rendered with, so the axis config can be inspected.
+type AxisProp = {
+  scaleType: string;
+  data: number[];
+  valueFormatter: (value: number, context: { location: string }) => string;
+};
+type CartesianProps = { series: unknown[]; height: number; xAxis?: AxisProp[]; yAxis?: AxisProp[]; layout?: string };
+const lastProps: { bar?: CartesianProps; line?: CartesianProps } = {};
+
 vi.mock('@mui/x-charts/BarChart', () => ({
-  BarChart: ({ series, height }: { series: unknown[]; height: number }) => (
-    <div data-testid="bar-chart" data-series-count={series.length} data-height={height} />
-  ),
+  BarChart: (props: CartesianProps) => {
+    lastProps.bar = props;
+    return <div data-testid="bar-chart" data-series-count={props.series.length} data-height={props.height} />;
+  },
+}));
+
+vi.mock('@mui/x-charts/LineChart', () => ({
+  LineChart: (props: CartesianProps) => {
+    lastProps.line = props;
+    return <div data-testid="line-chart" data-series-count={props.series.length} />;
+  },
 }));
 
 const sampleData: ChartDatum[] = [
@@ -74,6 +91,24 @@ describe('DashboardChart', () => {
     it('passes custom height to chart', () => {
       render(<DashboardChart type="pie" data={sampleData} height={300} />);
       expect(screen.getByTestId('pie-chart')).toHaveAttribute('data-height', '300');
+    });
+  });
+
+  // Issue #1462 (defence in depth): MUI's band scale merges equal values, so the axis data are indices.
+  describe('category axis', () => {
+    const tooltip = (axis: AxisProp, i: number) => axis.valueFormatter(i, { location: 'tooltip' });
+
+    it('axis data are unique indices even when two categories share a label', () => {
+      const dup: ChartDatum[] = [
+        { label: 'Same', count: 1 },
+        { label: 'Same', count: 2 },
+      ];
+      render(<DashboardChart type="column" data={dup} />);
+      const [x] = lastProps.bar!.xAxis!;
+      expect(x.data).toEqual([0, 1]);
+      expect(tooltip(x, 1)).toBe('Same');
+      render(<DashboardChart type="bar" data={dup} />);
+      expect(lastProps.bar!.yAxis![0].data).toEqual([0, 1]);
     });
   });
 });
