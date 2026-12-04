@@ -3,219 +3,104 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/),
 and this project adheres to Semantic Versioning (https://semver.org/).
 
-## [Unreleased]
+## [8.0.0] - 2026-12-04
 ### Breaking
-- **An `x-bridge` child is part of its parents** (Issue #1453). The child has no screens, routes or
-  organization of its own: each parent in `x-bridge.parents` shows its children as an embedded DataGrid and writes
-  them through its own create/update (Server Action, REST, bulk); the parent's permission and organization checks
-  cover them. The declaration becomes `x-bridge: {name: <bridge>, parents: [<entity>, ...]}`; `child`,
-  `parentCardinality`, `{role, target, labelField}` parent entries and the array form are refused. `generate-code`
-  no longer writes the bridge model or its columns, and no longer emits `<Child>BridgeGrid.tsx`, the child's pages or
-  `prisma/bridge_additions.prisma`. A split part now gets a fresh, empty bridge row for every one-to-one bridge FK
-  (x-bridge, `commentable_id`, `attachable_id`): the parent's children, comments and attachments stay with the parent.
-  **Action:** declare the bridge definition with an array property of the child (the `commentable.comments` shape),
-  write the bridge model and the `<bridge>_id` columns in `prisma/schema.prisma`, remove the child's `x-generate`,
-  `organization_id` and `x-display`, and migrate the declaration. See `docs/knowledge/schema-yaml-configuration.md`
-  §7.6 and `docs/knowledge/bridge-interface-design.md`.
-- **Dashboard widgets filter with a list of conditions** (Issue #907). `dashboard_widget.filter_field` and
-  `filter_value` are replaced by `filter_conditions` (`Json @default("[]")`), and `POST /api/dashboard/aggregate` takes
-  `filter_conditions` instead of `filter` and `conditions`, which now return 400. **Action:** write the migration from
-  `prisma/sql/dashboard_widget_filter_conditions_migration.sql` (`prisma migrate dev --create-only`, then replace the
-  body): each widget's former filter becomes one `equals` condition and matches as before. A REST caller sends
-  `filter_conditions: [{ "field", "operator"?, "value" }]`. See `docs/knowledge/dashboard-guide.md` ("Filters",
-  "Upgrading widgets with the former single filter").
-- **API keys move to their own table** (Issue #1124). `user.api_key_hash`, `api_key_issued_at` and
-  `api_key_expires_at` are replaced by `api_key` rows, and `audit_log` gains `api_key_id`. **Action:** write the
-  migration from `prisma/sql/api_key_multi_migration.sql` (`prisma migrate dev --create-only`, then replace the body):
-  each existing key becomes an unrestricted key named `Default` with the same hash and expiry, so every key keeps
-  working with the same permissions. Code of your own that reads the old columns uses `api_key`. See
+Regenerate after upgrading, and write the migrations below yourself (`prisma migrate dev --create-only`, then replace
+the body where a `prisma/sql/` file is named), as described in `docs/knowledge/migration-guide.md`.
+
+- **An `x-bridge` child is part of its parents** (Issue #1453). Each parent embeds and writes its children; the child has
+  no screens, routes or organization. **Action:** migrate to `x-bridge: {name, parents}` and write the bridge model in
+  `schema.prisma`. See `docs/knowledge/schema-yaml-configuration.md` §7.6 and `docs/knowledge/bridge-interface-design.md`.
+- **Dashboard widgets filter with a list of conditions** (Issue #907). `filter_field` / `filter_value` (and the aggregate
+  route's `filter` / `conditions`) become `filter_conditions`. **Action:** migrate with
+  `prisma/sql/dashboard_widget_filter_conditions_migration.sql`. See `docs/knowledge/dashboard-guide.md` ("Filters").
+- **API keys move to their own table** (Issue #1124). The `user.api_key_*` columns become `api_key` rows, and `audit_log`
+  gains `api_key_id`. **Action:** migrate with `prisma/sql/api_key_multi_migration.sql`; existing keys keep working. See
   `docs/knowledge/api-key-scope.md` ("Consumer migration").
-- **A list sorts and filters only by indexed columns** (Issue #901). `GET /api/{entity}`, the list Server Action and
-  every panel built from them (Web, mobile, dashboard widget filters, OpenAPI) accept a column only when
-  `schema.prisma` gives it an index of its own (`@id`, `@unique`, or the leftmost column of an `@@unique` or B-tree
-  `@@index`), or when it is enum- or boolean-typed. A request that filters or sorts by an unindexed enum / boolean
-  column runs under a 5-second statement timeout and answers 400 when it is cancelled. **Action:** `generate-code`
-  prints the columns each entity no longer searches (`List search: ...`; in this repository `created_at` and
-  `updated_at` on most built-in entities); add `@@index([column])` for any that must stay searchable. See
+- **A list sorts and filters only by indexed, enum or boolean columns** (Issue #901). **Action:** add `@@index([column])`
+  for each column `generate-code` reports under `List search:` that must stay searchable. See
   `docs/knowledge/list-filter-sort-column-type-dispatch.md`.
-- **The label column a relation is shown and filtered by needs an index** (Issue #900). When a list shows a
-  many-to-one or one-to-one relation column, or a form draws a many-to-many picker, the target's single-column
-  labelField must be indexed; `generate-code` fails otherwise. **Action:** run `python3 scripts/add_required_indexes.py`
-  and write the migration for the indexes it adds at the next deploy. See `docs/knowledge/prisma-schema-conventions.md`
-  ("Relation label indexing").
-- **`payable` gains `expires_at`** (Issue #789). `generate-code` replaces the generated `payable` model in
-  `prisma/schema.prisma`. **Action:** in an app with an `x-payment` entity, write the migration (a nullable
-  `expires_at timestamptz(0)`, and `@@index([status, expires_at])` replacing `@@index([status])`). See
-  `docs/knowledge/stripe-payment-integration.md` ("The `payable` model").
-- **Reading the audit log needs an `audit_log` permission row** (Issue #1124). Holding the `Administrator` role was
-  enough before. `npm run db:seed-baseline` adds the Administrator's read row when it is missing; a deployment whose
-  administrators use another role grants `audit_log` read to that role on the Permission screen.
+- **The label column a relation is shown and filtered by needs an index** (Issue #900); `generate-code` fails otherwise.
+  **Action:** run `python3 scripts/add_required_indexes.py` and migrate. See
+  `docs/knowledge/prisma-schema-conventions.md` ("Relation label indexing").
+- **`payable` gains `expires_at`** (Issue #789). **Action:** in an app with an `x-payment` entity, write the migration.
+  See `docs/knowledge/stripe-payment-integration.md` ("The `payable` model").
+- **Reading the audit log needs an `audit_log` permission row** (Issue #1124); the `Administrator` role alone no longer
+  suffices. `npm run db:seed-baseline` adds the Administrator's row. See `docs/knowledge/api-key-scope.md`.
 
 ### Added
-- **Every opt-in schema key is exercised by the mandatory gate, or listed with a reason** (Issue #1120). The security
-  fixture (`test:security-matrix-e2e-gate`, update-generator step 14f) gains `sx_order` and changes `sx_task`:
-  - `sx_order` has a state machine (`x-state-machines`), its own enum label namespace (`x-enum-namespace`), a field
-    readonly on every view (`x-readonly`), a field readonly on this view (`x-readonly-fields`) and a field the server
-    fills with the actor (`x-server-value`).
-  - `sx_task` now narrows its assignee picker by the chosen account (`x-autocomplete-context`).
-
-  The gate checks the generated output for each feature. The new
-  `code_generator/tests/test_optin_feature_fixture_coverage.py` (in `npm run test:pytest`) fails when a schema key the
-  generator reads is declared in no schema a gate step builds, unless it is listed with a reason in
-  `code_generator/optin_feature_coverage_allowlist.yaml`. See `docs/knowledge/optin-feature-gate-coverage.md`.
-- **`payment_reconciliation` scheduled task** (Issue #789). Declared under `x-scheduled-tasks`, its generated handler
-  settles `x-payment` records whose Stripe webhook never arrived: a paid session is confirmed, an expired one (or a
-  record that never got a session) is removed through the entity's own delete, from what Stripe reports for each
-  pending row past its session's expiry. It runs once per business date, like every scheduled task. See
-  `docs/knowledge/stripe-payment-integration.md` ("Reconciliation").
-- **Release settings for the Expo app** (Issue #987). `x-generator.mobile` takes optional `slug`, `version`,
-  `android_package`, `ios_bundle_identifier`, `icon`, `splash`, `eas` (`project_id`, `owner`), `updates.enabled`,
-  `development_client` and `api_base_url` per build profile. The generator writes them to `mobile/app.json`, writes a
-  new `mobile/eas.json` (`preview` APK and `production` profiles, plus `development` when the development client is
-  on; EAS numbers the builds with `appVersionSource: remote` and `autoIncrement`), and adds `expo-dev-client`,
-  `expo-updates` or `expo-splash-screen` only when a setting needs it. A new `mobile/app.config.js` takes the display
-  name from `NEXT_PUBLIC_APP_TITLE`. With `enabled: true` alone the app is generated as before. See
-  `docs/knowledge/mobile-executable.md` ("Release settings").
-- **A dashboard widget filters like the entity list** (Issue #907). The widget editor shows the list's own filter panel
-  for the data source: any column the list filters (free text included), a reference by its label, and a From / To day
-  range for a date. Conditions are checked and converted by the list's `buildFilter`, so a value that does not fit is
-  reported (`invalidFilterValue`, `invalidFilterOperator`, `malformedFilter`) instead of failing in the database. The
-  generator writes each data source's filter inputs into `lib/dashboard/catalog.ts` (`dashboard_filter_spec`). A new
-  fixture gate, `npm run test:dashboard-e2e-gate` (update-generator step 14h, CI job `dashboard-e2e-gate-fixture`), runs
-  every condition kind through the aggregate route, the save routes and the editor. Tests:
-  `lib/dashboard/aggregate.test.ts`, `lib/dashboard/widget-problem.test.ts`, `components/dashboard/filter-panel.test.ts`,
-  `code_generator/tests/test_dashboard_catalog.py`, `code_generator/tests/fixtures/dashboard_e2e_gate/`.
-- **Prisma `Json` columns can be declared in `json_schema.yaml`** (Issue #907). The schema deriver maps them to a nominal
-  `type: object` with the parsed `@default`; the generator passes the value through (TS `any`, read-only JSON text in an
-  embedded grid, the default as a new child row's value, no `type` in OpenAPI). Editing one needs an
-  `x-custom-component`. Tests: `code_generator/tests/test_json_column.py`, `code_generator/tests/test_schema_deriver.py`.
-  See `docs/knowledge/schema-yaml-configuration.md` §4.1.
-- **Completion gates run cheap checks first and re-run only what a fix touches** (Issue #1451). Each gate has a
-  `### Run order` (lint, Semgrep, vitest, audits and the tsc fixture gates before pytest, the build and Cypress).
-  Steps run through `python3 scripts/gate_plan.py run`, which records the work tree each passed on; after a fix,
-  `gate_plan.py plan` re-runs only the steps that read a changed file (a fix in hand-written code re-runs the
-  update-code gate and Semgrep), and an unknown path re-runs everything. `gate-runner` keeps going past failures that
-  do not block later steps, and the Stop hook `gate-verify` checks the ledger. See
-  `docs/knowledge/gate-reverification.md`.
-- **Several API keys per user, each limited to roles or not** (Issue #1124). The account settings page lists the
-  user's keys by name and hint and issues, limits, re-dates and revokes them (`siteConfig.auth.apiKeyMaxPerUser`,
-  default 10). A key either uses every permission of its user, following later role changes, or only the roles chosen
-  for it (Creator / Assignee included). Taking a role from the user or deleting the role removes it from the key, and a
-  limited key left with no role is refused every operation rather than falling back to every permission. Role checks
-  outside permission rows (the Administrator bypass of `x-self-only` entities, the `ScheduledTaskRunner` role,
-  approval roles) follow the key through `actorHoldsRole()` / `getUserRoleIds()`; hand-written code that checks or
-  changes role membership uses them and `pruneStaleApiKeyRoles()`. A key of an invalidated or erased user is refused,
-  and erasure deletes every key of the user. Each audit row records the API key the request used (`api_key_id`,
-  included in the digest only when set). Tests: `lib/authz_api_key_scope.test.ts`, `lib/api-key-scope.test.ts`,
-  `lib/setting/api-key-actions.test.ts`, `components/setting/ApiKeyPanel.test.tsx`,
-  `cypress/e2e/api/api_key_scope.cy.ts`, `cypress/e2e/auth/settings_api_key_issue.cy.ts`. See
+- **Every opt-in schema key is exercised by the mandatory gate, or listed with a reason** (Issue #1120), checked by
+  `code_generator/tests/test_optin_feature_fixture_coverage.py`. See `docs/knowledge/optin-feature-gate-coverage.md`.
+- **`payment_reconciliation` scheduled task** (Issue #789). Settles `x-payment` records whose Stripe webhook never
+  arrived. See `docs/knowledge/stripe-payment-integration.md` ("Reconciliation").
+- **Release settings for the Expo app** (Issue #987). `x-generator.mobile` settings are written to `mobile/app.json` and
+  a new `mobile/eas.json`. See `docs/knowledge/mobile-executable.md` ("Release settings").
+- **A dashboard widget filters like the entity list** (Issue #907), with the list's filter panel and validation, and a
+  new fixture gate `npm run test:dashboard-e2e-gate`. See `docs/knowledge/dashboard-guide.md` ("Filters").
+- **Prisma `Json` columns can be declared in `json_schema.yaml`** (Issue #907) as a pass-through `type: object`; editing
+  one needs an `x-custom-component`. See `docs/knowledge/schema-yaml-configuration.md` §4.1.
+- **Completion gates run cheap checks first and re-run only what a fix touches** (Issue #1451), through
+  `scripts/gate_plan.py`. See `docs/knowledge/gate-reverification.md`.
+- **Several API keys per user, each limited to roles or not** (Issue #1124), managed on the account settings page; audit
+  rows record the key used. Hand-written role checks use `actorHoldsRole()` / `getUserRoleIds()`. See
   `docs/knowledge/api-key-scope.md`.
 
 ### Fixed
-- **An `x-bridge` child validates in a Stage-4 schema** (Issue #1120). `validate.py` compared `x-bridge.child` with the
-  raw definition key (`__note`), so every bridge child was refused with "must match the declaring entity name". It now
-  compares with the entity name. `schema-yaml-configuration.md` §7.6 now says to write the `<child>able` model and the
-  bridge columns in `schema.prisma`, because `build_user_schema.py` refuses a definition with no Prisma model. The
-  generated bridge child still has defects, tracked in Issue #1453.
-- **A dashboard reference labelled through a relation can be grouped or split by** (Issue #1450). A foreign key whose
-  `labelField` is dotted (`test_plan.name`) failed with `PrismaClientValidationError: Unknown field 'test_plan.name' for
-  select statement` as Group by or Series. The label is now selected as a nested select and read along the path; a
-  relation on the way that is not set shows `(unnamed)`. As in lists and forms, only the target entity's read permission
-  and scope apply. Tests: `lib/dashboard/aggregate.test.ts`, `code_generator/tests/fixtures/dashboard_e2e_gate/`.
-- **The `audit-mobile` CI job no longer breaks when the schema already enables mobile.** The job switched
-  `x-generator.mobile.enabled` on by inserting a second `mobile:` key, so a schema that committed `mobile: enabled: true`
-  failed `generate-code` with ruamel's `DuplicateKeyError` before `npm audit` ran. `scripts/enable_mobile_generation.py`
-  now inserts the key, flips `enabled: false`, or leaves the schema unchanged, and the job audits `mobile/package.json`
-  whatever the committed schema says. Tests: `code_generator/tests/test_mobile_audit_workflow.py`. See
-  `docs/knowledge/mobile-app.md`.
+- **An `x-bridge` child validates in a schema with the latest format** (Issue #1120). See
+  `docs/knowledge/schema-yaml-configuration.md` §7.6.
+- **A dashboard reference labelled through a relation can be grouped or split by** (Issue #1450). See
+  `docs/knowledge/dashboard-guide.md` ("Labels through a relation").
+- **The `audit-mobile` CI job no longer breaks when the schema already enables mobile.** See `docs/knowledge/mobile-app.md`.
 - **`scripts/vercel-setup.sh` keeps one private Blob store per target and never injects `[SENSITIVE]`** (Issue #1434).
-  Step C used to read `BLOB_READ_WRITE_TOKEN` back with `vercel env pull`, which returns `[SENSITIVE]` for a Secret
-  variable, and could inject that placeholder into Production. It also created one public store shared by Production
-  and Preview, and could stop silently. Now `.env.production.local` is the source of truth for each target:
-  `ATTACHMENT_BLOB_READ_WRITE_TOKEN`, `BLOB_STORE_ID` and `BLOB_READ_WRITE_TOKEN` for Production, and the same names
-  with `_STAGING` for Preview (`ATTACHMENT_BLOB_READ_WRITE_TOKEN_STAGING` and `BLOB_STORE_ID_STAGING` are new). Each
-  one that is set is injected under its own name. A target with none gets a private store
-  `<project>-uploads-<target>`, created in the committed region and connected to that target only, and its id is saved
-  as `BLOB_STORE_ID[_STAGING]`. The script stops, naming the variable to set, when a store of that name already exists,
-  when an unrecorded Blob variable is already on the target, or when Production and Preview resolve to the same store.
-  `VERCEL_BLOB_STORE_ID` is no longer read. **Action:** on a project set up by the old Step C, the next run stops,
-  because the connected store's `BLOB_READ_WRITE_TOKEN` is on both targets but not in `.env.production.local`. Record
-  Production's token or store id as `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID`, and give Preview its own store (set its
-  `_STAGING` variable, or disconnect the old store from Preview so the script creates one). The Vercel scripts also use the non-deprecated CLI forms
-  (`project create`, `env add/rm --environment`, `env rm --confirm-name`). Tests: `scripts/vercel-blob-setup.test.ts`.
-  See `docs/knowledge/attachment-storage.md`.
+  **Action:** on a project set up by the old Step C, record Production's token or store id in `.env.production.local`
+  and give Preview its own store. See `docs/knowledge/attachment-storage.md`.
 
 ### Internal
-- New `update-docs` task type (`/update-docs`, consumers: `docs/consumer-commands/update-docs.md`): a docs-only
-  change runs a scope check against CI's docs-only list (`npm run check:docs-only`), pytest and the README sync
-  check instead of the full build and Cypress gate. See `docs/knowledge/update-docs-gate.md`.
-- `npm run test:e2e:cy:spec -- <spec>` re-runs only the named Cypress specs, and the update-code, add-component and
-  generate-schema gates (and the consumer gates) run it when the task names specs that failed in CI. See
-  `docs/knowledge/testing-cypress.md` "Re-running named specs".
+- New `update-docs` task type (`/update-docs`): a docs-only change runs a scope check, pytest and the README sync check.
+  See `docs/knowledge/update-docs-gate.md`.
+- `npm run test:e2e:cy:spec -- <spec>` re-runs only the named Cypress specs. See `docs/knowledge/testing-cypress.md`
+  ("Re-running named specs").
 
 ## [7.0.2] - 2026-11-25
 ### Security
-- **Code scanning alerts fixed** Python packages, Dependabot, and other security / CI related configurations are updated. As a result, majority of code scanning issues will be solved. 
+- **Code scanning alerts fixed.** Python packages, Dependabot and other security / CI configurations are updated. See
+  `docs/knowledge/ci-security-workflows.md` and `docs/knowledge/ci-secrets-and-dependabot.md`.
 
 ### Changed
-- **Multiple list items selectable in one go** (Issue #1411). In list item selection in UI, including many-to-many relations and attachments, now it is possible to select multiple items in one go. 
+- **Several list items can be selected at once** (Issue #1411) in pickers, including many-to-many relations and
+  attachments. See `docs/knowledge/MANY_TO_MANY_IMPLEMENTATION.md` and `docs/knowledge/attachment-storage.md`.
 
 ### Fixed
 - **Write-only entities (`x-generate` `list: false, view: false, api: true`) work again.** The generated API spec no
-  longer calls routes such an entity does not have (7.0 sent 6.1 / 6.2 / 7.1 to `GET /api/<entity>` and re-read rows
-  for 4.2 / 7.4 / 7.10 through `GET /api/<entity>/:id`, which answer 405): authentication is probed on `/options`, 7.1
-  is emitted only with `list`, and rows are re-read from the database. `GET /api/openapi.json` shows a write-only
-  entity to a caller who holds a permission one of its write operations needs, instead of hiding it from every caller
-  (grant-all-permissions never grants `read` on it). Specs of entities with `view: true` are unchanged. See
+  longer calls routes they lack, and `GET /api/openapi.json` shows them to callers who may write them. See
   `docs/knowledge/testing-cypress.md` and `docs/knowledge/generated-documentation-and-openapi-spec.md`.
 
 ## [7.0.1] - 2026-11-19
 ### Breaking
-Web session model (in Prisma) and corresponding migration file(s) will be needed
+- **New table `web_session`** (Issue #1127). Write its migration (`prisma migrate dev --create-only`); every user signs
+  in again once. See `docs/knowledge/migration-guide.md` and `docs/knowledge/authentication.md`.
 
 ### Security
-- **The registration domain allow-list also applies to a changed email address** (Issue #1402). With
-  `registrationAllowedDomains` / `REGISTRATION_ALLOWED_DOMAINS` set, the settings screen and `PUT /api/setting/:id` /
-  `PUT /api/setting/bulk` refuse a new address outside the list (`400`; a `VALIDATION` failure on `email` on the
-  screen), before the password check and any mail. With email verification on, a pending change link to an address
-  that left the list since it was sent answers `403 EMAIL_NOT_ALLOWED`. An unchanged address is not re-checked. See
+- **The registration domain allow-list also applies to a changed email address** (Issue #1402). See
   `docs/knowledge/authentication.md` ("Changing the email address").
-- **Stronger password policy** (Issue #1280). Every path that sets a password also refuses one over 72 bytes (bcrypt's
-  limit; refused instead of truncated), a common password (`lib/auth/common-passwords.ts`, plus `PASSWORD_DENYLIST_FILE`)
-  and one containing the app name or the user's name or email address (plus `PASSWORD_CONTEXT_WORDS`).
-  `PASSWORD_BREACH_CHECK=hibp` adds an opt-in Have I Been Pwned check (k-anonymity range query). Existing passwords are
-  not re-checked. See `docs/knowledge/authentication.md` ("Password strength").
-- **Expired idempotency rows can be purged** (Issue #1299). `npm run db:purge-expired` deletes idempotency rows past their
-  one-day retention (with the stored response bodies) and expired `web_session` rows; schedule it with your platform's
-  cron. See `docs/knowledge/api-idempotency-and-rate-limiting.md`.
-- **Web sessions are revocable server-side** (Issue #1127). New table `web_session`: write the migration for it
-  (`prisma migrate dev --create-only`) as described in `docs/knowledge/migration-guide.md`. Each sign-in writes a row and
-  binds the session to it; sign-out and a password reset delete rows, and `lib/auth/web-session.ts` ends one session or
-  all of a user's sessions on demand. The check rides on the user lookup each session read already made, so it adds no
-  query. Sessions issued before the upgrade have no row, so every user signs in again once. See
-  `docs/knowledge/authentication.md` ("Server-side session revocation").
-- **Auth.js cookies use the `__Host-` prefix over https** (Issue #1274) when `AUTH_URL` / `NEXTAUTH_URL` is https. The
-  session cookie is renamed, so every user signs in again once. `AUTH_COOKIE_HOST_PREFIX=false` keeps the `__Secure-`
-  names for a deployment that shares the cookies across hosts. See `docs/knowledge/authentication.md` ("Cookie names").
-- **A new email address is verified before it is stored** when `x-generator.email-verification` is on (Issue #1400).
-  Saving a changed address mails a single-use link to the new address and a notice to the current one; the address
-  changes when the link is used (`/confirm-email`, `POST /api/auth/email-change/complete`). With email verification off
-  nothing changes. Regenerate so the settings update paths store the confirmed address. See
-  `docs/knowledge/authentication.md` ("Changing the email address").
-- **The notice of a requested email change carries a cancel link.** The current address can cancel the pending change
-  (`/cancel-email-change`, `POST /api/auth/email-change/cancel`), which deletes its link so the new address can no
-  longer be confirmed. See `docs/knowledge/authentication.md` ("Changing the email address").
-- **A changed password, email address or MFA state ends the user's other sessions.** Every web and mobile session but
-  the one that made the change ends (`lib/auth/end-sessions.ts`, audited as `auth:sessions.endOthers`); a verified
-  email change ends them when its link is used. See `docs/knowledge/authentication.md` ("Ending the other sessions on a
-  credential change").
-- **With MFA on, changing the password or the email address needs a TOTP or recovery code** (`mfa_code`) on the settings
-  screen, `PUT /api/setting/:id` and `PUT /api/setting/bulk`; a request without it answers 400, a wrong code 403.
-  Regenerate so the settings form shows the code field and its Server Action passes it. API clients that change a
-  password or address of an MFA account must now send `mfa_code`.
-- **The domain allow-lists can be set by environment variable**: `AUTH_ALLOWED_DOMAINS` (OAuth) and
-  `REGISTRATION_ALLOWED_DOMAINS` (self-registration), comma-separated. A set variable replaces the list in
-  `lib/site-config.ts`; unset keeps it. See `.env.example` and `docs/knowledge/authentication.md`.
+- **Stronger password policy** (Issue #1280): a 72-byte limit, a common-password list, context words and an opt-in
+  `PASSWORD_BREACH_CHECK=hibp`. See `docs/knowledge/authentication.md` ("Password strength").
+- **Expired idempotency rows can be purged** (Issue #1299) with `npm run db:purge-expired`. See
+  `docs/knowledge/api-idempotency-and-rate-limiting.md`.
+- **Web sessions are revocable server-side** (Issue #1127), through `web_session` rows and `lib/auth/web-session.ts`.
+  See `docs/knowledge/authentication.md` ("Server-side session revocation").
+- **Auth.js cookies use the `__Host-` prefix over https** (Issue #1274), so every user signs in again once;
+  `AUTH_COOKIE_HOST_PREFIX=false` opts out. See `docs/knowledge/authentication.md` ("Cookie names").
+- **A new email address is verified before it is stored** (Issue #1400) when `x-generator.email-verification` is on;
+  regenerate. See `docs/knowledge/authentication.md` ("Changing the email address").
+- **The notice of a requested email change carries a cancel link.** See `docs/knowledge/authentication.md`
+  ("Changing the email address").
+- **A changed password, email address or MFA state ends the user's other sessions.** See
+  `docs/knowledge/authentication.md` ("Ending the other sessions on a credential change").
+- **With MFA on, changing the password or the email address needs a TOTP or recovery code** (`mfa_code`); regenerate,
+  and API clients must send it. See `docs/knowledge/authentication.md`.
+- **The domain allow-lists can be set by environment variable** (`AUTH_ALLOWED_DOMAINS`,
+  `REGISTRATION_ALLOWED_DOMAINS`). See `.env.example` and `docs/knowledge/authentication.md`.
 
 ## [7.0.0] - 2026-11-17
 ### Breaking changes
