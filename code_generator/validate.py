@@ -157,6 +157,33 @@ def _index_exempt_column(prop_def: dict) -> bool:
     return bool(prop_def.get('_prisma_native_enum_type')) or _get_actual_type(prop_def) == 'boolean'
 
 
+def field_always_has_value(field_name: str, field_props: dict, req_set: set) -> bool:
+    """True when every stored row holds a value for this column (Issue #1463).
+
+    "Required" (in the entity's ``required`` list) is about *input*: the create
+    form and API must supply the field. "Non-nullable" is about the *database*:
+    the column is never null. A NOT NULL column with a Prisma ``@default(...)``
+    is non-nullable but not required, because the default supplies the value.
+    Checks that need "always has a value" (list primary field, labelField
+    paths, the x-payment Price) use this function, not ``required`` alone.
+
+    - ``type: [..., 'null']`` or ``nullable: true`` (nullable in Prisma): False.
+    - Listed in ``required``: True.
+    - A ``default:`` (static Prisma default or a json-schema one): True.
+    - ``_prisma_dynamic_default`` (NOT NULL with ``now()`` / ``cuid()`` /
+      ``uuid()`` / ``autoincrement()``, set by schema_deriver.py): True.
+    - Otherwise False: a column outside ``required`` with no default may be
+      left out on create, so it is treated as optional.
+    """
+    fdef = field_props.get(field_name) or {}
+    t = fdef.get('type')
+    if (isinstance(t, list) and 'null' in t) or fdef.get('nullable') is True:
+        return False
+    if field_name in req_set:
+        return True
+    return 'default' in fdef or bool(fdef.get('_prisma_dynamic_default'))
+
+
 def derive_ui_exposed_index_columns(schema: dict) -> dict[str, set[str]]:
     """Per-Prisma-model set of scalar columns exposed for filtering/sorting
     in generated UI — Issue #726's decided indexing policy: a column gets an
@@ -1895,14 +1922,6 @@ def validate_schema(schema: dict) -> None:
     # -----------------------------------------------------------------------
     # 6. x-display list primary field — declared + non-nullable + labelField
     # -----------------------------------------------------------------------
-    def _is_optional_field(field_name: str, field_props: dict, req_set: set) -> bool:
-        """True when field is absent from required list OR has 'null' in type union."""
-        if field_name not in req_set:
-            return True
-        fdef = field_props.get(field_name, {})
-        t = fdef.get('type')
-        return isinstance(t, list) and 'null' in t
-
     for entity in entities:
         model     = entity['model']
         model_def = defs.get(f'__{model}', defs.get(model, {}))
@@ -1960,7 +1979,7 @@ def validate_schema(schema: dict) -> None:
 
         if fk_prop in props:
             # Primary field is a FK (e.g. primary='room_type' → fk_prop='room_type_id')
-            if _is_optional_field(fk_prop, props, req_set):
+            if not field_always_has_value(fk_prop, props, req_set):
                 errors.append(
                     f"Entity '{model}': list primary field '{primary_field}' must be "
                     f"required (non-nullable). '{fk_prop}' is optional or nullable — "
@@ -1997,7 +2016,7 @@ def validate_schema(schema: dict) -> None:
                     if is_last:
                         if seg not in cursor_props:
                             break  # path error already caught by section 2c
-                        if _is_optional_field(seg, cursor_props, cursor_req):
+                        if not field_always_has_value(seg, cursor_props, cursor_req):
                             errors.append(
                                 f"Entity '{model}': list primary field '{primary_field}' "
                                 f"labelField path '{lf_path}': final field '{seg}' on "
@@ -2016,12 +2035,8 @@ def validate_schema(schema: dict) -> None:
                         cursor = rel_target
 
         elif primary_field in props:
-            # Primary field is a plain scalar (e.g. primary='name')
-            # A column with a default is non-nullable but not listed as
-            # required, so either one satisfies "always has a value".
-            _pf = props.get(primary_field, {})
-            _pf_nullable = isinstance(_pf.get('type'), list) and 'null' in _pf['type']
-            if _is_optional_field(primary_field, props, req_set) and not ('default' in _pf and not _pf_nullable):
+            # Primary field is a plain scalar (e.g. primary='name').
+            if not field_always_has_value(primary_field, props, req_set):
                 errors.append(
                     f"Entity '{model}': list primary field '{primary_field}' must be "
                     f"required (non-nullable)."
@@ -3246,9 +3261,7 @@ def validate_schema(schema: dict) -> None:
                     f"Definition '{price_owner}': x-payment field '{PAYMENT_PRICE_ID_FIELD}' must "
                     f"be of type 'string', got {got_type!r}."
                 )
-            # A column with a default is non-nullable but not listed as
-            # required, so either one satisfies "always has a value".
-            if PAYMENT_PRICE_ID_FIELD not in price_owner_required and 'default' not in price_def:
+            if not field_always_has_value(PAYMENT_PRICE_ID_FIELD, price_owner_props, price_owner_required):
                 errors.append(
                     f"Definition '{price_owner}': x-payment field '{PAYMENT_PRICE_ID_FIELD}' must "
                     f"be required (a non-nullable column) -- a record without it has nothing to charge."

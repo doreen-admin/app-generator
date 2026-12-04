@@ -267,10 +267,29 @@ name is, never by the shape of the entry (`type:` / `$ref:`) or by its target:
 Entries are written columns first, then relations; the order of the scalar entries is the column
 order of the generated form and list, so it is preserved exactly. The top-level `required:` list
 applies to the relation/array entries only, on every entity (paired with a view-level key or standalone alike), and
-it is merged with the required list derived from Prisma, so `id` and every non-nullable column stay required. Naming a
-column or an unknown name in it is a build error. A column is required when Prisma makes it non-nullable without a
-default, or when its entry under `properties:` sets `_required: true` (the way to require a column that has a default or
-is nullable).
+it is merged with the required list derived from Prisma, so `id` and every non-nullable column without a default stay
+required. Naming a column or an unknown name in it is a build error. A column is required when Prisma makes it
+non-nullable without a default, or when its entry under `properties:` sets `_required: true` (the way to require a column
+that has a default or is nullable).
+
+**Required (input) is not the same as non-nullable (database)** (Issue #1463). `required` says the create form and the
+create API must supply the field. Non-nullable says every stored row holds a value. A NOT NULL column with a Prisma
+`@default(...)` is non-nullable but not required, because the default supplies the value. The derived property shows
+which one applies:
+
+| Prisma column | In `required` | Derived property |
+|---|---|---|
+| `T` (no default) | yes | `type: T` |
+| `T @default(<literal>)` | no | `type: T`, `default: <literal>` |
+| `T @default(now())` / `cuid()` / `uuid()` / `autoincrement()` | no | `type: T`, internal `_prisma_dynamic_default: true` |
+| `T?` (with or without a default) | no | `type: [T, 'null']` (or `nullable: true`) |
+
+Checks about input (create form and API validation) use `required`. Checks that need "every row has a value" use
+`field_always_has_value()` in `validate.py`, which is true for a non-nullable column with or without a default and false
+for a nullable one. These are: the list primary field (scalar, and the `{primary}_id` FK of an FK primary), every final
+field of the primary FK's `labelField` path (string and list forms), and the `x-payment` Price column. So
+`labelField: [test_plan.name, captured_at]` with `captured_at DateTime @default(now())` is accepted without
+`_required: true` (which would also make the field mandatory on create), and a `DateTime?` column is still rejected.
 
 A to-one relation (many-to-one or one-to-one) named in `required:` is checked against its foreign key column in Prisma,
 because the column's nullability already decides whether the relation is required. If the foreign key is nullable, or the
@@ -2115,6 +2134,10 @@ is not `false` and it either has no `x-display` or declares an `x-display.table`
 `x-generate.list: false`, an `x-display` without `table` (chart only), `x-internal` entities and
 child-only entities are not asked for a primary column. There is no exception by entity name or
 role: `role`, `organization` and `permission` declare theirs like any other entity.
+
+The primary column must always have a value: a scalar primary, the `{primary}_id` FK of an FK primary, and every final
+field of that FK's `labelField` path must be non-nullable in Prisma. A NOT NULL column with a `@default(...)` counts,
+although it is not in `required` (see "Required (input) is not the same as non-nullable (database)" above).
 
 The shared list components (`DataGridClient`, `CardListClient`, `ResponsiveListClient`) have no
 default for `primaryField`: a generated list page passes the declared primary column explicitly.

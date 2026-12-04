@@ -434,6 +434,16 @@ def derive_property(
     # auto-filling it). Dynamic Prisma defaults (now(), cuid(), uuid(),
     # autoincrement()) are excluded -- they're server-generated and have no
     # meaning as a UI default.
+    if pf.has_default and pf.default_is_dynamic and not pf.nullable:
+        # Internal marker (Issue #1463, not a real JSON schema keyword and
+        # never part of client-facing output): a NOT NULL column whose value
+        # the database supplies (`@default(now())`, `cuid()`, `uuid()`,
+        # `autoincrement()`). It carries no `default:` (see below) and is not
+        # in `required` (input may omit it), so without this marker the
+        # validator could not tell it from a column that may hold null.
+        # Read by validate.py's field_always_has_value().
+        prop["_prisma_dynamic_default"] = True
+
     if "default" in user_field_overrides:
         prop["default"] = user_field_overrides["default"]
     elif pf.has_default and not pf.default_is_dynamic:
