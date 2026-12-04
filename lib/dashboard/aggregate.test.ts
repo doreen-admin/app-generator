@@ -491,15 +491,31 @@ describe('duplicate labels', () => {
     expect((out as { series: unknown[] }).series).toHaveLength(1);
   });
 
-  it('date-time values in the same second are two categories with distinct labels', async () => {
+  // A date-time label is String(date), without milliseconds: two instants in the same second are two values with one
+  // label, so the widget reports the problem rather than showing milliseconds.
+  it('date-time values in the same second are a duplicate-label problem', async () => {
     m.ticketGroupBy.mockResolvedValue([
       { opened_at: new Date('2026-03-04T10:00:00.100Z'), _count: { id: 1 } },
       { opened_at: new Date('2026-03-04T10:00:00.200Z'), _count: { id: 2 } },
     ]);
+    expect(await coreProblem('ticket', 'opened_at')).toEqual({
+      code: 'duplicateLabels',
+      setting: 'group_by_field',
+      params: { entity: 'ticket', field: 'opened_at', labels: String(new Date('2026-03-04T10:00:00.100Z')) },
+    });
+  });
+
+  it('date-time values in different seconds are labelled without milliseconds', async () => {
+    const first = new Date('2026-03-04T10:00:00.100Z');
+    const second = new Date('2026-03-04T10:00:01.100Z');
+    m.ticketGroupBy.mockResolvedValue([
+      { opened_at: first, _count: { id: 1 } },
+      { opened_at: second, _count: { id: 2 } },
+    ]);
     const out = await aggregateForWidgetCore('api-user', 'ticket', 'opened_at');
     expect(out).toEqual({
       kind: 'single',
-      data: [{ label: '2026-03-04T10:00:00.100Z', count: 1 }, { label: '2026-03-04T10:00:00.200Z', count: 2 }],
+      data: [{ label: String(first), count: 1 }, { label: String(second), count: 2 }],
     });
   });
 });

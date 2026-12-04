@@ -39,15 +39,11 @@ function getModelClient(name: string): AnyPrismaModel {
 }
 
 // A key that is equal for equal raw values. Prisma returns a new Date object per row, so `includes` / `===` on the raw
-// value would keep every timestamp apart, and `String(date)` drops the milliseconds, so two instants in the same second
-// would share a key and a label. A Date is keyed (and labelled, see rawLabel) by its ISO string.
+// value would keep every timestamp apart. A Date is keyed by its ISO string, which keeps the milliseconds, so two
+// instants in the same second stay two values. The key is internal: labels use `String(value)` (no milliseconds), so
+// such two values share a label and the widget reports `duplicateLabels`.
 function rawKey(raw: unknown): string {
   if (raw == null) return '\u0000null';
-  return raw instanceof Date ? raw.toISOString() : String(raw);
-}
-
-// The label of a number or date-time value: the value itself, a Date as its ISO string (unique per instant).
-function rawLabel(raw: unknown): string {
   return raw instanceof Date ? raw.toISOString() : String(raw);
 }
 
@@ -68,7 +64,7 @@ async function buildLabelMap(
     );
   }
   if (field.kind === 'number' || field.kind === 'datetime') {
-    return new Map(rawValues.map((v) => [rawKey(v), rawLabel(v)]));
+    return new Map(rawValues.map((v) => [rawKey(v), String(v)]));
   }
   const ids = rawValues.filter((v): v is string => typeof v === 'string' && v.length > 0);
   return lookupFkLabels(field, ids, userId);
@@ -136,7 +132,7 @@ function assertUniqueLabels(
 
 function applyLabel(labelMap: Map<string, string>, raw: unknown, field: DashboardField): string {
   if (raw == null) return '(unspecified)';
-  return labelMap.get(rawKey(raw)) ?? (field.kind === 'fk' ? '(unknown)' : rawLabel(raw));
+  return labelMap.get(rawKey(raw)) ?? (field.kind === 'fk' ? '(unknown)' : String(raw));
 }
 
 // Fetch all rows and group by timestamp bucket in TypeScript (no raw SQL).
@@ -342,7 +338,7 @@ async function singleSeriesData(
 
   if (field.kind === 'number' || field.kind === 'datetime') {
     return rows.map((r) => ({
-      label: r[groupByField] == null ? '(unspecified)' : rawLabel(r[groupByField]),
+      label: r[groupByField] == null ? '(unspecified)' : String(r[groupByField]),
       count: r._count.id,
     }));
   }

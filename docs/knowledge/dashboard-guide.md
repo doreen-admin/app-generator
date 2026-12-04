@@ -97,9 +97,10 @@ compares the labels of the distinct raw values on every path (single, two-field,
 the categories and for the series, and throws the problem instead of returning a chart whose bars of different values
 would be merged. The params name the field and up to three repeated labels. A null value is one value labelled
 "(unspecified)" on every path (a nullable boolean's null is no longer a second "No"). Raw values are compared by value,
-so equal timestamps (a new `Date` object per row) are one value. A date-time group-by or series without a time bucket is
-labelled with the ISO string (`2026-03-04T10:00:00.100Z`), not `String(date)`, which drops the milliseconds and would
-give two instants in the same second one label.
+so equal timestamps (a new `Date` object per row) are one value; a Date is compared by its ISO string, milliseconds
+included. A date-time group-by or series without a time bucket is labelled with `String(date)`, which has no
+milliseconds: showing them would be more detail than a chart label needs. So two instants in the same second are two
+values with one label, and the widget reports `duplicateLabels`; a time bucket groups them instead.
 
 **Chart axes** (`components/_standard/DashboardChart.tsx`, Issues #1461 and #1462). A category axis gets the category
 indices as data and shows the labels through `valueFormatter`: MUI X Charts' band scale merges equal values, so a chart
