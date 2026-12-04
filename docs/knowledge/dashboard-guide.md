@@ -101,9 +101,13 @@ so equal timestamps (a new `Date` object per row) are one value. A date-time gro
 labelled with the ISO string (`2026-03-04T10:00:00.100Z`), not `String(date)`, which drops the milliseconds and would
 give two instants in the same second one label.
 
-**Chart axes** (`components/_standard/DashboardChart.tsx`, Issue #1462). A category axis gets the category indices as
-data and shows the labels through `valueFormatter`: MUI X Charts' band scale merges equal values, so a chart must never
-depend on labels being unique.
+**Chart axes** (`components/_standard/DashboardChart.tsx`, Issues #1461 and #1462). A category axis gets the category
+indices as data and shows the labels through `valueFormatter`: MUI X Charts' band scale merges equal values, so a chart
+must never depend on labels being unique. The horizontal category axis (column X axis, line X axis) has
+`height: 'auto'`: with MUI's default 25px a tick label has about 16px of height, and with a fallback font whose line is
+taller MUI ellipsized every label to an empty string. When a label is longer than 8 characters the tick labels are
+rotated by -45°, and on the tick a label is cut to 16 characters ending in "…"; the tooltip shows the whole label. The
+horizontal bar chart's Y axis keeps the full label (the band height bounds it). No widget setting is involved.
 
 Two other widget states are not problems with a setting: a filter that matches no rows shows "No data matches this
 chart.", and an unexpected failure shows "The chart could not be loaded. Reload the page; if it keeps failing, contact an

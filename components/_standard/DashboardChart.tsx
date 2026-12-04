@@ -41,24 +41,52 @@ type MultiSeriesLineProps = {
 
 type Props = SingleSeriesProps | MultiSeriesBarColumnProps | MultiSeriesLineProps;
 
-// Category axes (Issue #1462). The axis data are the category indices, and `valueFormatter` shows the label. MUI X
-// Charts' band scale drops a value it already has, so two categories with the same label would become one band, with
-// the bars drawn on top of each other and the tooltip reading another category's numbers. Indices are always unique.
-function indexedCategories(labels: string[]) {
+// Category axes (Issues #1461, #1462).
+// - The axis data are the category indices, and `valueFormatter` shows the label. MUI X Charts' band scale drops a
+//   value it already has, so two categories with the same label would become one band, with the bars drawn on top of
+//   each other and the tooltip reading another category's numbers. Indices are always unique.
+// - A horizontal axis (column chart X axis, line chart X axis) sizes itself to the measured labels (`height: 'auto'`).
+//   With the default 25px a tick label gets about 16px of height, and a font whose line is taller makes MUI ellipsize
+//   every label to ''. Long labels are rotated and shortened on the tick, so the axis stays small; the tooltip shows the
+//   full label.
+export const TICK_LABEL_MAX_CHARS = 16;
+export const ROTATE_TICK_LABELS_OVER_CHARS = 8;
+
+const charCount = (text: string) => Array.from(text).length;
+
+/** The label shown on an axis tick: at most TICK_LABEL_MAX_CHARS characters, the last being '…' when cut. */
+export function shortenTickLabel(label: string, max = TICK_LABEL_MAX_CHARS): string {
+  const chars = Array.from(label);
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : label;
+}
+
+type FormatterContext = { location: string };
+
+/** Index data and the labels through `valueFormatter`; `shortenTicks` cuts long labels on the ticks only. */
+function indexedCategories(labels: string[], shortenTicks: boolean) {
   return {
     data: labels.map((_, i) => i),
-    valueFormatter: (value: number) => labels[value] ?? '',
+    valueFormatter: (value: number, context: FormatterContext) => {
+      const label = labels[value] ?? '';
+      return shortenTicks && context.location === 'tick' ? shortenTickLabel(label) : label;
+    },
   };
 }
 
-/** A horizontal category axis (column and line X axis). */
+/** A horizontal category axis (column and line X axis): auto height, labels rotated when any is longer than
+ * ROTATE_TICK_LABELS_OVER_CHARS, and shortened on the ticks. */
 export function xCategoryAxis(labels: string[]) {
-  return indexedCategories(labels);
+  const rotate = labels.some((l) => charCount(l) > ROTATE_TICK_LABELS_OVER_CHARS);
+  return {
+    ...indexedCategories(labels, true),
+    height: 'auto' as const,
+    ...(rotate ? { tickLabelStyle: { angle: -45, textAnchor: 'end' as const } } : {}),
+  };
 }
 
-/** A vertical category axis (horizontal bar Y axis). */
+/** A vertical category axis (horizontal bar Y axis): the band height bounds the label, so only the index data. */
 export function yCategoryAxis(labels: string[]) {
-  return indexedCategories(labels);
+  return indexedCategories(labels, false);
 }
 
 // Normalize each category bucket to 100% for standardized stacking.

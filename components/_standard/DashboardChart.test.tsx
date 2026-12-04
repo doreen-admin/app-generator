@@ -2,7 +2,7 @@ import React from 'react';
 import { screen } from '@testing-library/react';
 import { renderWithIntl as render } from '@/vitest/i18n';
 import { vi, describe, it, expect } from 'vitest';
-import DashboardChart from './DashboardChart';
+import DashboardChart, { shortenTickLabel, TICK_LABEL_MAX_CHARS } from './DashboardChart';
 import type { ChartDatum } from './DashboardChart';
 
 vi.mock('@mui/x-charts/PieChart', () => ({
@@ -16,6 +16,8 @@ type AxisProp = {
   scaleType: string;
   data: number[];
   valueFormatter: (value: number, context: { location: string }) => string;
+  height?: number | 'auto';
+  tickLabelStyle?: { angle?: number; textAnchor?: string };
 };
 type CartesianProps = { series: unknown[]; height: number; xAxis?: AxisProp[]; yAxis?: AxisProp[]; layout?: string };
 const lastProps: { bar?: CartesianProps; line?: CartesianProps } = {};
@@ -94,10 +96,72 @@ describe('DashboardChart', () => {
     });
   });
 
-  // Issue #1462 (defence in depth): MUI's band scale merges equal values, so the axis data are indices.
+  // Issue #1461: a column chart's X axis showed no labels (MUI ellipsized them to '' in the default 25px axis).
   describe('category axis', () => {
+    const longData: ChartDatum[] = [
+      { label: 'Release 1.0 Regression', count: 32 },
+      { label: 'Release 1.0 Smoke', count: 6 },
+    ];
+    const tick = (axis: AxisProp, i: number) => axis.valueFormatter(i, { location: 'tick' });
     const tooltip = (axis: AxisProp, i: number) => axis.valueFormatter(i, { location: 'tooltip' });
 
+    it('column (single series): auto height, rotated, shortened ticks and full tooltip labels', () => {
+      render(<DashboardChart type="column" data={longData} />);
+      const [x] = lastProps.bar!.xAxis!;
+      expect(x.scaleType).toBe('band');
+      expect(x.height).toBe('auto');
+      expect(x.tickLabelStyle).toEqual({ angle: -45, textAnchor: 'end' });
+      expect(tick(x, 0)).toBe('Release 1.0 Reg…');
+      expect(tick(x, 0)).toHaveLength(TICK_LABEL_MAX_CHARS);
+      expect(tick(x, 1)).toBe('Release 1.0 Smoke'.slice(0, TICK_LABEL_MAX_CHARS - 1) + '…');
+      expect(tooltip(x, 0)).toBe('Release 1.0 Regression');
+      expect(tooltip(x, 1)).toBe('Release 1.0 Smoke');
+    });
+
+    it('column (single series): short labels get auto height but are not rotated', () => {
+      render(<DashboardChart type="column" data={sampleData} />);
+      const [x] = lastProps.bar!.xAxis!;
+      expect(x.height).toBe('auto');
+      expect(x.tickLabelStyle).toBeUndefined();
+      expect(tick(x, 0)).toBe('Alpha');
+    });
+
+    it('column (stacked / grouped multi series) gets the same X axis', () => {
+      for (const stackMode of ['stacked', 'grouped'] as const) {
+        render(
+          <DashboardChart
+            type="column"
+            stackMode={stackMode}
+            multiSeries={{ categories: ['Release 1.0 Regression', 'Release 1.0 Smoke'], series: [{ label: 'Passed', data: [1, 2] }] }}
+          />,
+        );
+        const [x] = lastProps.bar!.xAxis!;
+        expect(x.height).toBe('auto');
+        expect(x.tickLabelStyle).toEqual({ angle: -45, textAnchor: 'end' });
+        expect(tooltip(x, 0)).toBe('Release 1.0 Regression');
+      }
+    });
+
+    it('line: the point X axis gets the same treatment, single and multi series', () => {
+      render(<DashboardChart type="line" data={[{ label: '2026-12-01 10:00', count: 1 }]} />);
+      let [x] = lastProps.line!.xAxis!;
+      expect(x.scaleType).toBe('point');
+      expect(x.height).toBe('auto');
+      expect(x.tickLabelStyle).toEqual({ angle: -45, textAnchor: 'end' });
+      render(<DashboardChart type="line" multiSeries={{ categories: ['2026-12'], series: [{ label: 'A', data: [1] }] }} />);
+      [x] = lastProps.line!.xAxis!;
+      expect(x.height).toBe('auto');
+      expect(tick(x, 0)).toBe('2026-12');
+    });
+
+    it('bar (horizontal): Y axis keeps full labels on the ticks and has no height setting', () => {
+      render(<DashboardChart type="bar" data={longData} />);
+      const [y] = lastProps.bar!.yAxis!;
+      expect(y.height).toBeUndefined();
+      expect(tick(y, 0)).toBe('Release 1.0 Regression');
+    });
+
+    // Issue #1462 (defence in depth): MUI's band scale merges equal values, so the axis data are indices.
     it('axis data are unique indices even when two categories share a label', () => {
       const dup: ChartDatum[] = [
         { label: 'Same', count: 1 },
@@ -109,6 +173,19 @@ describe('DashboardChart', () => {
       expect(tooltip(x, 1)).toBe('Same');
       render(<DashboardChart type="bar" data={dup} />);
       expect(lastProps.bar!.yAxis![0].data).toEqual([0, 1]);
+    });
+  });
+
+  describe('shortenTickLabel', () => {
+    it('keeps a label that fits and cuts a longer one with an ellipsis', () => {
+      expect(shortenTickLabel('Short')).toBe('Short');
+      expect(shortenTickLabel('x'.repeat(TICK_LABEL_MAX_CHARS))).toBe('x'.repeat(TICK_LABEL_MAX_CHARS));
+      expect(shortenTickLabel('x'.repeat(TICK_LABEL_MAX_CHARS + 1))).toBe('x'.repeat(TICK_LABEL_MAX_CHARS - 1) + '…');
+    });
+
+    it('counts characters, not UTF-16 units (Japanese and emoji are never split)', () => {
+      expect(shortenTickLabel('リリース1.0回帰テスト計画の長い名前です')).toBe('リリース1.0回帰テスト計画の…');
+      expect(Array.from(shortenTickLabel('😀'.repeat(20)))).toHaveLength(TICK_LABEL_MAX_CHARS);
     });
   });
 });
