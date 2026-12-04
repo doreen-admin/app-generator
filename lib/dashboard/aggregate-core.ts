@@ -8,6 +8,7 @@ import { requireDashboardReadScope, tryDashboardReadScope, combineWhere } from '
 import { duplicateLabelsProblem, findWidgetProblems, WidgetProblemError, type WidgetInput } from './widget-problem';
 import { conditionClauses, parseFilterConditions, EMPTY_FILTER_SPEC, type FilterCondition } from './filter-conditions';
 import { DEFAULT_TIMEZONE, type Timezone } from '@/lib/_timezone';
+import { labelSelect, renderLabel } from '@/lib/_label_parts';
 import {
   truncateToBucket,
   formatBucketKey,
@@ -70,27 +71,13 @@ async function buildLabelMap(
   return lookupFkLabels(field, ids, userId);
 }
 
-// A labelField may be a dotted path through relations (`test_plan.name`, Issue #1450). Prisma takes no dotted key in
-// `select`, so the path becomes a nested select: 'name' -> { name: true },
-// 'test_plan.name' -> { test_plan: { select: { name: true } } }.
-export function buildLabelSelect(path: string): Record<string, unknown> {
-  const parts = path.split('.');
-  let select: Record<string, unknown> = { [parts[parts.length - 1]]: true };
-  for (let i = parts.length - 2; i >= 0; i--) select = { [parts[i]]: { select } };
-  return select;
-}
-
-// Follows the path through the row; a relation that is not set (null) at any step gives undefined.
-export function readLabelPath(row: Record<string, unknown>, path: string): unknown {
-  return path.split('.').reduce<unknown>(
-    (cur, key) => (cur != null && typeof cur === 'object' ? (cur as Record<string, unknown>)[key] : undefined),
-    row,
-  );
-}
-
 // FK labels come from the target entity, so the target's read permission and row scope apply too.
 // A target the viewer cannot read yields no labels (the caller shows '(unknown)'). The entities a dotted labelField
 // passes through are not checked again: the label reads as it does in the entity's lists and forms.
+// The label is composed from the labelField's parts (one path, or a list of paths, each possibly dotted: Issue #1450,
+// #1464) by the rules the list uses (renderLabel), so a category reads as the FK column does in the list. A row whose
+// parts are all empty is '(unnamed)'. Two targets with the same composed label are reported by the caller
+// (assertUniqueLabels, Issue #1462).
 async function lookupFkLabels(
   field: Extract<DashboardField, { kind: 'fk' }>,
   ids: string[],
@@ -102,11 +89,10 @@ async function lookupFkLabels(
   if (!targetAccess) return map;
   const targets = await getModelClient(field.fk_target).findMany({
     where: combineWhere(targetAccess, { id: { in: ids } }),
-    select: { ...buildLabelSelect(field.fk_label_field), id: true },
+    select: { ...labelSelect(field.fk_label_parts), id: true },
   });
   for (const t of targets as Array<Record<string, unknown>>) {
-    const label = readLabelPath(t, field.fk_label_field);
-    map.set(String(t.id), label == null ? '(unnamed)' : String(label));
+    map.set(String(t.id), renderLabel(t, field.fk_label_parts) ?? '(unnamed)');
   }
   return map;
 }

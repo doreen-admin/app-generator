@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import dayjs from 'dayjs';
 
 const m = vi.hoisted(() => ({
   ticketGroupBy: vi.fn(),
@@ -34,13 +35,30 @@ vi.mock('@/lib/organization/associated_internal', () => ({
 vi.mock('@/lib/self_only', () => ({ trySelfOnlyAdminBypass: m.trySelfOnlyAdminBypass }));
 vi.mock('./catalog', () => {
   const fields = [
-    { name: 'assignee_id', label: 'Assignee', kind: 'fk', fk_target: 'user', fk_label_field: 'name' },
+    { name: 'assignee_id', label: 'Assignee', kind: 'fk', fk_target: 'user', fk_label_parts: [{ path: 'name', kind: 'string' }] },
     { name: 'status', label: 'Status', kind: 'enum', enum_values: ['open', 'closed'] },
     { name: 'opened_at', label: 'Opened at', kind: 'datetime', datetime_format: 'date-time' },
     { name: 'is_urgent', label: 'Urgent', kind: 'boolean' },
     // A labelField through a relation (Issue #1450), one and two levels deep.
-    { name: 'snapshot_id', label: 'Snapshot', kind: 'fk', fk_target: 'progress_snapshot', fk_label_field: 'test_plan.name' },
-    { name: 'run_id', label: 'Run', kind: 'fk', fk_target: 'progress_snapshot', fk_label_field: 'plan_case.case_version.title' },
+    { name: 'snapshot_id', label: 'Snapshot', kind: 'fk', fk_target: 'progress_snapshot', fk_label_parts: [{ path: 'test_plan.name', kind: 'string' }] },
+    { name: 'run_id', label: 'Run', kind: 'fk', fk_target: 'progress_snapshot', fk_label_parts: [{ path: 'plan_case.case_version.title', kind: 'string' }] },
+    // A list labelField (Issue #1464): the parts are composed as the list composes them.
+    {
+      name: 'capture_id', label: 'Capture', kind: 'fk', fk_target: 'progress_snapshot',
+      fk_label_parts: [{ path: 'test_plan.name', kind: 'string' }, { path: 'captured_at', kind: 'date-time' }],
+    },
+    {
+      name: 'seq_id', label: 'Seq', kind: 'fk', fk_target: 'progress_snapshot',
+      fk_label_parts: [{ path: 'test_plan.name', kind: 'string' }, { path: 'test_plan.code', kind: 'string' }, { path: 'seq', kind: 'integer' }],
+    },
+    {
+      name: 'state_id', label: 'State', kind: 'fk', fk_target: 'progress_snapshot',
+      fk_label_parts: [
+        { path: 'state', kind: 'enum', members: ['draft', 'final'] },
+        { path: 'tier', kind: 'integer', labels: ['free', 'pro'] },
+        { path: 'note', kind: 'string' },
+      ],
+    },
   ];
   // The list's buildFilter inputs, as dashboard_filter_spec generates them.
   const filter = {
@@ -50,7 +68,7 @@ vi.mock('./catalog', () => {
       id: 'string', title: 'string', status: 'enum', points: 'number', amount: 'decimal', is_urgent: 'boolean',
       opened_at: 'date', assignee_id: 'string', creator_id: 'string',
     },
-    relations: { assignee: 'name', creator: 'name', updater: 'name' },
+    relations: { assignee: { field: 'name' }, creator: { field: 'name' }, updater: { field: 'name' } },
     enum_members: { status: ['open', 'closed'] },
     decimal_scales: { amount: 2 },
   };
@@ -322,6 +340,68 @@ describe('foreign key labels through a relation', () => {
     m.userFindMany.mockResolvedValue([{ id: 'u1', name: 'Alice' }]);
     await aggregateForWidgetCore('api-user', 'ticket', 'assignee_id');
     expect(m.userFindMany.mock.calls[0][0].select).toEqual({ id: true, name: true });
+  });
+});
+
+// Issue #1464: a list labelField is read with one merged nested select and composed by the list's rules (one space
+// between parts, a date-time part through formatLabelValue, an integer enum part by its label). No 'name' fallback.
+describe('foreign key labels of several parts', () => {
+  it('composes a text part and a date-time part', async () => {
+    const at = new Date('2026-11-27T09:30:00Z');
+    m.ticketGroupBy.mockResolvedValue([{ capture_id: 's1', _count: { id: 4 } }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', test_plan: { name: 'Regression' }, captured_at: at }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'capture_id');
+    expect(m.snapshotFindMany.mock.calls[0][0].select).toEqual({
+      id: true, test_plan: { select: { name: true } }, captured_at: true,
+    });
+    expect(out).toEqual({ kind: 'single', data: [{ label: `Regression ${dayjs(at).format('YYYY-MM-DD HH:mm')}`, count: 4 }] });
+  });
+
+  it('merges two parts through the same relation into one nested select, and shows a number part', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ status: 'open', seq_id: 's1', _count: { id: 2 } }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', test_plan: { name: 'Plan', code: 'P-1' }, seq: 12 }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'status', 'seq_id');
+    expect(m.snapshotFindMany.mock.calls[0][0].select).toEqual({
+      id: true, test_plan: { select: { name: true, code: true } }, seq: true,
+    });
+    expect(out).toEqual({ kind: 'multi', categories: ['open'], series: [{ label: 'Plan P-1 12', data: [2] }] });
+  });
+
+  it('shows an enum part by its stored value and an integer enum part by its label; an empty part keeps its space', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ state_id: 's1', _count: { id: 1 } }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', state: 'final', tier: 1, note: null }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'state_id');
+    expect(out).toEqual({ kind: 'single', data: [{ label: 'final pro ', count: 1 }] });
+  });
+
+  it('shows (unnamed) when every part is empty', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ capture_id: 's1', _count: { id: 1 } }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', test_plan: null, captured_at: null }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'capture_id');
+    expect(out).toEqual({ kind: 'single', data: [{ label: '(unnamed)', count: 1 }] });
+  });
+
+  it('reports two targets whose composed labels are the same (Issue #1462)', async () => {
+    const at = new Date('2026-11-27T09:30:00Z');
+    m.ticketGroupBy.mockResolvedValue([
+      { capture_id: 's1', _count: { id: 1 } },
+      { capture_id: 's2', _count: { id: 1 } },
+    ]);
+    m.snapshotFindMany.mockResolvedValue([
+      { id: 's1', test_plan: { name: 'Regression' }, captured_at: at },
+      // Ten seconds later: the label shows minutes, so both read the same.
+      { id: 's2', test_plan: { name: 'Regression' }, captured_at: new Date(at.getTime() + 10_000) },
+    ]);
+    let problem: unknown;
+    try {
+      await aggregateForWidgetCore('api-user', 'ticket', 'capture_id');
+    } catch (e) {
+      problem = e instanceof WidgetProblemError ? e.problem : e;
+    }
+    expect(problem).toMatchObject({
+      code: 'duplicateLabels', setting: 'group_by_field',
+      params: { field: 'capture_id', labels: `Regression ${dayjs(at).format('YYYY-MM-DD HH:mm')}` },
+    });
   });
 });
 

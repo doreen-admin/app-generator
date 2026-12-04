@@ -66,6 +66,7 @@ def test_enum_field_carries_the_namespace_of_its_translated_option_labels():
 
 def test_fk_field_produces_fk_kind():
     schema = _schema({
+        'user': {'properties': {'name': {'type': 'string'}}},
         '__booking': _entity({
             'user_id': {
                 'type': 'string',
@@ -77,7 +78,7 @@ def test_fk_field_produces_fk_kind():
     field = catalog[0]['groupable_fields'][0]
     assert field['kind'] == 'fk'
     assert field['fk_target'] == 'user'
-    assert field['fk_label_field'] == 'name'
+    assert field['fk_label_parts'] == [{'path': 'name', 'kind': 'string'}]
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +216,7 @@ def test_every_dashboardable_entity_gets_the_audit_timestamps():
 def test_every_catalog_field_carries_a_label_and_a_kind_the_widget_editor_knows():
     """The widget editor lists a data source's fields by label and kind (components/dashboard/widget-rules.ts)."""
     schema = _schema({
+        'user': {'properties': {'name': {'type': 'string'}}},
         '__task': _entity({
             'is_done': {'type': 'boolean'},
             'priority': {'type': 'integer', 'enum': [1, 2], 'x-enum-labels': ['Low', 'High']},
@@ -443,29 +445,83 @@ def test_widget_test_values_name_a_catalog_entity_and_fit_the_validation_rules()
 
 
 # ---------------------------------------------------------------------------
-# Issue #1450: a dotted labelField reaches the catalog unchanged; the aggregate turns it into a nested select
-# (lib/dashboard/aggregate.test.ts).
+# Issue #1450 / #1464: a dotted or list labelField reaches the catalog as its parts (one per path, with the kind of its
+# column); the aggregate reads them with one nested select and composes the label (lib/dashboard/aggregate.test.ts).
 # ---------------------------------------------------------------------------
 
-def test_dotted_label_field_reaches_the_catalog_unchanged():
+def _fk(target: str) -> dict:
+    return {'type': 'string', 'x-relationship': {'type': 'many-to-one', 'target': target}}
+
+
+_LABEL_TARGETS = {
+    'test_plan': {'properties': {'name': {'type': 'string'}}},
+    'test_case_version': {'properties': {'title': {'type': 'string'}}},
+    'test_plan_case': {'properties': {'test_case_version_id': _fk('test_case_version')}},
+    'progress_snapshot': {'properties': {
+        'test_plan_id': _fk('test_plan'),
+        'captured_at': {'type': 'string', 'format': 'date-time'},
+        'seq': {'type': 'integer'},
+    }},
+    'test_case_run': {'properties': {'test_plan_case_id': _fk('test_plan_case')}},
+}
+
+
+def _fk_labelled(target: str, label_field) -> dict:
+    return {'type': 'string', 'x-relationship': {'type': 'many-to-one', 'target': target, 'labelField': label_field}}
+
+
+def test_dotted_label_field_reaches_the_catalog_as_one_part():
     schema = _schema({
+        **_LABEL_TARGETS,
         '__progress_entry': _entity({
-            'progress_snapshot_id': {
-                'type': 'string',
-                'x-relationship': {'type': 'many-to-one', 'target': 'progress_snapshot', 'labelField': 'test_plan.name'},
-            },
-            'test_case_run_id': {
-                'type': 'string',
-                'x-relationship': {
-                    'type': 'many-to-one', 'target': 'test_case_run',
-                    'labelField': 'test_plan_case.test_case_version.title',
-                },
-            },
+            'progress_snapshot_id': _fk_labelled('progress_snapshot', 'test_plan.name'),
+            'test_case_run_id': _fk_labelled('test_case_run', 'test_plan_case.test_case_version.title'),
         }),
     })
     fields = {f['name']: f for f in build_dashboard_catalog(schema)[0]['groupable_fields']}
-    assert fields['progress_snapshot_id']['fk_label_field'] == 'test_plan.name'
-    assert fields['test_case_run_id']['fk_label_field'] == 'test_plan_case.test_case_version.title'
+    assert fields['progress_snapshot_id']['fk_label_parts'] == [{'path': 'test_plan.name', 'kind': 'string'}]
+    assert fields['test_case_run_id']['fk_label_parts'] == [
+        {'path': 'test_plan_case.test_case_version.title', 'kind': 'string'},
+    ]
+
+
+def test_list_label_field_reaches_the_catalog_as_its_parts_with_no_name_fallback():
+    schema = _schema({
+        **_LABEL_TARGETS,
+        '__progress_entry': _entity({
+            'progress_snapshot_id': _fk_labelled('progress_snapshot', ['test_plan.name', 'captured_at', 'seq']),
+        }),
+    })
+    field = next(f for f in build_dashboard_catalog(schema)[0]['groupable_fields'] if f['kind'] == 'fk')
+    assert field['fk_label_parts'] == [
+        {'path': 'test_plan.name', 'kind': 'string'},
+        {'path': 'captured_at', 'kind': 'date-time'},
+        {'path': 'seq', 'kind': 'integer'},
+    ]
+
+
+def test_list_label_field_with_a_json_part_fails_generation():
+    schema = _schema({
+        'doc': {'properties': {'title': {'type': 'string'}, 'meta': {'type': 'object', '_prisma_json_type': True}}},
+        '__entry': _entity({'doc_id': _fk_labelled('doc', ['title', 'meta'])}),
+    })
+    with pytest.raises(ValueError, match="labelField part 'meta' on target 'doc'"):
+        build_dashboard_catalog(schema)
+
+
+def test_catalog_template_renders_the_label_parts():
+    schema = _schema({
+        **_LABEL_TARGETS,
+        '__progress_entry': _entity({
+            'progress_snapshot_id': _fk_labelled('progress_snapshot', ['test_plan.name', 'captured_at']),
+        }),
+    })
+    result = _make_env().get_template('dashboard_catalog.ts.jinja2').render(entities=build_dashboard_catalog(schema))
+    assert "import type { LabelPart } from '@/lib/_label_parts';" in result
+    assert ("kind: 'fk', fk_target: 'progress_snapshot', fk_label_parts: "
+            '[{"kind": "string", "path": "test_plan.name"}, {"kind": "date-time", "path": "captured_at"}] },') in result
+    assert "fk_label_parts: [{\"kind\": \"string\", \"path\": \"name\"}] }" in result
+    assert 'fk_label_field' not in result
 
 
 # ---------------------------------------------------------------------------
@@ -484,7 +540,7 @@ def _list_ctx(**overrides) -> dict:
             'approvable_id': 'string', 'id': 'string', 'created_at': 'date', 'updated_at': 'date',
             'creator_id': 'string',
         },
-        'sort_filter_relation_fields': [('project', 'name')],
+        'sort_filter_relation_fields': [('project', [{'path': 'name', 'kind': 'string'}])],
         'sort_filter_enum_members': {'status': ['Open', 'Closed']},
         'sort_filter_decimal_scales': {'amount': 2},
         'sort_filter_panel_excluded': ['approvable_id'],
@@ -534,31 +590,40 @@ def test_filter_spec_offers_the_list_panel_fields_plus_date_columns():
         assert key not in fields
 
 
-def test_filter_spec_filters_every_single_column_or_dotted_label_reference_by_its_label():
+def _str(path: str) -> list:
+    return [{'path': path, 'kind': 'string'}]
+
+
+def test_filter_spec_filters_every_reference_by_its_label():
     from generators import dashboard_filter_spec
     spec = dashboard_filter_spec(_list_ctx())
-    # The list's relation display column, any other FK with a single-column or dotted labelField (Issue #1459),
-    # creator and updater. A composite labelField is not filterable.
+    # The list's relation display column, any other FK (a single-column, dotted (Issue #1459) or list (Issue #1464)
+    # labelField), creator and updater; each as the list's own RELATION_FILTER_FIELDS entry.
     assert spec['relations'] == {
-        'project': 'name', 'owner': 'email', 'snapshot': 'test_plan.name', 'creator': 'name', 'updater': 'name',
+        'project': {'field': 'name'}, 'owner': {'field': 'email'}, 'snapshot': {'field': 'test_plan.name'},
+        'site': {'parts': [{'path': 'name', 'kind': 'string'}, {'path': 'code', 'kind': 'string'}]},
+        'creator': {'field': 'name'}, 'updater': {'field': 'name'},
     }
     relation_fields = [f for f in spec['fields'] if f.get('relation')]
-    assert [f['key'] for f in relation_fields] == ['project', 'owner', 'snapshot', 'creator', 'updater']
+    assert [f['key'] for f in relation_fields] == ['project', 'owner', 'snapshot', 'site', 'creator', 'updater']
     assert all(f['kind'] == 'text' for f in relation_fields)
 
 
-def test_filter_spec_takes_build_contexts_checked_label_paths():
-    """build_context's `relation_label_paths` (checked against schema.prisma) decides which FKs are filterable."""
+def test_filter_spec_takes_build_contexts_checked_label_parts():
+    """build_context's `relation_label_parts` (checked against schema.prisma) decides which FKs are filterable."""
     from generators import dashboard_filter_spec
-    spec = dashboard_filter_spec(_list_ctx(relation_label_paths={'project': 'name', 'owner': 'email'}))
-    assert spec['relations'] == {'project': 'name', 'owner': 'email', 'creator': 'name', 'updater': 'name'}
+    typed = [{'path': 'name', 'kind': 'string'}, {'path': 'opened_on', 'kind': 'date'}]
+    spec = dashboard_filter_spec(_list_ctx(relation_label_parts={'project': _str('name'), 'site': typed}))
+    assert spec['relations'] == {
+        'project': {'field': 'name'}, 'site': {'parts': typed}, 'creator': {'field': 'name'}, 'updater': {'field': 'name'},
+    }
 
 
 def test_catalog_entry_carries_its_filter_spec_or_an_empty_one():
     from generators import dashboard_filter_spec
     schema = _schema({'__task': _entity({'done': {'type': 'boolean'}}), '__note': _entity({})})
     catalog = {e['name']: e for e in build_dashboard_catalog(schema, {'task': dashboard_filter_spec(_list_ctx())})}
-    assert catalog['task']['filter']['relations']['project'] == 'name'
+    assert catalog['task']['filter']['relations']['project'] == {'field': 'name'}
     assert catalog['note']['filter'] == {
         'fields': [], 'allowed': [], 'kinds': {}, 'relations': {}, 'enum_members': {}, 'decimal_scales': {},
     }
@@ -572,8 +637,9 @@ def test_catalog_template_renders_the_filter_spec_as_typed_data():
     assert "import type { DashboardFilterSpec } from './filter-conditions';" in result
     assert '  filter: DashboardFilterSpec;' in result
     # tojson sorts the keys.
-    assert ('"relations": {"creator": "name", "owner": "email", "project": "name", "snapshot": "test_plan.name", '
-            '"updater": "name"}') in result
+    assert ('"relations": {"creator": {"field": "name"}, "owner": {"field": "email"}, "project": {"field": "name"}, '
+            '"site": {"parts": [{"kind": "string", "path": "name"}, {"kind": "string", "path": "code"}]}, '
+            '"snapshot": {"field": "test_plan.name"}, "updater": {"field": "name"}}') in result
 
 
 def test_aggregate_route_takes_filter_conditions_and_refuses_the_former_fields():

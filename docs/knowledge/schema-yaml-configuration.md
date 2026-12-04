@@ -988,6 +988,13 @@ There is no UI affordance today for telling a user which part of a composite/mix
 actually searchable — schema authors should keep this table in mind when choosing `labelField`
 for a relation likely to be searched by autocomplete.
 
+The table above is the **autocomplete** search. A list's **filter and sort on the relation
+column** (and a dashboard widget's filter and its reference labels) read every `labelField`
+shape: one column of any kind, a dotted path, or a list, each part by its own kind (a word is
+matched against the label's parts; an enum or number part by value, a date part by a day /
+month / year). A `Json` part fails generation. See
+`docs/knowledge/list-filter-sort-column-type-dispatch.md` §2 (Issue #1464).
+
 ### `x-create-inline` — create the referenced record in place
 
 Add `x-create-inline: true` to a many-to-one FK field (beside `x-relationship`, not inside it) and

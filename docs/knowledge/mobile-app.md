@@ -188,12 +188,12 @@ the Web list panel too, so the two cannot disagree on what a sort, a filter or t
 - **Filter.** *Filter* opens a panel with a control for each text, number, decimal, boolean and enum field: a text
   box (substring match for text, equality for numbers), or a chip per member (enum) or *Yes* / *No* (boolean).
   Date, date-time and time fields can be sorted but not filtered. *Clear* resets the filters.
-- **Relation columns.** A foreign key shown in `x-display.table` whose label field is one column or a dotted path
-  through to-one relations is sorted and filtered by the related record's label, keyed by the relation name
+- **Relation columns.** A foreign key shown in `x-display.table` (whatever its label field: one column, a dotted path
+  through to-one relations, or a list of either) is sorted and filtered by the related record's label, keyed by the relation name
   (`room_type`, not `room_type_id`). The keys come from the same `sort_filter_relation_fields` that fills
   `RELATION_FILTER_FIELDS` in `getters.ts`, so the mobile and Web lists agree on every foreign key (the Web
   list also offers `creator` / `updater`, which have no mobile form field and are left out here); the filter is a text box (substring match on the
-  label), and the server's permission and organization checks apply as for any list request. The column is
+  label; for a list label field, each word against the label's parts, as on the Web, Issue #1464), and the server's permission and organization checks apply as for any list request. The column is
   offered by the panel only (`<ENTITY>_QUERY_FIELDS`); the form does not draw it.
 - **Search.** The search box above the list matches the row's title column (the first text column of the row,
   else the first text field) through the same `f.<field>` parameter; an entity with no text field has no box.

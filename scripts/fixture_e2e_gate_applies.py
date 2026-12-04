@@ -130,9 +130,11 @@ GATES: dict[str, list[str]] = {
         *ATTACHMENT,
         'lib/compliance/attachment_name_crypto.ts',
     ],
-    # 14h: dashboard widget filter conditions, aggregate route, widget editor, dotted labelField labels.
+    # 14h: dashboard widget filter conditions, aggregate route, widget editor, dotted labelField labels,
+    # and list labelFields filtered / sorted in the list and drawn as dashboard labels (Issue #1464).
     'test:dashboard-e2e-gate': [
         'code_generator/tests/fixtures/dashboard_e2e_gate/',
+        'lib/_label_parts.ts',
         'scripts/check_dashboard_e2e_gate_fixture.sh',
         'cypress/support/dashboard-*.ts',
         'code_generator/templates/dashboard_*.jinja2',

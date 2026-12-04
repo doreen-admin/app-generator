@@ -231,7 +231,7 @@ def _list_query_parameters(ctx: dict, record_properties: dict) -> list[dict]:
     route actually accepts.
     """
     sort_fields: list[str] = list(ctx.get('sort_filter_fields') or [])
-    relation_fields: list[tuple[str, str]] = list(ctx.get('sort_filter_relation_fields') or [])
+    relation_fields: list[tuple[str, list]] = list(ctx.get('sort_filter_relation_fields') or [])
     kinds: dict = ctx.get('sort_filter_field_kinds') or {}
 
     params = [
@@ -268,16 +268,35 @@ def _list_query_parameters(ctx: dict, record_properties: dict) -> list[dict]:
             'schema': _param_schema_for_field(field, record_properties),
             'description': f'Filter on {field!r}. {_filter_match_description(kinds.get(field, "string"))}',
         })
-    for rel_field, label_field in relation_fields:
+    for rel_field, parts in relation_fields:
         params.append({
             'name': f'f.{rel_field}', 'in': 'query', 'required': False,
             'schema': {'type': 'string'},
-            'description': (
-                f"Filter {rel_field!r} by the related row's {label_field!r} "
-                "column. Filters via a case-insensitive substring match ('contains')."
-            ),
+            'description': _relation_filter_description(rel_field, parts),
         })
     return params
+
+
+def _relation_filter_description(rel_field: str, parts: list) -> str:
+    """How `f.<relation>` matches the related row's label (lib/_pagination.ts
+    RelationFilter): one text column by a substring match, any other label
+    token by token against its parts (Issue #1464)."""
+    if len(parts) == 1 and parts[0]['kind'] == 'string':
+        return (
+            f"Filter {rel_field!r} by the related row's {parts[0]['path']!r} "
+            "column. Filters via a case-insensitive substring match ('contains')."
+        )
+    listed = ', '.join(f"{p['path']!r} ({p['kind']})" for p in parts)
+    return (
+        f"Filter {rel_field!r} by the related row's label, made of {listed}. "
+        + ("The value is split at whitespace (a date followed by a time stays one word, at most 5 words); "
+           "every word must match some part. " if len(parts) > 1 else "")
+        + "A text part matches a case-insensitive substring, an enum part the members containing the word, "
+        "a number part an equal number, a boolean part 'true' / 'false', a date part a day 'YYYY-MM-DD', "
+        "month 'YYYY-MM' or year 'YYYY', a date-time part also a minute 'YYYY-MM-DD HH:mm' (in the server's "
+        "time zone), a time part 'HH:mm'. A word no part can match matches no row. "
+        "Sorting by the relation orders by the parts in turn, each by its stored value."
+    )
 
 
 def _std_responses(

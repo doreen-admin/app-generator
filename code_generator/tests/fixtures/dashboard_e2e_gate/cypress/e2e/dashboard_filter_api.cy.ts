@@ -4,17 +4,27 @@
 // yes/no), several conditions together, the refusals of a value / operator / field / shape that does not fit, and the
 // former `filter` / `conditions` fields. Also the foreign-key labels whose labelField runs through a relation
 // (dg_ticket.milestone_id -> project.name, Issue #1450), filtering and sorting by them in the widget and the entity
-// list (Issue #1459), and that a filter never reaches past the caller's permission or organization.
+// list (Issue #1459), and that a filter never reaches past the caller's permission or organization. Last, the foreign
+// keys labelled by a list labelField (Issue #1464): dg_ticket.release_id ([name, shipped_at]) and
+// dg_milestone.release_id ([project.name, number]), filtered and sorted in the entity list and the widget, and drawn as
+// dashboard categories.
 import { TEST_API_KEY } from '../../support/test-credentials';
 
 const asKey = (key = TEST_API_KEY) => ({ 'X-API-Key': key });
 
-type Ids = { org: string; apollo: string; zephyr: string; m1: string; m2: string; t1: string; t2: string; t3: string };
+type Ids = {
+  org: string; apollo: string; zephyr: string; r1: string; r2: string; m1: string; m2: string; t1: string; t2: string; t3: string;
+};
 
+// Two releases, both of project Apollo (Issue #1464). Shipped at noon UTC, so the day the label shows is the same in
+// any server time zone from UTC-11 to UTC+11:
+//   r1 "Regression" shipped 2026-11-27, number 3
+//   r2 "Smoke"      shipped 2026-12-05, number 12
 // Three tickets:
-//   t1 "Login bug"    open,   3 points, 10.50, urgent,   due 2026-01-10, project Apollo, milestone M1 (Apollo)
-//   t2 "Logout crash" closed, 8 points, 99.99, not urgent, due 2026-02-15, project Zephyr, milestone M2 (Zephyr)
-//   t3 "Signup form"  open,   5 points, 20.00, not urgent, due 2026-01-31, project Apollo, no milestone
+//   t1 "Login bug"    open,   3 points, 10.50, urgent,   due 2026-01-10, project Apollo, milestone M1 (Apollo), release r1
+//   t2 "Logout crash" closed, 8 points, 99.99, not urgent, due 2026-02-15, project Zephyr, milestone M2 (Zephyr), release r2
+//   t3 "Signup form"  open,   5 points, 20.00, not urgent, due 2026-01-31, project Apollo, no milestone, no release
+// Milestone M1 is of release r1 (label "Apollo 3"), M2 of release r2 ("Apollo 12").
 function seedTickets(): Cypress.Chainable<Ids> {
   return cy.task<Array<{ id: string; organization_id: string }>>('db:populateDgProject', 1).then(([seedProject]) => {
     const org = seedProject.organization_id;
@@ -23,20 +33,38 @@ function seedTickets(): Cypress.Chainable<Ids> {
     const ids = { org } as Ids;
     return post('dg_project', { name: 'Apollo', organization_id: org })
       .then((id) => { ids.apollo = id; return post('dg_project', { name: 'Zephyr', organization_id: org }); })
-      .then((id) => { ids.zephyr = id; return post('dg_milestone', { title: 'M1', project_id: ids.apollo, organization_id: org }); })
-      .then((id) => { ids.m1 = id; return post('dg_milestone', { title: 'M2', project_id: ids.zephyr, organization_id: org }); })
+      .then((id) => {
+        ids.zephyr = id;
+        return post('dg_release', {
+          name: 'Regression', shipped_at: '2026-11-27T12:00:00.000Z', number: 3, project_id: ids.apollo, organization_id: org,
+        });
+      })
+      .then((id) => {
+        ids.r1 = id;
+        return post('dg_release', {
+          name: 'Smoke', shipped_at: '2026-12-05T12:00:00.000Z', number: 12, project_id: ids.apollo, organization_id: org,
+        });
+      })
+      .then((id) => {
+        ids.r2 = id;
+        return post('dg_milestone', { title: 'M1', project_id: ids.apollo, release_id: ids.r1, organization_id: org });
+      })
+      .then((id) => {
+        ids.m1 = id;
+        return post('dg_milestone', { title: 'M2', project_id: ids.zephyr, release_id: ids.r2, organization_id: org });
+      })
       .then((id) => {
         ids.m2 = id;
         return post('dg_ticket', {
           title: 'Login bug', status: 'open', points: 3, amount: '10.50', is_urgent: true, due_on: '2026-01-10T00:00:00.000Z',
-          project_id: ids.apollo, milestone_id: ids.m1, organization_id: org,
+          project_id: ids.apollo, milestone_id: ids.m1, release_id: ids.r1, organization_id: org,
         });
       })
       .then((id) => {
         ids.t1 = id;
         return post('dg_ticket', {
           title: 'Logout crash', status: 'closed', points: 8, amount: '99.99', is_urgent: false, due_on: '2026-02-15T00:00:00.000Z',
-          project_id: ids.zephyr, milestone_id: ids.m2, organization_id: org,
+          project_id: ids.zephyr, milestone_id: ids.m2, release_id: ids.r2, organization_id: org,
         });
       })
       .then((id) => {
@@ -210,6 +238,83 @@ describe('API: dashboard widget filter conditions', () => {
       titles('sort=milestone:desc').then((rows) => expect(order(rows)).to.deep.equal(['Logout crash', 'Login bug']));
       titles('f.creator=test%20user&sort=title:asc').should('deep.equal', ['Login bug', 'Logout crash', 'Signup form']);
       titles('f.updater=nobody').should('deep.equal', []);
+    });
+  });
+});
+
+// Issue #1464: a foreign key labelled by a list labelField. A filter value matches the label as shown: every word must
+// match some part (a text part by a substring, a date-time part by a day / month / year, a number part by an equal
+// number); a sort orders by the parts in turn, each by its stored value.
+describe('API: foreign keys labelled by a list labelField', () => {
+  beforeEach(() => {
+    cy.task('db:reset');
+    cy.task('db:seed');
+    cy.task('db:grantAllPermissions');
+  });
+
+  const rowsOf = (entity: string, field: string, query: string) =>
+    cy.request({ url: `/api/${entity}?${query}`, headers: asKey(), failOnStatusCode: false }).then((res) => {
+      expect(res.status, JSON.stringify(res.body)).to.eq(200);
+      return (res.body.rows as Array<Record<string, string>>).map((r) => r[field]);
+    });
+
+  it('filters and sorts the ticket list by [name, shipped_at]', () => {
+    seedTickets().then(() => {
+      const titles = (query: string) => rowsOf('dg_ticket', 'title', query);
+      titles('f.release=regr').should('deep.equal', ['Login bug']);
+      titles('f.release=2026-12').should('deep.equal', ['Logout crash']);
+      titles(`f.release=${encodeURIComponent('regression 2026-11-27')}&sort=title:asc`).should('deep.equal', ['Login bug']);
+      // Both words must match: the name of one release and the month of the other match no ticket.
+      titles(`f.release=${encodeURIComponent('regression 2026-12')}`).should('deep.equal', []);
+      titles('f.release=2026&sort=title:asc').should('deep.equal', ['Login bug', 'Logout crash']);
+      // A word no part can match is not dropped: it matches no row.
+      titles(`f.release=${encodeURIComponent('smoke nothing')}`).should('deep.equal', []);
+      // A ticket without a release sorts with a null label; only the order of the other two is asserted.
+      const order = (rows: string[]) => rows.filter((t) => t !== 'Signup form');
+      titles('sort=release:asc').then((rows) => expect(order(rows)).to.deep.equal(['Login bug', 'Logout crash']));
+      titles('sort=release:desc').then((rows) => expect(order(rows)).to.deep.equal(['Logout crash', 'Login bug']));
+    });
+  });
+
+  it('filters and sorts the milestone list by [project.name, number], the number numerically', () => {
+    seedTickets().then(() => {
+      const milestones = (query: string) => rowsOf('dg_milestone', 'title', query);
+      milestones('f.release=apol&sort=title:asc').should('deep.equal', ['M1', 'M2']);
+      // A number part matches an equal number only: "1" is neither 3 nor 12.
+      milestones('f.release=12').should('deep.equal', ['M2']);
+      milestones('f.release=1').should('deep.equal', []);
+      milestones(`f.release=${encodeURIComponent('apollo 3')}`).should('deep.equal', ['M1']);
+      milestones(`f.release=${encodeURIComponent('zephyr 3')}`).should('deep.equal', []);
+      // "Apollo 3" before "Apollo 12": the number part sorts as a number, not as text.
+      milestones('sort=release:asc').should('deep.equal', ['M1', 'M2']);
+      milestones('sort=release:desc').should('deep.equal', ['M2', 'M1']);
+    });
+  });
+
+  it('filters a widget by the list labelField the same way', () => {
+    seedTickets().then(() => {
+      countWith([{ field: 'release', value: 'smoke 2026-12' }]).should('eq', 1);
+      countWith([{ field: 'release', value: 'regression 2026-12' }]).should('eq', 0);
+      countWith([{ field: 'release', operator: 'contains', value: '2026' }]).should('eq', 2);
+    });
+  });
+
+  it('labels the categories and series by the composed label, as the list shows it', () => {
+    seedTickets().then(() => {
+      const shown = (name: string, day: string) => new RegExp(`^${name} ${day} \\d{2}:\\d{2}$`);
+      aggregate({ group_by_field: 'release_id' }).then((res) => {
+        expect(res.status, JSON.stringify(res.body)).to.eq(200);
+        const data = (res.body as Single).data;
+        expect(data).to.have.length(3);
+        expect(data.find((d) => shown('Regression', '2026-11-27').test(d.label))?.count).to.eq(1);
+        expect(data.find((d) => shown('Smoke', '2026-12-05').test(d.label))?.count).to.eq(1);
+        expect(data.find((d) => d.label === '(unspecified)')?.count).to.eq(1);
+      });
+      aggregate({ group_by_field: 'status', series_field: 'release_id' }).then((res) => {
+        expect(res.status, JSON.stringify(res.body)).to.eq(200);
+        const labels = (res.body.series as Array<{ label: string }>).map((s) => s.label);
+        expect(labels.some((l) => shown('Smoke', '2026-12-05').test(l))).to.eq(true);
+      });
     });
   });
 });

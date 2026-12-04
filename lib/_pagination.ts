@@ -1,3 +1,5 @@
+import { labelFilterWhere, nestPath, type LabelPart } from '@/lib/_label_parts';
+
 export const DEFAULT_PAGE_SIZE = 50;
 export const MAX_PAGE_SIZE = 200;
 
@@ -25,12 +27,27 @@ export type FilterMap = Record<string, FilterEntry>;
 export type ColumnFilterKind = 'string' | 'enum' | 'boolean' | 'number' | 'decimal' | 'date';
 
 /**
- * relation display name -> the target column its FK label is derived from.
- * `field` is a column of the related row (`name`) or a dotted path through
- * to-one relations to one (`test_plan.name`, app-generator#1459); the
- * generator checks every hop against schema.prisma.
+ * How a relation display column is filtered and sorted: by the related row's
+ * label (its `x-relationship.labelField`).
+ *
+ * - `{ field }`: a label of one text column, `field` being a column of the
+ *   related row (`name`) or a dotted path through to-one relations to one
+ *   (`test_plan.name`, app-generator#1459). A filter value is one
+ *   case-insensitive `contains`.
+ * - `{ parts }`: any other label (Issue #1464): a list labelField
+ *   (`[test_plan.name, captured_at]`), or one column that is not text. Each
+ *   part carries its column's kind; a filter value matches the label as shown
+ *   (labelFilterWhere in lib/_label_parts.ts) and a sort orders by the parts
+ *   in turn, each by its typed value.
+ *
+ * The generator checks every hop against schema.prisma.
  */
-export type RelationFilterMap = Record<string, { field: string }>;
+export type RelationFilter = { field: string } | { parts: LabelPart[] };
+export type RelationFilterMap = Record<string, RelationFilter>;
+
+function relationParts(rel: RelationFilter): LabelPart[] {
+  return 'parts' in rel ? rel.parts : [{ path: rel.field, kind: 'string' }];
+}
 
 /**
  * Valid raw enum literal list per 'enum'-kind column (app-generator#756
@@ -107,7 +124,7 @@ export function clampPage(opts: PageOpts | undefined): {
  * filter field with one of those names would slip past the allow-list and
  * reach Prisma as an invalid clause (CodeQL js/remote-property-injection).
  */
-function ownRelation(relations: RelationFilterMap, name: string): { field: string } | undefined {
+function ownRelation(relations: RelationFilterMap, name: string): RelationFilter | undefined {
   return Object.prototype.hasOwnProperty.call(relations, name) ? relations[name] : undefined;
 }
 
@@ -119,10 +136,23 @@ function ownRelation(relations: RelationFilterMap, name: string): { field: strin
  * relation is not set does not match a filter, and sorts as a null label.
  */
 function nestRelationPath(name: string, field: string, leaf: unknown): Record<string, unknown> {
-  const parts = field.split('.');
-  let out: unknown = leaf;
-  for (let i = parts.length - 1; i >= 0; i--) out = { [parts[i]]: out };
-  return { [name]: out };
+  return { [name]: nestPath(field, leaf) };
+}
+
+/**
+ * The `where` clause a filter value puts on a relation display column.
+ * Returns undefined for an empty value (no clause), and a clause no row
+ * matches when a token of the value can match no part of the label (Issue
+ * #1464: every token must match some part).
+ */
+function relationFilterClause(name: string, rel: RelationFilter, value: FilterValue): Record<string, unknown> | undefined {
+  if ('field' in rel) {
+    return nestRelationPath(name, rel.field, { contains: String(value), mode: 'insensitive' });
+  }
+  const where = labelFilterWhere(rel.parts, String(value));
+  if (where === undefined) return undefined;
+  if (where === null) return { id: { in: [] } };
+  return { [name]: where };
 }
 
 /**
@@ -132,7 +162,11 @@ function nestRelationPath(name: string, field: string, leaf: unknown): Record<st
  * external input. A field that is a key of `relations` (an FK display column,
  * app-generator#753, or `creator` / `updater`) sorts by the related row's
  * labelField column via a nested orderBy, one level per segment of a dotted
- * labelField (app-generator#1459).
+ * labelField (app-generator#1459). A label of several parts (Issue #1464)
+ * orders by each part in turn, each by its column's own value (a date in time
+ * order, a number numerically, an enum by its stored value), which may differ
+ * from the alphabetical order of the label text. A row whose part is null
+ * sorts where PostgreSQL puts nulls (last ascending, first descending).
  */
 export function buildOrderBy(
   sort: SortItem[] | undefined,
@@ -142,10 +176,10 @@ export function buildOrderBy(
   if (!sort?.length) return [{ id: 'asc' }];
   const out = sort
     .filter(s => allowed.has(s.field) || ownRelation(relations, s.field) !== undefined)
-    .map(s => {
+    .flatMap(s => {
       const dir = s.dir === 'desc' ? ('desc' as const) : ('asc' as const);
       const rel = ownRelation(relations, s.field);
-      return rel ? nestRelationPath(s.field, rel.field, dir) : { [s.field]: dir };
+      return rel ? relationParts(rel).map(p => nestRelationPath(s.field, p.path, dir)) : [{ [s.field]: dir }];
     });
   return out.length > 0 ? out : [{ id: 'asc' }];
 }
@@ -269,7 +303,9 @@ function buildClauseForKind(
  * column. A field that is a key of `relations` (an FK display column, or
  * `creator` / `updater`) filters by the related row's labelField column via a
  * nested `contains`, one level per segment of a dotted labelField
- * (app-generator#1459), independent of `allowed`/`kinds` (relation
+ * (app-generator#1459), or, for a label of several or non-text parts, by
+ * matching each whitespace-separated token against the parts (Issue #1464,
+ * see RelationFilter), independent of `allowed`/`kinds` (relation
  * columns were never eligible for the flat allow-list) -- the MUI filter
  * operator is ignored for this case, as before.
  *
@@ -304,8 +340,8 @@ export function buildFilter(
     if (isEmptyFilterValue(value)) continue;
     const rel = ownRelation(relations, field);
     if (rel) {
-      const relValue = Array.isArray(value) ? value[0] : value;
-      clauses.push(nestRelationPath(field, rel.field, { contains: String(relValue), mode: 'insensitive' }));
+      const clause = relationFilterClause(field, rel, Array.isArray(value) ? value[0] : value);
+      if (clause) clauses.push(clause);
       continue;
     }
     if (!allowed.has(field)) continue;

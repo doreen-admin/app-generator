@@ -24,7 +24,7 @@ const catalog: CatalogEntity[] = [
       fields: [],
       allowed: ['title', 'status', 'done', 'points', 'owner_id', 'due_date', 'created_at'],
       kinds: { title: 'string', status: 'enum', done: 'boolean', points: 'number', owner_id: 'string', due_date: 'date', created_at: 'date' },
-      relations: { owner: 'name' },
+      relations: { owner: { field: 'name' } },
       enum_members: { status: ['open', 'closed'] },
       decimal_scales: {},
     },

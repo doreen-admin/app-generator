@@ -252,7 +252,8 @@ tracked separately, not by this document's own coverage above.
   documented in `list-filter-sort-column-type-dispatch.md`.
 - Composite/dotted labelField relation columns: out of scope, unaffected
   by this change (see the same doc). Dotted labelFields became filterable
-  and sortable later (Issue #1459); composite ones still are not.
+  and sortable later (Issue #1459), and list (composite) ones too, part by
+  part with each part's own kind (Issue #1464).
 - `isEmpty`/`isNotEmpty` operators (offered by several MUI filter
   operator sets) are not specially handled — they typically arrive with
   no `value` at all, so `buildFilter`'s empty-value guard drops the

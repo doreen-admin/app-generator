@@ -32,7 +32,7 @@ from helpers.schema_helpers import (
 )
 from keys import x_approval as approval_key
 from version_of import version_of_for, version_of_identity_for
-from build_context import get_uri_kind, _exclusive_parent_all_columns
+from build_context import get_uri_kind, _exclusive_parent_all_columns, relation_filter_entry
 
 
 def _raw_def(entity_name: str, schema: dict) -> dict:
@@ -53,6 +53,7 @@ from helpers.label_field import (
     build_label_expression,
     first_label_format,
     first_label_path,
+    label_parts,
 )
 
 
@@ -390,6 +391,9 @@ def _readonly_display_field(
 # chart getters / page_chart
 # ---------------------------------------------------------------------------
 
+# The label of the `creator` / `updater` audit relations: `user.name` (prisma-schema-conventions.md).
+_USER_NAME_PART = {'path': 'name', 'kind': 'string'}
+
 _EMPTY_DASHBOARD_FILTER = {
     'fields': [], 'allowed': [], 'kinds': {}, 'relations': {}, 'enum_members': {}, 'decimal_scales': {},
 }
@@ -431,16 +435,14 @@ def build_dashboard_catalog(schema: dict, filter_specs: dict | None = None) -> l
             rel = prop.get('x-relationship') or {}
             if rel.get('type') == 'many-to-one' and rel.get('target'):
                 stem = prop_name[:-3] if prop_name.endswith('_id') else prop_name
-                label_field = rel.get('labelField', 'name')
-                # v1 supports string labelField only; fall back to 'name' for list labels
-                if not isinstance(label_field, str):
-                    label_field = 'name'
                 groupable.append({
                     'name': prop_name,
                     'label': to_title_case(stem),
                     'kind': 'fk',
                     'fk_target': rel['target'],
-                    'fk_label_field': label_field,
+                    # One part per labelField path (a dotted path, or a list of paths: Issue #1450, #1464);
+                    # the aggregate composes the category label from them as the list does.
+                    'fk_label_parts': label_parts(rel.get('labelField'), rel['target'], schema),
                 })
                 continue
             actual = _get_actual_type(prop)
@@ -476,8 +478,8 @@ def build_dashboard_catalog(schema: dict, filter_specs: dict | None = None) -> l
         # json_schema.yaml), so they must be appended explicitly for all dashboardable entities.
         # The timestamps are date-time fields: they can be time-bucketed in a selectable time zone.
         groupable.extend([
-            {'name': 'creator_id', 'label': 'Creator', 'kind': 'fk', 'fk_target': 'user', 'fk_label_field': 'name'},
-            {'name': 'updater_id', 'label': 'Updater', 'kind': 'fk', 'fk_target': 'user', 'fk_label_field': 'name'},
+            {'name': 'creator_id', 'label': 'Creator', 'kind': 'fk', 'fk_target': 'user', 'fk_label_parts': [_USER_NAME_PART]},
+            {'name': 'updater_id', 'label': 'Updater', 'kind': 'fk', 'fk_target': 'user', 'fk_label_parts': [_USER_NAME_PART]},
             {'name': 'created_at', 'label': 'Created At', 'kind': 'datetime', 'datetime_format': 'date-time'},
             {'name': 'updated_at', 'label': 'Updated At', 'kind': 'datetime', 'datetime_format': 'date-time'},
         ])
@@ -494,6 +496,12 @@ def build_dashboard_catalog(schema: dict, filter_specs: dict | None = None) -> l
     return catalog
 
 
+def _label_paths_of(label_field) -> list[str]:
+    if isinstance(label_field, list):
+        return [str(p) for p in label_field if p] or ['name']
+    return [label_field] if isinstance(label_field, str) and label_field else ['name']
+
+
 def dashboard_filter_spec(ctx: dict) -> dict:
     """What a dashboard widget may filter its data source by (Issue #907).
 
@@ -504,12 +512,13 @@ def dashboard_filter_spec(ctx: dict) -> dict:
     - `fields` (what the widget editor's filter panel offers) includes the date columns, which the
       list panel only sorts by; a widget filters them by a From / To day range. A `format: time`
       column (a time of day) is left out: a day range means nothing for it.
-    - `relations` adds every many-to-one / one-to-one foreign key whose labelField is a single
-      column or a dotted path of to-one relations (`test_plan.name`, Issue #1459), whether or not
-      `x-display.table` shows it, and the `creator` / `updater` relations (labelled by `user.name`,
+    - `relations` adds every many-to-one / one-to-one foreign key, whether or not `x-display.table`
+      shows it, and the `creator` / `updater` relations (labelled by `user.name`,
       prisma-schema-conventions.md), so any reference the catalog offers can be filtered by its
-      label. build_context's `relation_label_paths` holds the filterable ones (checked against
-      schema.prisma, `_relation_label_path`); a composite labelField is not filterable, as in the list.
+      label: one column, a dotted path of to-one relations (`test_plan.name`, Issue #1459) or a list
+      of such paths (Issue #1464). build_context's `relation_label_parts` holds the filterable ones
+      (checked against schema.prisma, `_relation_label_parts`). Each value is the list's own
+      `RelationFilter` entry (`{field}` or `{parts}`, build_context.relation_filter_entry).
     """
     kinds: dict = ctx.get('sort_filter_field_kinds') or {}
     enum_members: dict = ctx.get('sort_filter_enum_members') or {}
@@ -538,18 +547,19 @@ def dashboard_filter_spec(ctx: dict) -> dict:
                 entry['enum_namespace'] = namespace
         fields.append(entry)
 
-    relations: dict[str, str] = {name: label for name, label in (ctx.get('sort_filter_relation_fields') or [])}
-    label_paths = ctx.get('relation_label_paths')
-    if label_paths is None:
-        # A hand-built context (unit test) without build_context's checked paths.
-        label_paths = {
-            r['prop_name'][:-3]: r['label_field'] for r in rels
-            if r['prop_name'].endswith('_id') and isinstance(r.get('label_field'), str)
+    relation_parts: dict[str, list] = {name: parts for name, parts in (ctx.get('sort_filter_relation_fields') or [])}
+    label_parts_by_rel = ctx.get('relation_label_parts')
+    if label_parts_by_rel is None:
+        # A hand-built context (unit test) without build_context's checked parts.
+        label_parts_by_rel = {
+            r['prop_name'][:-3]: [{'path': p, 'kind': 'string'} for p in _label_paths_of(r.get('label_field'))]
+            for r in rels if r['prop_name'].endswith('_id')
         }
-    for name, label in label_paths.items():
-        relations.setdefault(name, label)
-    relations.setdefault('creator', 'name')
-    relations.setdefault('updater', 'name')
+    for name, parts in label_parts_by_rel.items():
+        relation_parts.setdefault(name, parts)
+    relation_parts.setdefault('creator', [_USER_NAME_PART])
+    relation_parts.setdefault('updater', [_USER_NAME_PART])
+    relations = {name: relation_filter_entry(parts) for name, parts in relation_parts.items()}
     for name in relations:
         fields.append({'key': name, 'label': to_title_case(name), 'kind': 'text', 'relation': True})
 

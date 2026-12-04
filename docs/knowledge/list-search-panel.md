@@ -62,7 +62,9 @@ list accepts:
 - Record id columns (`id`, `creator_id`, `assignee_id`) and foreign key columns are left out. A
   foreign key's relation display column (the ones `RELATION_FILTER_FIELDS` lists) is offered as a
   `text` column that sorts and filters by the related record's label, also when the label is a
-  dotted path through relations (`test_plan.name`, Issue #1459).
+  dotted path through relations (`test_plan.name`, Issue #1459) or a list of paths matched word by
+  word against its parts (`[test_plan.name, captured_at]`, Issue #1464;
+  `list-filter-sort-column-type-dispatch.md` §2).
 - `creator` and `updater` are offered after them on every entity whose model has the audit
   relations: `text` columns that sort and filter by the user's name, as in the dashboard widget
   filters. The grid has no column for them, so only the panel sorts and filters by them.

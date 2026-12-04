@@ -30,11 +30,21 @@ The generator writes a catalog of the fields of each opted-in entity to `lib/das
 
 | Kind (shown in the editor) | Schema fields |
 |---|---|
-| reference | a `many-to-one` foreign key (values are labelled with the target's `labelField`; a non-string `labelField` falls back to `name`; a dotted `labelField` such as `test_plan.name` is read through the relation) |
+| reference | a `many-to-one` foreign key (values are labelled with the target's `labelField`: one column, a dotted path such as `test_plan.name` read through the relation, or a list of either (Issue #1464), composed as the list shows it; see "Reference labels" below) |
 | choice | an integer or string field with an `enum` (native enums and legacy integer enums) |
 | yes/no | a `boolean` |
 | number | an `integer` or `number` without `enum` |
 | date/time | a string with `format: date` or `format: date-time` |
+
+**Reference labels** (Issue #1450, #1464). The catalog carries a reference's `labelField` as its parts
+(`fk_label_parts`: one `{ path, kind }` per path, `LabelPart` in `lib/_label_parts.ts`; built by
+`helpers/label_field.label_parts`). The aggregate reads the target rows with one nested `select` that merges the parts
+through the same relation (`labelSelect`) and composes each label with `renderLabel`, the rules of the list's own FK
+column: parts joined with one space (an empty part keeps its separator), date / date-time / time parts through
+`formatLabelValue` in the server's time zone, an integer enum part by its (untranslated) label, a string enum part by its
+stored value. A target whose parts are all empty is `(unnamed)`. There is no fallback to `name`: before Issue #1464 a
+list `labelField` was read as `name`, a Prisma error when the target had no `name` column. If two targets compose the
+same label, the widget is not drawn and reports the duplicate (`duplicateLabels`, Issue #1462).
 
 The catalog always adds four fields to every opted-in entity, because the generated models carry them:
 `creator_id` (Creator) and `updater_id` (Updater), both references to `user`, and `created_at` and `updated_at`
@@ -211,10 +221,11 @@ saved.
 **What is offered.** `dashboard_filter_spec()` (`code_generator/generators.py`) writes, per data source, the entity
 list's own filter inputs into the catalog entry's `filter`: the allow-list and column kinds `getters.ts` hands to
 `buildFilter` (`FILTERABLE_FIELDS`, `FIELD_KINDS`, `RELATION_FILTER_FIELDS`, `ENUM_MEMBERS`, `DECIMAL_SCALES`), and the
-panel's fields. The relations are the list's relation display columns plus every `many-to-one` / `one-to-one` foreign key
-whose `labelField` is one column or a dotted path of to-one relations (`test_plan.name`, Issue #1459; build_context's
-`relation_label_paths`), and the `creator` / `updater` relations (by `user.name`). A reference whose `labelField` is
-composite cannot be filtered by label, as in the list. A dotted path is filtered through nested relation clauses
+panel's fields. The relations are the list's relation display columns plus every `many-to-one` / `one-to-one` foreign key,
+whatever its `labelField` (one column, a dotted path of to-one relations such as `test_plan.name` (Issue #1459), or a
+list of either (Issue #1464); build_context's `relation_label_parts`), and the `creator` / `updater` relations (by
+`user.name`). Each is the list's own `RELATION_FILTER_FIELDS` entry (`{ field }` or `{ parts }`), so a widget filter on
+a reference matches exactly as the list filter does: a list labelField word by word against its parts
 (`docs/knowledge/list-filter-sort-column-type-dispatch.md` §2). Record ids, foreign-key columns, internal bridge
 columns and `format: time` columns are not offered in the panel (the REST API still accepts a condition on an id or
 foreign-key column, as the list does).
