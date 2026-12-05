@@ -157,6 +157,33 @@ def _index_exempt_column(prop_def: dict) -> bool:
     return bool(prop_def.get('_prisma_native_enum_type')) or _get_actual_type(prop_def) == 'boolean'
 
 
+def field_always_has_value(field_name: str, field_props: dict, req_set: set) -> bool:
+    """True when every stored row holds a value for this column (Issue #1463).
+
+    "Required" (in the entity's ``required`` list) is about *input*: the create
+    form and API must supply the field. "Non-nullable" is about the *database*:
+    the column is never null. A NOT NULL column with a Prisma ``@default(...)``
+    is non-nullable but not required, because the default supplies the value.
+    Checks that need "always has a value" (list primary field, labelField
+    paths, the x-payment Price) use this function, not ``required`` alone.
+
+    - ``type: [..., 'null']`` or ``nullable: true`` (nullable in Prisma): False.
+    - Listed in ``required``: True.
+    - A ``default:`` (static Prisma default or a json-schema one): True.
+    - ``_prisma_dynamic_default`` (NOT NULL with ``now()`` / ``cuid()`` /
+      ``uuid()`` / ``autoincrement()``, set by schema_deriver.py): True.
+    - Otherwise False: a column outside ``required`` with no default may be
+      left out on create, so it is treated as optional.
+    """
+    fdef = field_props.get(field_name) or {}
+    t = fdef.get('type')
+    if (isinstance(t, list) and 'null' in t) or fdef.get('nullable') is True:
+        return False
+    if field_name in req_set:
+        return True
+    return 'default' in fdef or bool(fdef.get('_prisma_dynamic_default'))
+
+
 def derive_ui_exposed_index_columns(schema: dict) -> dict[str, set[str]]:
     """Per-Prisma-model set of scalar columns exposed for filtering/sorting
     in generated UI — Issue #726's decided indexing policy: a column gets an
@@ -227,9 +254,13 @@ def derive_ui_exposed_index_columns(schema: dict) -> dict[str, set[str]]:
 
 def _simple_label_column(label_field) -> str | None:
     """The single target column a labelField names, or None for a dotted
-    (`approver_role.name`) or composite (`[a, b]`) labelField -- the same
-    "simple labelField" guard build_context.py uses for
-    RELATION_FILTER_FIELDS."""
+    (`approver_role.name`) or composite (`[a, b]`) labelField. Both are
+    sortable and filterable (Issue #1459, #1464;
+    build_context._relation_label_parts), but their columns are not required
+    to have an index here (decided for Issue #1464): a text part is a
+    substring match no B-tree index serves, a dotted part sits on a model two
+    or more joins away, and the list query's statement timeout bounds the
+    scan."""
     if isinstance(label_field, str) and label_field and '.' not in label_field:
         return label_field
     return None
@@ -1012,6 +1043,48 @@ def _exclusive_parents_errors(schema: dict) -> list[str]:
                         f"{where}: the FK '{child}.{fk}' to '{parent}' is required. A row added "
                         f"from another listed parent's screen cannot set it, so it must be nullable."
                     )
+    return errors
+
+
+def _child_custom_component_errors(schema: dict) -> list[str]:
+    """Errors for an `x-custom-component` on an array property that points at a child entity.
+
+    On such a property the key replaces the child's generated grid: `upsert` on the
+    parent's edit form, `view` on its view page (code-generation-custom-extensions.md,
+    "On a child array property"; Issue #1465). Only a grid child has that grid, so the
+    key on a list, comment or many-to-many child, or a target other than `upsert` /
+    `view`, would have no effect: refused (fail closed) rather than silently ignored.
+    """
+    defs = schema.get('definitions', {})
+    errors: list[str] = []
+    for def_key, entry in defs.items():
+        if def_key.startswith('__') or not isinstance(entry, dict):
+            continue
+        m2m = {
+            name for name, rel in (entry.get('x-relationships') or {}).items()
+            if isinstance(rel, dict) and rel.get('type') == 'many-to-many'
+        }
+        for prop_name, prop_def in get_entity_properties(def_key, schema).items():
+            if not isinstance(prop_def, dict) or 'x-custom-component' not in prop_def:
+                continue
+            if prop_def.get('type') != 'array' or not (prop_def.get('items') or {}).get('$ref'):
+                continue
+            where = f"Definition '{def_key}', property '{prop_name}': x-custom-component"
+            xc = prop_def['x-custom-component']
+            targets = xc.get('target') if isinstance(xc, dict) else None
+            if not isinstance(targets, list) or not targets or any(t not in ('upsert', 'view') for t in targets):
+                errors.append(
+                    f"{where} on a child array property takes `target`, a non-empty list of "
+                    f"`upsert` (edit form) and `view` (view page); got {targets!r}."
+                )
+                continue
+            output_type = prop_def.get('x-outputType') or prop_def.get('outputType')
+            if output_type in ('list', 'comments') or prop_name in m2m:
+                kind = 'a many-to-many list' if prop_name in m2m else f"an `x-outputType: {output_type}` child"
+                errors.append(
+                    f"{where} replaces a child's generated grid, but {kind} has no grid: the key "
+                    f"would have no effect. Remove it, or draw the child as a grid (no x-outputType)."
+                )
     return errors
 
 
@@ -1893,14 +1966,6 @@ def validate_schema(schema: dict) -> None:
     # -----------------------------------------------------------------------
     # 6. x-display list primary field — declared + non-nullable + labelField
     # -----------------------------------------------------------------------
-    def _is_optional_field(field_name: str, field_props: dict, req_set: set) -> bool:
-        """True when field is absent from required list OR has 'null' in type union."""
-        if field_name not in req_set:
-            return True
-        fdef = field_props.get(field_name, {})
-        t = fdef.get('type')
-        return isinstance(t, list) and 'null' in t
-
     for entity in entities:
         model     = entity['model']
         model_def = defs.get(f'__{model}', defs.get(model, {}))
@@ -1958,7 +2023,7 @@ def validate_schema(schema: dict) -> None:
 
         if fk_prop in props:
             # Primary field is a FK (e.g. primary='room_type' → fk_prop='room_type_id')
-            if _is_optional_field(fk_prop, props, req_set):
+            if not field_always_has_value(fk_prop, props, req_set):
                 errors.append(
                     f"Entity '{model}': list primary field '{primary_field}' must be "
                     f"required (non-nullable). '{fk_prop}' is optional or nullable — "
@@ -1995,7 +2060,7 @@ def validate_schema(schema: dict) -> None:
                     if is_last:
                         if seg not in cursor_props:
                             break  # path error already caught by section 2c
-                        if _is_optional_field(seg, cursor_props, cursor_req):
+                        if not field_always_has_value(seg, cursor_props, cursor_req):
                             errors.append(
                                 f"Entity '{model}': list primary field '{primary_field}' "
                                 f"labelField path '{lf_path}': final field '{seg}' on "
@@ -2014,12 +2079,8 @@ def validate_schema(schema: dict) -> None:
                         cursor = rel_target
 
         elif primary_field in props:
-            # Primary field is a plain scalar (e.g. primary='name')
-            # A column with a default is non-nullable but not listed as
-            # required, so either one satisfies "always has a value".
-            _pf = props.get(primary_field, {})
-            _pf_nullable = isinstance(_pf.get('type'), list) and 'null' in _pf['type']
-            if _is_optional_field(primary_field, props, req_set) and not ('default' in _pf and not _pf_nullable):
+            # Primary field is a plain scalar (e.g. primary='name').
+            if not field_always_has_value(primary_field, props, req_set):
                 errors.append(
                     f"Entity '{model}': list primary field '{primary_field}' must be "
                     f"required (non-nullable)."
@@ -3244,9 +3305,7 @@ def validate_schema(schema: dict) -> None:
                     f"Definition '{price_owner}': x-payment field '{PAYMENT_PRICE_ID_FIELD}' must "
                     f"be of type 'string', got {got_type!r}."
                 )
-            # A column with a default is non-nullable but not listed as
-            # required, so either one satisfies "always has a value".
-            if PAYMENT_PRICE_ID_FIELD not in price_owner_required and 'default' not in price_def:
+            if not field_always_has_value(PAYMENT_PRICE_ID_FIELD, price_owner_props, price_owner_required):
                 errors.append(
                     f"Definition '{price_owner}': x-payment field '{PAYMENT_PRICE_ID_FIELD}' must "
                     f"be required (a non-nullable column) -- a record without it has nothing to charge."
@@ -3611,6 +3670,7 @@ def validate_schema(schema: dict) -> None:
     # x-create-inline
     # -----------------------------------------------------------------------
     errors.extend(_create_inline_errors(schema))
+    errors.extend(_child_custom_component_errors(schema))
 
     # -----------------------------------------------------------------------
     # x-version-of

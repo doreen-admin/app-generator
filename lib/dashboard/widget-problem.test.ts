@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   describeProblem,
+  duplicateLabelsProblem,
   findChartProblems,
+  findDuplicateLabels,
   findWidgetProblems,
   type CatalogEntity,
   type WidgetInput,
@@ -22,7 +24,7 @@ const catalog: CatalogEntity[] = [
       fields: [],
       allowed: ['title', 'status', 'done', 'points', 'owner_id', 'due_date', 'created_at'],
       kinds: { title: 'string', status: 'enum', done: 'boolean', points: 'number', owner_id: 'string', due_date: 'date', created_at: 'date' },
-      relations: { owner: 'name' },
+      relations: { owner: { field: 'name' } },
       enum_members: { status: ['open', 'closed'] },
       decimal_scales: {},
     },
@@ -147,10 +149,48 @@ describe('describeProblem', () => {
   it('has a distinct English sentence per code that names the setting and the fix', () => {
     const codes = ['noDataSources', 'dataSourceUnavailable', 'noPermission', 'unknownField', 'bucketNeedsDatetime',
       'lineNeedsBucket', 'stackNeedsSeries', 'timezoneNeedsDatetime', 'invalidFilterValue', 'invalidFilterOperator',
-      'malformedFilter', 'seriesSameAsGroup'] as const;
+      'malformedFilter', 'seriesSameAsGroup', 'duplicateLabels'] as const;
     const texts = codes.map((code) => describeProblem({ code, setting: null, params: { entity: 'task', field: 'status', kind: 'enum', value: 'x', mode: 'stacked', operator: '>' } }));
     expect(new Set(texts).size).toBe(codes.length);
     expect(describeProblem({ code: 'bucketNeedsDatetime', setting: 'group_by_bucket', params: { field: 'status', kind: 'enum' } }))
       .toBe("Field 'status' (enum) cannot be bucketed by time because it is not a date or time field. Choose a date or time field, or clear the time bucket.");
   });
 });
+
+// Issue #1462: distinct values that share a label.
+describe('findDuplicateLabels', () => {
+  it('returns each repeated label once, in order of first occurrence', () => {
+    expect(findDuplicateLabels(['B', 'A', 'B', 'C', 'A', 'B'])).toEqual(['B', 'A']);
+  });
+
+  it('is empty when every label is unique', () => {
+    expect(findDuplicateLabels(['Release 1.0 Regression', 'Release 1.0 Smoke', '(unspecified)'])).toEqual([]);
+  });
+
+  it('counts placeholders like any label', () => {
+    expect(findDuplicateLabels(['(unknown)', 'Alice', '(unknown)'])).toEqual(['(unknown)']);
+  });
+});
+
+describe('duplicateLabelsProblem', () => {
+  it('names the setting, the field and the repeated labels (at most three)', () => {
+    expect(duplicateLabelsProblem('task', 'series_field', 'owner_id', ['A', 'A', 'B', 'B', 'C', 'C', 'D', 'D'])).toEqual({
+      code: 'duplicateLabels',
+      setting: 'series_field',
+      params: { entity: 'task', field: 'owner_id', labels: 'A, B, C' },
+    });
+  });
+
+  it('is null for unique labels', () => {
+    expect(duplicateLabelsProblem('task', 'group_by_field', 'owner_id', ['A', 'B'])).toBeNull();
+  });
+
+  it('has an English sentence naming the field and the labels', () => {
+    const p = duplicateLabelsProblem('task', 'group_by_field', 'owner_id', ['Release 1.0 Regression', 'Release 1.0 Regression'])!;
+    expect(describeProblem(p)).toBe(
+      "Several values of 'owner_id' have the same label (Release 1.0 Regression), so the chart cannot tell them apart. "
+      + "Choose another field, or make the labels of 'owner_id' unique.",
+    );
+  });
+});
+

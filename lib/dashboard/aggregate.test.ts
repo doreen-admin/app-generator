@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import dayjs from 'dayjs';
 
 const m = vi.hoisted(() => ({
   ticketGroupBy: vi.fn(),
@@ -34,12 +35,30 @@ vi.mock('@/lib/organization/associated_internal', () => ({
 vi.mock('@/lib/self_only', () => ({ trySelfOnlyAdminBypass: m.trySelfOnlyAdminBypass }));
 vi.mock('./catalog', () => {
   const fields = [
-    { name: 'assignee_id', label: 'Assignee', kind: 'fk', fk_target: 'user', fk_label_field: 'name' },
+    { name: 'assignee_id', label: 'Assignee', kind: 'fk', fk_target: 'user', fk_label_parts: [{ path: 'name', kind: 'string' }] },
     { name: 'status', label: 'Status', kind: 'enum', enum_values: ['open', 'closed'] },
     { name: 'opened_at', label: 'Opened at', kind: 'datetime', datetime_format: 'date-time' },
+    { name: 'is_urgent', label: 'Urgent', kind: 'boolean' },
     // A labelField through a relation (Issue #1450), one and two levels deep.
-    { name: 'snapshot_id', label: 'Snapshot', kind: 'fk', fk_target: 'progress_snapshot', fk_label_field: 'test_plan.name' },
-    { name: 'run_id', label: 'Run', kind: 'fk', fk_target: 'progress_snapshot', fk_label_field: 'plan_case.case_version.title' },
+    { name: 'snapshot_id', label: 'Snapshot', kind: 'fk', fk_target: 'progress_snapshot', fk_label_parts: [{ path: 'test_plan.name', kind: 'string' }] },
+    { name: 'run_id', label: 'Run', kind: 'fk', fk_target: 'progress_snapshot', fk_label_parts: [{ path: 'plan_case.case_version.title', kind: 'string' }] },
+    // A list labelField (Issue #1464): the parts are composed as the list composes them.
+    {
+      name: 'capture_id', label: 'Capture', kind: 'fk', fk_target: 'progress_snapshot',
+      fk_label_parts: [{ path: 'test_plan.name', kind: 'string' }, { path: 'captured_at', kind: 'date-time' }],
+    },
+    {
+      name: 'seq_id', label: 'Seq', kind: 'fk', fk_target: 'progress_snapshot',
+      fk_label_parts: [{ path: 'test_plan.name', kind: 'string' }, { path: 'test_plan.code', kind: 'string' }, { path: 'seq', kind: 'integer' }],
+    },
+    {
+      name: 'state_id', label: 'State', kind: 'fk', fk_target: 'progress_snapshot',
+      fk_label_parts: [
+        { path: 'state', kind: 'enum', members: ['draft', 'final'] },
+        { path: 'tier', kind: 'integer', labels: ['free', 'pro'] },
+        { path: 'note', kind: 'string' },
+      ],
+    },
   ];
   // The list's buildFilter inputs, as dashboard_filter_spec generates them.
   const filter = {
@@ -49,7 +68,7 @@ vi.mock('./catalog', () => {
       id: 'string', title: 'string', status: 'enum', points: 'number', amount: 'decimal', is_urgent: 'boolean',
       opened_at: 'date', assignee_id: 'string', creator_id: 'string',
     },
-    relations: { assignee: 'name', creator: 'name', updater: 'name' },
+    relations: { assignee: { field: 'name' }, creator: { field: 'name' }, updater: { field: 'name' } },
     enum_members: { status: ['open', 'closed'] },
     decimal_scales: { amount: 2 },
   };
@@ -77,6 +96,7 @@ vi.mock('./access-scope', () => {
 
 import { aggregateForWidget } from './aggregate';
 import { aggregateForWidgetCore } from './aggregate-core';
+import { WidgetProblemError } from './widget-problem';
 
 const flags = (read: boolean) => ({ create: false, read, update: false, delete: false, import: false });
 function perms(opts: { general?: boolean; creator?: boolean; assignee?: boolean }) {
@@ -320,5 +340,262 @@ describe('foreign key labels through a relation', () => {
     m.userFindMany.mockResolvedValue([{ id: 'u1', name: 'Alice' }]);
     await aggregateForWidgetCore('api-user', 'ticket', 'assignee_id');
     expect(m.userFindMany.mock.calls[0][0].select).toEqual({ id: true, name: true });
+  });
+});
+
+// Issue #1464: a list labelField is read with one merged nested select and composed by the list's rules (one space
+// between parts, a date-time part through formatLabelValue, an integer enum part by its label). No 'name' fallback.
+describe('foreign key labels of several parts', () => {
+  it('composes a text part and a date-time part', async () => {
+    const at = new Date('2026-11-27T09:30:00Z');
+    m.ticketGroupBy.mockResolvedValue([{ capture_id: 's1', _count: { id: 4 } }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', test_plan: { name: 'Regression' }, captured_at: at }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'capture_id');
+    expect(m.snapshotFindMany.mock.calls[0][0].select).toEqual({
+      id: true, test_plan: { select: { name: true } }, captured_at: true,
+    });
+    expect(out).toEqual({ kind: 'single', data: [{ label: `Regression ${dayjs(at).format('YYYY-MM-DD HH:mm')}`, count: 4 }] });
+  });
+
+  it('merges two parts through the same relation into one nested select, and shows a number part', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ status: 'open', seq_id: 's1', _count: { id: 2 } }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', test_plan: { name: 'Plan', code: 'P-1' }, seq: 12 }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'status', 'seq_id');
+    expect(m.snapshotFindMany.mock.calls[0][0].select).toEqual({
+      id: true, test_plan: { select: { name: true, code: true } }, seq: true,
+    });
+    expect(out).toEqual({ kind: 'multi', categories: ['open'], series: [{ label: 'Plan P-1 12', data: [2] }] });
+  });
+
+  it('shows an enum part by its stored value and an integer enum part by its label; an empty part keeps its space', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ state_id: 's1', _count: { id: 1 } }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', state: 'final', tier: 1, note: null }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'state_id');
+    expect(out).toEqual({ kind: 'single', data: [{ label: 'final pro ', count: 1 }] });
+  });
+
+  it('shows (unnamed) when every part is empty', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ capture_id: 's1', _count: { id: 1 } }]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', test_plan: null, captured_at: null }]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'capture_id');
+    expect(out).toEqual({ kind: 'single', data: [{ label: '(unnamed)', count: 1 }] });
+  });
+
+  it('reports two targets whose composed labels are the same (Issue #1462)', async () => {
+    const at = new Date('2026-11-27T09:30:00Z');
+    m.ticketGroupBy.mockResolvedValue([
+      { capture_id: 's1', _count: { id: 1 } },
+      { capture_id: 's2', _count: { id: 1 } },
+    ]);
+    m.snapshotFindMany.mockResolvedValue([
+      { id: 's1', test_plan: { name: 'Regression' }, captured_at: at },
+      // Ten seconds later: the label shows minutes, so both read the same.
+      { id: 's2', test_plan: { name: 'Regression' }, captured_at: new Date(at.getTime() + 10_000) },
+    ]);
+    let problem: unknown;
+    try {
+      await aggregateForWidgetCore('api-user', 'ticket', 'capture_id');
+    } catch (e) {
+      problem = e instanceof WidgetProblemError ? e.problem : e;
+    }
+    expect(problem).toMatchObject({
+      code: 'duplicateLabels', setting: 'group_by_field',
+      params: { field: 'capture_id', labels: `Regression ${dayjs(at).format('YYYY-MM-DD HH:mm')}` },
+    });
+  });
+});
+
+// Issue #1462: two distinct values with the same label would be drawn as one band (bars on top of each other, the
+// tooltip reading another category's numbers). The aggregate reports a `duplicateLabels` problem instead.
+describe('duplicate labels', () => {
+  const coreProblem = async (...args: Parameters<typeof aggregateForWidget>) => {
+    try {
+      await aggregateForWidgetCore('api-user', ...args);
+    } catch (e) {
+      if (e instanceof WidgetProblemError) return e.problem;
+      throw e;
+    }
+    throw new Error('expected a WidgetProblemError');
+  };
+  // Two snapshots of the same test plan: two ids, one label.
+  const twoSnapshotsOnePlan = [
+    { id: 's1', test_plan: { name: 'Release 1.0 Regression' } },
+    { id: 's2', test_plan: { name: 'Release 1.0 Regression' } },
+    { id: 's3', test_plan: { name: 'Release 1.0 Smoke' } },
+  ];
+
+  it('single series: a repeated category label is a problem on the group-by field', async () => {
+    m.ticketGroupBy.mockResolvedValue([
+      { snapshot_id: 's1', _count: { id: 26 } },
+      { snapshot_id: 's2', _count: { id: 6 } },
+      { snapshot_id: 's3', _count: { id: 32 } },
+    ]);
+    m.snapshotFindMany.mockResolvedValue(twoSnapshotsOnePlan);
+    expect(await coreProblem('ticket', 'snapshot_id')).toEqual({
+      code: 'duplicateLabels',
+      setting: 'group_by_field',
+      params: { entity: 'ticket', field: 'snapshot_id', labels: 'Release 1.0 Regression' },
+    });
+  });
+
+  it('the Server Action returns the same problem as data', async () => {
+    m.ticketGroupBy.mockResolvedValue([
+      { snapshot_id: 's1', _count: { id: 1 } },
+      { snapshot_id: 's2', _count: { id: 1 } },
+    ]);
+    m.snapshotFindMany.mockResolvedValue(twoSnapshotsOnePlan);
+    const result = await aggregateForWidget('ticket', 'snapshot_id');
+    expect(result).toEqual({
+      ok: false,
+      problem: {
+        code: 'duplicateLabels',
+        setting: 'group_by_field',
+        params: { entity: 'ticket', field: 'snapshot_id', labels: 'Release 1.0 Regression' },
+      },
+    });
+  });
+
+  it('multi series: a repeated category label is a problem on the group-by field', async () => {
+    m.ticketGroupBy.mockResolvedValue([
+      { snapshot_id: 's1', status: 0, _count: { id: 1 } },
+      { snapshot_id: 's2', status: 1, _count: { id: 1 } },
+    ]);
+    m.snapshotFindMany.mockResolvedValue(twoSnapshotsOnePlan);
+    expect(await coreProblem('ticket', 'snapshot_id', 'status')).toMatchObject({
+      code: 'duplicateLabels', setting: 'group_by_field', params: { field: 'snapshot_id' },
+    });
+  });
+
+  it('multi series: a repeated series label is a problem on the series field', async () => {
+    m.ticketGroupBy.mockResolvedValue([
+      { status: 0, snapshot_id: 's1', _count: { id: 1 } },
+      { status: 0, snapshot_id: 's2', _count: { id: 1 } },
+    ]);
+    m.snapshotFindMany.mockResolvedValue(twoSnapshotsOnePlan);
+    expect(await coreProblem('ticket', 'status', 'snapshot_id')).toEqual({
+      code: 'duplicateLabels',
+      setting: 'series_field',
+      params: { entity: 'ticket', field: 'snapshot_id', labels: 'Release 1.0 Regression' },
+    });
+  });
+
+  it('bucketed multi series: a repeated series label is a problem on the series field', async () => {
+    m.ticketFindMany.mockResolvedValue([
+      { opened_at: new Date('2026-03-04T00:00:00Z'), snapshot_id: 's1' },
+      { opened_at: new Date('2026-03-05T00:00:00Z'), snapshot_id: 's2' },
+    ]);
+    m.snapshotFindMany.mockResolvedValue(twoSnapshotsOnePlan);
+    expect(await coreProblem('ticket', 'opened_at', 'snapshot_id', undefined, 'month')).toMatchObject({
+      code: 'duplicateLabels', setting: 'series_field', params: { field: 'snapshot_id' },
+    });
+  });
+
+  it('several ids that all read (unknown) are a problem too', async () => {
+    m.ticketGroupBy.mockResolvedValue([
+      { assignee_id: 'gone-1', _count: { id: 1 } },
+      { assignee_id: 'gone-2', _count: { id: 1 } },
+    ]);
+    m.userFindMany.mockResolvedValue([]);
+    expect(await coreProblem('ticket', 'assignee_id')).toMatchObject({
+      code: 'duplicateLabels', params: { labels: '(unknown)' },
+    });
+  });
+
+  it('several ids that all read (unnamed) are a problem too', async () => {
+    m.ticketGroupBy.mockResolvedValue([
+      { snapshot_id: 's1', _count: { id: 1 } },
+      { snapshot_id: 's2', _count: { id: 1 } },
+    ]);
+    m.snapshotFindMany.mockResolvedValue([{ id: 's1', test_plan: null }, { id: 's2', test_plan: null }]);
+    expect(await coreProblem('ticket', 'snapshot_id')).toMatchObject({
+      code: 'duplicateLabels', params: { labels: '(unnamed)' },
+    });
+  });
+
+  it('names at most three repeated labels', async () => {
+    const ids = ['a', 'b', 'c', 'd'].flatMap((l) => [`${l}1`, `${l}2`]);
+    m.ticketGroupBy.mockResolvedValue(ids.map((id) => ({ assignee_id: id, _count: { id: 1 } })));
+    m.userFindMany.mockResolvedValue(ids.map((id) => ({ id, name: id[0].toUpperCase() })));
+    expect(await coreProblem('ticket', 'assignee_id')).toMatchObject({ params: { labels: 'A, B, C' } });
+  });
+
+  it('distinct labels and one (unspecified) are drawn', async () => {
+    m.ticketGroupBy.mockResolvedValue([
+      { snapshot_id: 's1', _count: { id: 26 } },
+      { snapshot_id: 's3', _count: { id: 6 } },
+      { snapshot_id: null, _count: { id: 2 } },
+    ]);
+    m.snapshotFindMany.mockResolvedValue(twoSnapshotsOnePlan);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'snapshot_id');
+    expect(out).toEqual({
+      kind: 'single',
+      data: [
+        { label: 'Release 1.0 Regression', count: 26 },
+        { label: 'Release 1.0 Smoke', count: 6 },
+        { label: '(unspecified)', count: 2 },
+      ],
+    });
+  });
+
+  it('a nullable boolean labels null (unspecified), not a second No', async () => {
+    m.ticketGroupBy.mockResolvedValue([
+      { is_urgent: true, _count: { id: 1 } },
+      { is_urgent: false, _count: { id: 2 } },
+      { is_urgent: null, _count: { id: 3 } },
+    ]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'is_urgent');
+    expect(out).toEqual({
+      kind: 'single',
+      data: [{ label: 'Yes', count: 1 }, { label: 'No', count: 2 }, { label: '(unspecified)', count: 3 }],
+    });
+  });
+
+  // Prisma returns a new Date object per row; equal instants are one value, not two with the same label.
+  it('equal timestamps in a bucketed series are one series', async () => {
+    m.ticketFindMany.mockResolvedValue([
+      { opened_at: new Date('2026-03-04T00:00:00Z'), status: 0, closed_at: undefined },
+      { opened_at: new Date('2026-03-05T00:00:00Z'), status: 0 },
+    ]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'opened_at', 'status', undefined, 'month');
+    expect(out).toMatchObject({ kind: 'multi', series: [{ label: 'open', data: [2] }] });
+  });
+
+  it('a timestamp category of a two-field group-by finds its counts', async () => {
+    const at = '2026-03-04T10:00:00.000Z';
+    m.ticketGroupBy.mockResolvedValue([
+      { status: 0, opened_at: new Date(at), _count: { id: 4 } },
+      { status: 1, opened_at: new Date(at), _count: { id: 5 } },
+    ]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'status', 'opened_at');
+    expect(out).toMatchObject({ kind: 'multi', categories: ['open', 'closed'], series: [{ data: [4, 5] }] });
+    expect((out as { series: unknown[] }).series).toHaveLength(1);
+  });
+
+  // A date-time label is String(date), without milliseconds: two instants in the same second are two values with one
+  // label, so the widget reports the problem rather than showing milliseconds.
+  it('date-time values in the same second are a duplicate-label problem', async () => {
+    m.ticketGroupBy.mockResolvedValue([
+      { opened_at: new Date('2026-03-04T10:00:00.100Z'), _count: { id: 1 } },
+      { opened_at: new Date('2026-03-04T10:00:00.200Z'), _count: { id: 2 } },
+    ]);
+    expect(await coreProblem('ticket', 'opened_at')).toEqual({
+      code: 'duplicateLabels',
+      setting: 'group_by_field',
+      params: { entity: 'ticket', field: 'opened_at', labels: String(new Date('2026-03-04T10:00:00.100Z')) },
+    });
+  });
+
+  it('date-time values in different seconds are labelled without milliseconds', async () => {
+    const first = new Date('2026-03-04T10:00:00.100Z');
+    const second = new Date('2026-03-04T10:00:01.100Z');
+    m.ticketGroupBy.mockResolvedValue([
+      { opened_at: first, _count: { id: 1 } },
+      { opened_at: second, _count: { id: 2 } },
+    ]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'opened_at');
+    expect(out).toEqual({
+      kind: 'single',
+      data: [{ label: String(first), count: 1 }, { label: String(second), count: 2 }],
+    });
   });
 });

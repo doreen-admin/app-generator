@@ -13,7 +13,9 @@ import { useEntityCapabilities } from '@/lib/{{ parent }}/use_entity_capabilitie
 import { useEntityApprovalActions } from '@/lib/{{ parent }}/use_entity_approval_actions';
 {% endif %}
 {% if has_grid_children %}
+{% if has_generated_view_grid %}
 import FieldsViewGrid from '@/components/_standard/FieldsViewGrid';
+{% endif %}
 {% if col_fn_names %}
 import { {{ col_fn_names | join(', ') }} } from '../{{ parent }}/column_def';
 {% endif %}

@@ -188,6 +188,12 @@ generated_marks = {
     # fresh one.
     "x-bridge": ("lib/sx_order/service.ts", "await tx.sx_memoable.update({"),
     "x-bridge (split)": ("app/api/sx_split/[id]/actions/split/route.ts", "await tx.sx_memoable.create({ data: {} })"),
+    # x-custom-component with a `view` target on a child array property (Issue #1465): the view page
+    # draws the hand-written component (custom_components/) instead of the generated grid.
+    "x-custom-component view (x-bridge child)": ("components/sx_order/FormView.tsx", "<SxPlacementsView"),
+    "x-custom-component view (embedded child)": ("components/sx_account/FormView.tsx", "<SxContactsView"),
+    # An x-bridge child's own foreign key (Issue #1466): the delete check reads it through the bridge row.
+    "x-bridge child FK (delete check)": ("lib/sx_order/service.ts", "..._row.sx_placementable.sx_placements.flatMap("),
 }
 for key, (path, mark) in generated_marks.items():
     try:

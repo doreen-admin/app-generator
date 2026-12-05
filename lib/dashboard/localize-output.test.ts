@@ -10,7 +10,7 @@ const tr: LabelTranslators = {
 const boolField: DashboardField = { name: 'done', label: 'Done', kind: 'boolean' };
 const enumField: DashboardField = { name: 'status', label: 'Status', kind: 'enum', enum_values: ['InProgress', 'Done'], enum_namespace: 'TaskStatus' };
 const plainEnum: DashboardField = { name: 'p', label: 'P', kind: 'enum', enum_values: ['a'] };
-const fkField: DashboardField = { name: 'owner_id', label: 'Owner', kind: 'fk', fk_target: 'user', fk_label_field: 'name' };
+const fkField: DashboardField = { name: 'owner_id', label: 'Owner', kind: 'fk', fk_target: 'user', fk_label_parts: [{ path: 'name', kind: 'string' }] };
 
 describe('localizeLabel', () => {
   it('lowers only the first character for the option key', () => {

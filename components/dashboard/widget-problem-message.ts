@@ -35,7 +35,7 @@ export function useProblemMessage() {
   const tk = useTranslations('DashboardWidgetEditor.fieldKind');
 
   return useCallback((problem: WidgetProblem, where = ''): string => {
-    const { entity, field, kind, value, mode, operator } = problem.params;
+    const { entity, field, kind, value, mode, operator, labels } = problem.params;
     const entityLabel = (name: string) => {
       const key = camelCase(name);
       return te.has?.(key) ? te(key) : findDashboardEntity(name)?.label ?? name;
@@ -57,6 +57,7 @@ export function useProblemMessage() {
       value: value ?? '',
       mode: mode ?? '',
       operator: operator ?? '',
+      labels: labels ?? '',
     });
   }, [t, te, tf, tk]);
 }

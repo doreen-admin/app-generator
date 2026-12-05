@@ -741,7 +741,38 @@ def _build_standalone_raw(
             raw.setdefault("properties", {}).update(value)
             continue
         raw[key] = value
+    _drop_fk_relation_embeds(raw)
     return raw
+
+
+def _drop_fk_relation_embeds(raw: dict) -> None:
+    """Remove from a standalone entity the relation entries its own foreign keys already give.
+
+    A standalone entity (an embedded or x-bridge child) keeps every entry in one
+    `properties` map, where the generator reads each one as a column. A relation
+    entry (`placed_step: {$ref: ...}`) next to its foreign key column with
+    `x-relationship` (`placed_step_id`) is the usual declaration, but the FK already
+    yields the relation (its include, its label, its type `placed_step?: Target`), so
+    the entry would become a second, untyped `placed_step` column of the child: a
+    duplicate property in the parent's types, a grid column, a required row field and
+    a value written to Prisma (Issue #1466). The entry is dropped, with its name in
+    `required` (the FK column's own nullability already decides that).
+
+    Only a many-to-one foreign key: a one-to-one relation entry (for example a
+    self-reference `reversal_of` beside `reversal_of_id`) keeps its own meaning.
+    """
+    props = raw.get("properties") or {}
+    dropped = [
+        name for name, defn in props.items()
+        if isinstance(defn, dict) and "$ref" in defn and not defn.get("type")
+        and isinstance(props.get(f"{name}_id"), dict)
+        and isinstance(props[f"{name}_id"].get("x-relationship"), dict)
+        and props[f"{name}_id"]["x-relationship"].get("type", "many-to-one") == "many-to-one"
+    ]
+    for name in dropped:
+        del props[name]
+    if dropped and raw.get("required"):
+        raw["required"] = [n for n in raw["required"] if n not in dropped]
 
 
 def build_intermediate_schema(

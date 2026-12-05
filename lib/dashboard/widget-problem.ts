@@ -33,7 +33,8 @@ export type ProblemCode =
   | 'invalidFilterValue'  // a filter condition's value does not fit its field
   | 'invalidFilterOperator' // a filter condition's operator does not apply to its field
   | 'malformedFilter'     // filter_conditions is not a list of conditions
-  | 'seriesSameAsGroup';  // the series splits by the field already grouped on
+  | 'seriesSameAsGroup'   // the series splits by the field already grouped on
+  | 'duplicateLabels';    // distinct values of the group-by / series field share a label (found in the data)
 
 export interface WidgetProblem {
   code: ProblemCode;
@@ -142,9 +143,43 @@ export function findChartProblems(widget: WidgetInput): WidgetProblem[] {
   return problems;
 }
 
+/** At most this many repeated labels are named in a `duplicateLabels` problem. */
+export const MAX_DUPLICATE_LABELS_NAMED = 3;
+
+/**
+ * The labels that occur more than once, in order of first occurrence. `labels` holds one label per distinct raw value
+ * of a field (category or series), so a repeat means two different values would be drawn as one (Issue #1462). The
+ * placeholders count too: several ids that all read '(unknown)' or '(unnamed)' would be merged the same way.
+ */
+export function findDuplicateLabels(labels: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const label of labels) {
+    if (seen.has(label)) repeated.add(label);
+    else seen.add(label);
+  }
+  return [...repeated];
+}
+
+/** The `duplicateLabels` problem of a field whose labels repeat, or null when they are unique. */
+export function duplicateLabelsProblem(
+  entityName: string,
+  setting: 'group_by_field' | 'series_field',
+  fieldName: string,
+  labels: readonly string[],
+): WidgetProblem | null {
+  const repeated = findDuplicateLabels(labels);
+  if (repeated.length === 0) return null;
+  return problem('duplicateLabels', setting, {
+    entity: entityName,
+    field: fieldName,
+    labels: repeated.slice(0, MAX_DUPLICATE_LABELS_NAMED).join(', '),
+  });
+}
+
 /** English text for callers that have no translations (the REST response, the thrown fallback). */
 export function describeProblem(p: WidgetProblem): string {
-  const { entity = '', field = '', kind = '', value = '', mode = '', operator = '' } = p.params;
+  const { entity = '', field = '', kind = '', value = '', mode = '', operator = '', labels = '' } = p.params;
   switch (p.code) {
     case 'noDataSources': return 'No entity is enabled for dashboards (x-display.dashboard: true), so there is no data source to chart.';
     case 'dataSourceUnavailable': return `Data source '${entity}' is not available for dashboards. Choose another data source.`;
@@ -158,6 +193,7 @@ export function describeProblem(p: WidgetProblem): string {
     case 'invalidFilterOperator': return `Filter operator '${operator}' does not apply to the field '${field}' (${kind}). Use another operator or remove the condition.`;
     case 'malformedFilter': return `filter_conditions must be a list of at most ${MAX_FILTER_CONDITIONS} conditions { field, operator?, value }.`;
     case 'seriesSameAsGroup': return `Series field '${field}' is the same as the group-by field. Choose a different series field.`;
+    case 'duplicateLabels': return `Several values of '${field}' have the same label (${labels}), so the chart cannot tell them apart. Choose another field, or make the labels of '${field}' unique.`;
   }
 }
 

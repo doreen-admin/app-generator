@@ -16,6 +16,8 @@ copy it is pointed at and never on the repository's own schema files:
     before generate-code so the write-once test-helper hook stub is not written over it, and
   * lib/<entity>/virtual_resolvers.ts <- custom_virtual_resolvers/<entity>.ts, placed
     before generate-code so the write-once virtual-column resolver stub is not written over it, and
+  * components/<entity>/<file>.tsx <- custom_components/<entity>/<file>.tsx, the hand-written
+    components an `x-custom-component` names (never written by generate-code), and
   * lib/scheduled-tasks/<task_id>/service_scheduled_handler.ts <- scheduled_task_handlers/<task_id>.ts,
     placed before generate-code so the write-once handler stub is not written over it, and
     a top-level x-scheduled-tasks list or x-state-machines map (each added to the default schema
@@ -117,6 +119,17 @@ def compose_custom_virtual_resolvers(fixture_dir: Path, app_dir: Path) -> None:
         target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
 
 
+def compose_custom_components(fixture_dir: Path, app_dir: Path) -> None:
+    # Optional: custom_components/<entity>/<file>.tsx is a hand-written component an
+    # `x-custom-component` names (components/<entity>/<file>.tsx). generate-code imports it
+    # and never writes it, so the copy must hold it before the build.
+    root = fixture_dir / "custom_components"
+    for source in sorted(root.glob("*/*.tsx")):
+        target = app_dir / "components" / source.relative_to(root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def compose_scheduled_task_handlers(fixture_dir: Path, app_dir: Path) -> None:
     # Optional: scheduled_task_handlers/<task_id>.ts replaces the write-once handler stub of that
     # task, placed before generate-code so the stub is not written over it.
@@ -137,6 +150,7 @@ def main(argv: list[str]) -> int:
     compose_custom_helper(fixture_dir, app_dir)
     compose_custom_virtual_resolvers(fixture_dir, app_dir)
     compose_scheduled_task_handlers(fixture_dir, app_dir)
+    compose_custom_components(fixture_dir, app_dir)
     return 0
 
 

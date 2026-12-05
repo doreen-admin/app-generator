@@ -339,3 +339,54 @@ def test_json_default_that_is_not_json_is_a_divergence(tmp_path):
     ), encoding="utf-8")
     with pytest.raises(SchemaDivergenceError, match="Json @default is not valid JSON"):
         derive_property(parse_prisma_schema(path)["widget"], "data", {})
+
+
+# ---------------------------------------------------------------------------
+# Issue #1463: a NOT NULL column with a dynamic Prisma default carries the
+# internal `_prisma_dynamic_default` marker (it has no `default:` and is not
+# in `required`), so the validator can still tell it never holds null.
+# ---------------------------------------------------------------------------
+
+DYNAMIC_DEFAULT_PRISMA_FIXTURE = dedent(
+    """
+    model snapshot {
+      id          String    @id @default(cuid())
+      captured_at DateTime  @default(now()) @db.Timestamptz(0)
+      reviewed_at DateTime? @default(now()) @db.Timestamptz(0)
+      label       String    @default("x")
+    }
+    """
+)
+
+
+@pytest.fixture()
+def dynamic_default_models(tmp_path):
+    path = tmp_path / "schema.prisma"
+    path.write_text(DYNAMIC_DEFAULT_PRISMA_FIXTURE, encoding="utf-8")
+    return parse_prisma_schema(path)
+
+
+def test_not_null_dynamic_default_gets_marker(dynamic_default_models):
+    prop = derive_property(dynamic_default_models["snapshot"], "captured_at", {})
+    assert prop["_prisma_dynamic_default"] is True
+    assert "default" not in prop
+
+
+def test_nullable_dynamic_default_gets_no_marker(dynamic_default_models):
+    prop = derive_property(dynamic_default_models["snapshot"], "reviewed_at", {})
+    assert "_prisma_dynamic_default" not in prop
+    assert prop["type"] == ["string", "null"]
+
+
+def test_static_default_gets_no_marker(dynamic_default_models):
+    prop = derive_property(dynamic_default_models["snapshot"], "label", {})
+    assert "_prisma_dynamic_default" not in prop
+    assert prop["default"] == "x"
+
+
+def test_dynamic_default_column_stays_out_of_required(dynamic_default_models):
+    raw = derive_raw_entity(
+        dynamic_default_models["snapshot"],
+        {"captured_at": {}, "reviewed_at": {}, "label": {}},
+    )
+    assert raw["required"] == ["id"]

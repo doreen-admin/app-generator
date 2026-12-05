@@ -119,6 +119,7 @@ def resolve_label_paths(label_field, target: str, schema: dict) -> list[dict]:
         final_is_number = False
         final_enum_labels = None
         final_is_string_enum = False
+        final_prop: dict = {}
 
         for i, seg in enumerate(segments):
             cursor_props = _entity_props(cursor_entity, schema)
@@ -177,9 +178,63 @@ def resolve_label_paths(label_field, target: str, schema: dict) -> list[dict]:
             'final_is_number': final_is_number,
             'final_enum_labels': final_enum_labels,
             'final_is_string_enum': final_is_string_enum,
+            'final_prop': final_prop,
             'relation_chain': relation_chain,
         })
     return out
+
+
+def _label_part_kind(path: str, target: str, prop: dict) -> dict:
+    """The kind of one labelField part (Issue #1464), from its JSON-schema
+    property: how the label shows the column (_path_expression) and how a
+    filter token and a sort read it (lib/_label_parts.ts `LabelPart`).
+
+    Raises ValueError for a column the list filter and sort cannot read
+    (a Json or binary column, an object or array).
+    """
+    actual = prop.get('type')
+    if isinstance(actual, list):
+        actual = next((t for t in actual if t != 'null'), None)
+    fmt = prop.get('format')
+    if prop.get('_prisma_json_type') or actual in ('object', 'array') or fmt in ('binary', 'byte'):
+        raise ValueError(
+            f"labelField part '{path}' on target '{target}' is a {actual or 'JSON'} column; a label part must be "
+            "a text, enum, number, decimal, boolean, date, date-time or time column (a list cannot filter or "
+            "sort by it)."
+        )
+    if fmt in _DATE_FORMATS:
+        return {'kind': fmt}
+    if prop.get('_prisma_decimal_type'):
+        return {'kind': 'decimal'}
+    if actual == 'boolean':
+        return {'kind': 'boolean'}
+    if actual == 'integer':
+        labels = _string_enum_labels(prop.get('enum'))
+        return {'kind': 'integer', 'labels': labels} if labels else {'kind': 'integer'}
+    if actual == 'number':
+        return {'kind': 'number'}
+    if isinstance(prop.get('enum'), list):
+        return {'kind': 'enum', 'members': [str(v) for v in prop['enum']]}
+    return {'kind': 'string'}
+
+
+def label_parts(label_field, target: str, schema: dict, *, fallback_field: str = 'name') -> list[dict]:
+    """One entry per path of `label_field`, in order (Issue #1464):
+    `{'path': 'test_plan.name', 'kind': 'string'}`, plus `members` for a
+    string enum and `labels` for an integer enum with labels. The runtime
+    counterpart is `LabelPart` in lib/_label_parts.ts: the list filters and
+    sorts a relation display column by these parts, and the dashboard composes
+    an FK's category label from them.
+
+    Raises ValueError for an unknown segment (resolve_label_paths) and for a
+    part kind the list cannot filter or sort by (_label_part_kind).
+    """
+    if not _normalize_paths(label_field):
+        label_field = fallback_field
+    return [
+        {'path': r['path'], **_label_part_kind(r['path'], target, r['final_prop'] or {})}
+        for r in resolve_label_paths(label_field, target, schema)
+    ]
 
 
 def _path_expression(

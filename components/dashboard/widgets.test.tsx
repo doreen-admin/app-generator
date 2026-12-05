@@ -117,7 +117,7 @@ describe('dashboard widget editor', () => {
     const fields = [
       { name: 'status', label: 'Status', kind: 'enum', enum_values: ['open'] },
       { name: 'created_at', label: 'Created At', kind: 'datetime', datetime_format: 'date-time' },
-      { name: 'owner_id', label: 'Owner', kind: 'fk', fk_target: 'user', fk_label_field: 'name' },
+      { name: 'owner_id', label: 'Owner', kind: 'fk', fk_target: 'user', fk_label_parts: [{ path: 'name', kind: 'string' }] },
     ];
     const statusFilter = {
       fields: [{ key: 'status', label: 'Status', kind: 'enum', options: ['open'] }],
@@ -208,7 +208,7 @@ describe('dashboard widget editor', () => {
       ],
       allowed: ['title', 'status', 'points', 'due_on', 'done', 'owner_id'],
       kinds: { title: 'string', status: 'enum', points: 'number', due_on: 'date', done: 'boolean', owner_id: 'string' },
-      relations: { owner: 'name' },
+      relations: { owner: { field: 'name' } },
       enum_members: { status: ['open', 'closed'] },
       decimal_scales: {},
     };

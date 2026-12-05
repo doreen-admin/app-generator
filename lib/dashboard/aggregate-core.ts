@@ -5,9 +5,10 @@
 import prisma from '@/lib/prisma';
 import { DASHBOARDABLE_ENTITIES, findDashboardEntity, findDashboardField, DashboardField } from './catalog';
 import { requireDashboardReadScope, tryDashboardReadScope, combineWhere } from './access-where';
-import { findWidgetProblems, WidgetProblemError, type WidgetInput } from './widget-problem';
+import { duplicateLabelsProblem, findWidgetProblems, WidgetProblemError, type WidgetInput } from './widget-problem';
 import { conditionClauses, parseFilterConditions, EMPTY_FILTER_SPEC, type FilterCondition } from './filter-conditions';
 import { DEFAULT_TIMEZONE, type Timezone } from '@/lib/_timezone';
+import { labelSelect, renderLabel } from '@/lib/_label_parts';
 import {
   truncateToBucket,
   formatBucketKey,
@@ -38,50 +39,45 @@ function getModelClient(name: string): AnyPrismaModel {
   return client;
 }
 
+// A key that is equal for equal raw values. Prisma returns a new Date object per row, so `includes` / `===` on the raw
+// value would keep every timestamp apart. A Date is keyed by its ISO string, which keeps the milliseconds, so two
+// instants in the same second stay two values. The key is internal: labels use `String(value)` (no milliseconds), so
+// such two values share a label and the widget reports `duplicateLabels`.
+function rawKey(raw: unknown): string {
+  if (raw == null) return '\u0000null';
+  return raw instanceof Date ? raw.toISOString() : String(raw);
+}
+
 async function buildLabelMap(
   field: DashboardField,
   rawValues: unknown[],
   userId: string,
 ): Promise<Map<string, string>> {
   if (field.kind === 'boolean') {
-    return new Map(rawValues.map((v) => [String(v), v ? 'Yes' : 'No']));
+    return new Map(rawValues.map((v) => [rawKey(v), v ? 'Yes' : 'No']));
   }
   if (field.kind === 'enum') {
     return new Map(
       rawValues.map((v) => {
         const idx = v as number;
-        return [String(v), field.enum_values[idx] ?? String(idx)];
+        return [rawKey(v), field.enum_values[idx] ?? String(idx)];
       }),
     );
   }
   if (field.kind === 'number' || field.kind === 'datetime') {
-    return new Map(rawValues.map((v) => [String(v), String(v)]));
+    return new Map(rawValues.map((v) => [rawKey(v), String(v)]));
   }
   const ids = rawValues.filter((v): v is string => typeof v === 'string' && v.length > 0);
   return lookupFkLabels(field, ids, userId);
 }
 
-// A labelField may be a dotted path through relations (`test_plan.name`, Issue #1450). Prisma takes no dotted key in
-// `select`, so the path becomes a nested select: 'name' -> { name: true },
-// 'test_plan.name' -> { test_plan: { select: { name: true } } }.
-export function buildLabelSelect(path: string): Record<string, unknown> {
-  const parts = path.split('.');
-  let select: Record<string, unknown> = { [parts[parts.length - 1]]: true };
-  for (let i = parts.length - 2; i >= 0; i--) select = { [parts[i]]: { select } };
-  return select;
-}
-
-// Follows the path through the row; a relation that is not set (null) at any step gives undefined.
-export function readLabelPath(row: Record<string, unknown>, path: string): unknown {
-  return path.split('.').reduce<unknown>(
-    (cur, key) => (cur != null && typeof cur === 'object' ? (cur as Record<string, unknown>)[key] : undefined),
-    row,
-  );
-}
-
 // FK labels come from the target entity, so the target's read permission and row scope apply too.
 // A target the viewer cannot read yields no labels (the caller shows '(unknown)'). The entities a dotted labelField
 // passes through are not checked again: the label reads as it does in the entity's lists and forms.
+// The label is composed from the labelField's parts (one path, or a list of paths, each possibly dotted: Issue #1450,
+// #1464) by the rules the list uses (renderLabel), so a category reads as the FK column does in the list. A row whose
+// parts are all empty is '(unnamed)'. Two targets with the same composed label are reported by the caller
+// (assertUniqueLabels, Issue #1462).
 async function lookupFkLabels(
   field: Extract<DashboardField, { kind: 'fk' }>,
   ids: string[],
@@ -93,18 +89,36 @@ async function lookupFkLabels(
   if (!targetAccess) return map;
   const targets = await getModelClient(field.fk_target).findMany({
     where: combineWhere(targetAccess, { id: { in: ids } }),
-    select: { ...buildLabelSelect(field.fk_label_field), id: true },
+    select: { ...labelSelect(field.fk_label_parts), id: true },
   });
   for (const t of targets as Array<Record<string, unknown>>) {
-    const label = readLabelPath(t, field.fk_label_field);
-    map.set(String(t.id), label == null ? '(unnamed)' : String(label));
+    map.set(String(t.id), renderLabel(t, field.fk_label_parts) ?? '(unnamed)');
   }
   return map;
 }
 
+// The distinct raw values in order of first occurrence.
+function distinctRaw(values: unknown[]): unknown[] {
+  const byKey = new Map<string, unknown>();
+  for (const v of values) if (!byKey.has(rawKey(v))) byKey.set(rawKey(v), v);
+  return [...byKey.values()];
+}
+
+// Issue #1462: `labels` has one entry per distinct raw value. If two values share a label the chart would draw them as
+// one, with wrong numbers, so the widget reports a problem instead.
+function assertUniqueLabels(
+  entityName: string,
+  setting: 'group_by_field' | 'series_field',
+  field: DashboardField,
+  labels: string[],
+): void {
+  const problem = duplicateLabelsProblem(entityName, setting, field.name, labels);
+  if (problem) throw new WidgetProblemError(problem);
+}
+
 function applyLabel(labelMap: Map<string, string>, raw: unknown, field: DashboardField): string {
   if (raw == null) return '(unspecified)';
-  return labelMap.get(String(raw)) ?? (field.kind === 'fk' ? '(unknown)' : String(raw));
+  return labelMap.get(rawKey(raw)) ?? (field.kind === 'fk' ? '(unknown)' : String(raw));
 }
 
 // Fetch all rows and group by timestamp bucket in TypeScript (no raw SQL).
@@ -128,12 +142,14 @@ async function aggregateBucketSingle(
   }
 
   const sorted = [...counts.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const data = sorted.map(([key, count]) => ({
+    label: key === '(unspecified)' ? key : formatBucketKey(key, bucket),
+    count,
+  }));
+  assertUniqueLabels(entityName, 'group_by_field', field, data.map((d) => d.label));
   return {
     kind: 'single',
-    data: sorted.map(([key, count]) => ({
-      label: key === '(unspecified)' ? key : formatBucketKey(key, bucket),
-      count,
-    })),
+    data,
     ...(zone !== DEFAULT_TIMEZONE ? { timezone: zone } : {}),
   };
 }
@@ -156,13 +172,11 @@ async function aggregateBucketMultiSeries(
   // Accumulate (bucketKey, seriesKey) → count
   const counts = new Map<string, Map<string, number>>();
   const bucketOrder: string[] = [];
-  const rawSerVals: unknown[] = [];
 
   for (const row of rows) {
     const tsVal = row[catField.name];
     const bucketKey = bucketKeyOf(tsVal, bucket, zone);
-    const serVal = row[serField.name];
-    const serKey = String(serVal ?? '');
+    const serKey = rawKey(row[serField.name]);
 
     if (!counts.has(bucketKey)) {
       counts.set(bucketKey, new Map());
@@ -170,18 +184,19 @@ async function aggregateBucketMultiSeries(
     }
     const inner = counts.get(bucketKey)!;
     inner.set(serKey, (inner.get(serKey) ?? 0) + 1);
-
-    if (!rawSerVals.includes(serVal)) rawSerVals.push(serVal);
   }
+  const rawSerVals = distinctRaw(rows.map((r) => r[serField.name]));
 
   bucketOrder.sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   const categories = bucketOrder.map((k) => k === '(unspecified)' ? k : formatBucketKey(k, bucket));
+  assertUniqueLabels(entityName, 'group_by_field', catField, categories);
   const serLabels = await buildLabelMap(serField, rawSerVals, userId);
 
   const series = rawSerVals.map((sv) => ({
     label: applyLabel(serLabels, sv, serField),
-    data: bucketOrder.map((bk) => counts.get(bk)?.get(String(sv ?? '')) ?? 0),
+    data: bucketOrder.map((bk) => counts.get(bk)?.get(rawKey(sv)) ?? 0),
   }));
+  assertUniqueLabels(entityName, 'series_field', serField, series.map((s) => s.label));
 
   return { kind: 'multi', categories, series, ...(zone !== DEFAULT_TIMEZONE ? { timezone: zone } : {}) };
 }
@@ -199,11 +214,11 @@ async function aggregateMultiSeries(
     where,
   });
 
-  const rawCatSet: unknown[] = [];
-  const rawSerSet: unknown[] = [];
+  const rawCatSet = distinctRaw(rows.map((r) => r[catField.name]));
+  const rawSerSet = distinctRaw(rows.map((r) => r[serField.name]));
+  const countOf = new Map<string, number>();
   for (const r of rows) {
-    if (!rawCatSet.includes(r[catField.name])) rawCatSet.push(r[catField.name]);
-    if (!rawSerSet.includes(r[serField.name])) rawSerSet.push(r[serField.name]);
+    countOf.set(`${rawKey(r[catField.name])}\u0000${rawKey(r[serField.name])}`, r._count.id as number);
   }
 
   const [catLabels, serLabels] = await Promise.all([
@@ -212,17 +227,13 @@ async function aggregateMultiSeries(
   ]);
 
   const categories = rawCatSet.map((v) => applyLabel(catLabels, v, catField));
+  assertUniqueLabels(entityName, 'group_by_field', catField, categories);
 
-  const series = rawSerSet.map((sv) => {
-    const seriesLabel = applyLabel(serLabels, sv, serField);
-    const data = rawCatSet.map((cv) => {
-      const row = rows.find(
-        (r) => r[catField.name] === cv && r[serField.name] === sv,
-      );
-      return row ? (row._count.id as number) : 0;
-    });
-    return { label: seriesLabel, data };
-  });
+  const series = rawSerSet.map((sv) => ({
+    label: applyLabel(serLabels, sv, serField),
+    data: rawCatSet.map((cv) => countOf.get(`${rawKey(cv)}\u0000${rawKey(sv)}`) ?? 0),
+  }));
+  assertUniqueLabels(entityName, 'series_field', serField, series.map((s) => s.label));
 
   return { kind: 'multi', categories, series };
 }
@@ -282,35 +293,40 @@ export async function aggregateForWidgetCore(
     where,
   });
 
+  const data = await singleSeriesData(field, rows, groupByField, userId);
+  assertUniqueLabels(entityName, 'group_by_field', field, data.map((d) => d.label));
+  return { kind: 'single', data };
+}
+
+// One bucket per groupBy row (each row is a distinct value of the field), labelled as the field's kind says.
+async function singleSeriesData(
+  field: DashboardField,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  rows: any[],
+  groupByField: string,
+  userId: string,
+): Promise<AggregateBucket[]> {
+  // A null value is '(unspecified)' as in the multi-series paths (applyLabel); before Issue #1462 a nullable boolean
+  // drew null and false as two bars labelled 'No'.
   if (field.kind === 'boolean') {
-    return {
-      kind: 'single',
-      data: rows.map((r) => ({
-        label: r[groupByField] ? 'Yes' : 'No',
-        count: r._count.id,
-      })),
-    };
+    return rows.map((r) => ({
+      label: r[groupByField] == null ? '(unspecified)' : r[groupByField] ? 'Yes' : 'No',
+      count: r._count.id,
+    }));
   }
 
   if (field.kind === 'enum') {
-    return {
-      kind: 'single',
-      data: rows.map((r) => {
-        const idx = r[groupByField] as number;
-        const label = field.enum_values[idx] ?? String(idx);
-        return { label, count: r._count.id };
-      }),
-    };
+    return rows.map((r) => {
+      const idx = r[groupByField] as number | null;
+      return { label: idx == null ? '(unspecified)' : field.enum_values[idx] ?? String(idx), count: r._count.id };
+    });
   }
 
   if (field.kind === 'number' || field.kind === 'datetime') {
-    return {
-      kind: 'single',
-      data: rows.map((r) => ({
-        label: r[groupByField] == null ? '(unspecified)' : String(r[groupByField]),
-        count: r._count.id,
-      })),
-    };
+    return rows.map((r) => ({
+      label: r[groupByField] == null ? '(unspecified)' : String(r[groupByField]),
+      count: r._count.id,
+    }));
   }
 
   // FK
@@ -318,11 +334,8 @@ export async function aggregateForWidgetCore(
     .map((r) => r[groupByField])
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
   const labelById = await lookupFkLabels(field, fkIds, userId);
-  return {
-    kind: 'single',
-    data: rows.map((r) => ({
-      label: r[groupByField] == null ? '(unspecified)' : labelById.get(String(r[groupByField])) ?? '(unknown)',
-      count: r._count.id,
-    })),
-  };
+  return rows.map((r) => ({
+    label: r[groupByField] == null ? '(unspecified)' : labelById.get(String(r[groupByField])) ?? '(unknown)',
+    count: r._count.id,
+  }));
 }

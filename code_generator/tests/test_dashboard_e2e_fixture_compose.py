@@ -14,7 +14,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = REPO_ROOT / 'code_generator' / 'tests' / 'fixtures' / 'dashboard_e2e_gate'
 COMPOSE = REPO_ROOT / 'scripts' / 'compose_child_datagrid_e2e_fixture.py'
-ENTITIES = ('dg_project', 'dg_milestone', 'dg_ticket')
+ENTITIES = ('dg_project', 'dg_milestone', 'dg_release', 'dg_ticket')
 
 
 @pytest.fixture()
@@ -83,20 +83,39 @@ def test_composed_schema_gives_the_catalog_and_filter_spec_the_specs_read(app_co
     # fixture forgot to index (Issue #901) would pass here and fail only in the browser gate.
     set_prisma_models(parse_prisma_schema(app_copy / 'prisma' / 'schema.prisma'))
     try:
-        spec = dashboard_filter_spec(build_context(entity, schema))
+        ctx = build_context(entity, schema)
+        spec = dashboard_filter_spec(ctx)
     finally:
         set_prisma_models({})
     catalog = build_dashboard_catalog(schema, {'dg_ticket': spec})
     assert [e['name'] for e in catalog] == ['dg_ticket']
     fields = {f['name']: f for f in catalog[0]['groupable_fields']}
-    # Issue #1450: the dotted labelField reaches the catalog as it is.
-    assert fields['milestone_id']['fk_label_field'] == 'project.name'
+    # Issue #1450: the dotted labelField reaches the catalog as one part.
+    assert fields['milestone_id']['fk_label_parts'] == [{'path': 'project.name', 'kind': 'string'}]
+    # Issue #1464: a list labelField reaches it as its parts, a text and a date-time part (no 'name' fallback).
+    assert fields['release_id']['fk_label_parts'] == [
+        {'path': 'name', 'kind': 'string'}, {'path': 'shipped_at', 'kind': 'date-time'},
+    ]
     # Issue #907: every kind the specs filter by.
     kinds = {f['key']: f['kind'] for f in spec['fields']}
     assert kinds == {**kinds, 'title': 'text', 'status': 'enum', 'points': 'number', 'amount': 'decimal',
                      'is_urgent': 'boolean', 'due_on': 'date', 'project': 'text'}
-    assert spec['relations']['project'] == 'name'
-    # A labelField through a relation is not filterable by label (as in the list).
-    assert 'milestone' not in spec['relations']
+    assert spec['relations']['project'] == {'field': 'name'}
+    # Issue #1459: a labelField through a relation is filterable by label (as in the list), and so are
+    # creator / updater.
+    assert spec['relations']['milestone'] == {'field': 'project.name'}
+    assert spec['relations']['creator'] == {'field': 'name'} and spec['relations']['updater'] == {'field': 'name'}
+    # Issue #1464: a list labelField too, by its parts.
+    release_parts = [{'path': 'name', 'kind': 'string'}, {'path': 'shipped_at', 'kind': 'date-time'}]
+    assert spec['relations']['release'] == {'parts': release_parts}
+    # The list (RELATION_FILTER_FIELDS / the panel): the table's relation columns, then creator / updater.
+    name = [{'path': 'name', 'kind': 'string'}]
+    assert ctx['sort_filter_relation_fields'] == [
+        ('project', name), ('milestone', [{'path': 'project.name', 'kind': 'string'}]), ('release', release_parts),
+        ('creator', name), ('updater', name),
+    ]
+    assert "'milestone': { field: 'project.name' }" in ctx['relation_filter_fields_quoted']
+    assert ("'release': { parts: [{\"path\": \"name\", \"kind\": \"string\"}, "
+            "{\"path\": \"shipped_at\", \"kind\": \"date-time\"}] }") in ctx['relation_filter_fields_quoted']
     assert spec['enum_members']['status'] == ['open', 'closed', 'blocked']
     assert spec['decimal_scales'] == {'amount': 2}

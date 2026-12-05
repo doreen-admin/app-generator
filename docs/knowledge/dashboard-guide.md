@@ -30,11 +30,21 @@ The generator writes a catalog of the fields of each opted-in entity to `lib/das
 
 | Kind (shown in the editor) | Schema fields |
 |---|---|
-| reference | a `many-to-one` foreign key (values are labelled with the target's `labelField`; a non-string `labelField` falls back to `name`; a dotted `labelField` such as `test_plan.name` is read through the relation) |
+| reference | a `many-to-one` foreign key (values are labelled with the target's `labelField`: one column, a dotted path such as `test_plan.name` read through the relation, or a list of either (Issue #1464), composed as the list shows it; see "Reference labels" below) |
 | choice | an integer or string field with an `enum` (native enums and legacy integer enums) |
 | yes/no | a `boolean` |
 | number | an `integer` or `number` without `enum` |
 | date/time | a string with `format: date` or `format: date-time` |
+
+**Reference labels** (Issue #1450, #1464). The catalog carries a reference's `labelField` as its parts
+(`fk_label_parts`: one `{ path, kind }` per path, `LabelPart` in `lib/_label_parts.ts`; built by
+`helpers/label_field.label_parts`). The aggregate reads the target rows with one nested `select` that merges the parts
+through the same relation (`labelSelect`) and composes each label with `renderLabel`, the rules of the list's own FK
+column: parts joined with one space (an empty part keeps its separator), date / date-time / time parts through
+`formatLabelValue` in the server's time zone, an integer enum part by its (untranslated) label, a string enum part by its
+stored value. A target whose parts are all empty is `(unnamed)`. There is no fallback to `name`: before Issue #1464 a
+list `labelField` was read as `name`, a Prisma error when the target had no `name` column. If two targets compose the
+same label, the widget is not drawn and reports the duplicate (`duplicateLabels`, Issue #1462).
 
 The catalog always adds four fields to every opted-in entity, because the generated models carry them:
 `creator_id` (Creator) and `updater_id` (Updater), both references to `user`, and `created_at` and `updated_at`
@@ -90,6 +100,25 @@ the editor.
 | `invalidFilterOperator` | a filter condition's operator does not apply to its field | Filter |
 | `malformedFilter` | `filter_conditions` is not a list of at most 20 conditions | Filter |
 | `seriesSameAsGroup` | Series is the same field as Group by | Series field |
+| `duplicateLabels` | two distinct values of Group by (or Series) have the same label in the data, e.g. two snapshots of one test plan labelled by `test_plan.name`; several ids that all read "(unknown)" or "(unnamed)" count too. Found by the aggregate only, never on save | Group by or Series field |
+
+`duplicateLabels` (Issue #1462) depends on the data, so code generation cannot reject it. `aggregateForWidgetCore`
+compares the labels of the distinct raw values on every path (single, two-field, time-bucketed single and two-field), for
+the categories and for the series, and throws the problem instead of returning a chart whose bars of different values
+would be merged. The params name the field and up to three repeated labels. A null value is one value labelled
+"(unspecified)" on every path (a nullable boolean's null is no longer a second "No"). Raw values are compared by value,
+so equal timestamps (a new `Date` object per row) are one value; a Date is compared by its ISO string, milliseconds
+included. A date-time group-by or series without a time bucket is labelled with `String(date)`, which has no
+milliseconds: showing them would be more detail than a chart label needs. So two instants in the same second are two
+values with one label, and the widget reports `duplicateLabels`; a time bucket groups them instead.
+
+**Chart axes** (`components/_standard/DashboardChart.tsx`, Issues #1461 and #1462). A category axis gets the category
+indices as data and shows the labels through `valueFormatter`: MUI X Charts' band scale merges equal values, so a chart
+must never depend on labels being unique. The horizontal category axis (column X axis, line X axis) has
+`height: 'auto'`: with MUI's default 25px a tick label has about 16px of height, and with a fallback font whose line is
+taller MUI ellipsized every label to an empty string. When a label is longer than 8 characters the tick labels are
+rotated by -45°, and on the tick a label is cut to 16 characters ending in "…"; the tooltip shows the whole label. The
+horizontal bar chart's Y axis keeps the full label (the band height bounds it). No widget setting is involved.
 
 Two other widget states are not problems with a setting: a filter that matches no rows shows "No data matches this
 chart.", and an unexpected failure shows "The chart could not be loaded. Reload the page; if it keeps failing, contact an
@@ -192,9 +221,12 @@ saved.
 **What is offered.** `dashboard_filter_spec()` (`code_generator/generators.py`) writes, per data source, the entity
 list's own filter inputs into the catalog entry's `filter`: the allow-list and column kinds `getters.ts` hands to
 `buildFilter` (`FILTERABLE_FIELDS`, `FIELD_KINDS`, `RELATION_FILTER_FIELDS`, `ENUM_MEMBERS`, `DECIMAL_SCALES`), and the
-panel's fields. The relations are the list's relation display columns plus every `many-to-one` / `one-to-one` foreign key
-with a single-column `labelField` and the `creator` / `updater` relations (by `user.name`). A reference whose `labelField`
-is dotted or composite cannot be filtered by label, as in the list. Record ids, foreign-key columns, internal bridge
+panel's fields. The relations are the list's relation display columns plus every `many-to-one` / `one-to-one` foreign key,
+whatever its `labelField` (one column, a dotted path of to-one relations such as `test_plan.name` (Issue #1459), or a
+list of either (Issue #1464); build_context's `relation_label_parts`), and the `creator` / `updater` relations (by
+`user.name`). Each is the list's own `RELATION_FILTER_FIELDS` entry (`{ field }` or `{ parts }`), so a widget filter on
+a reference matches exactly as the list filter does: a list labelField word by word against its parts
+(`docs/knowledge/list-filter-sort-column-type-dispatch.md` §2). Record ids, foreign-key columns, internal bridge
 columns and `format: time` columns are not offered in the panel (the REST API still accepts a condition on an id or
 foreign-key column, as the list does).
 

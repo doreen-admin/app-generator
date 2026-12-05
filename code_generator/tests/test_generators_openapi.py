@@ -164,14 +164,26 @@ def test_sort_field_created_at_default_string_fallback_is_date_time():
 
 
 def test_relation_filter_field_produces_its_own_parameter():
-    ctx = _base_ctx(sort_filter_relation_fields=[('assignee_id', 'name')])
+    ctx = _base_ctx(sort_filter_relation_fields=[('assignee_id', [{'path': 'name', 'kind': 'string'}])])
     spec = build_entity_openapi(ctx)
     params = spec['paths']['/api/widget']['get']['parameters']
     rel_param = next(p for p in params if p['name'] == 'f.assignee_id')
     assert rel_param['schema'] == {'type': 'string'}
     assert "related row's 'name'" in rel_param['description']
+    assert "('contains')" in rel_param['description']
     sort_param = next(p for p in params if p['name'] == 'sort')
     assert 'assignee_id' in sort_param['description']
+
+
+def test_relation_filter_field_with_a_list_label_describes_the_token_match():
+    # Issue #1464: the label of several parts is matched word by word.
+    parts = [{'path': 'test_plan.name', 'kind': 'string'}, {'path': 'captured_at', 'kind': 'date-time'}]
+    ctx = _base_ctx(sort_filter_relation_fields=[('snapshot', parts)])
+    params = build_entity_openapi(ctx)['paths']['/api/widget']['get']['parameters']
+    description = next(p for p in params if p['name'] == 'f.snapshot')['description']
+    assert "made of 'test_plan.name' (string), 'captured_at' (date-time)" in description
+    assert 'every word must match some part' in description
+    assert 'matches no row' in description
 
 
 def test_no_sort_param_when_nothing_sortable():

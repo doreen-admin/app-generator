@@ -493,6 +493,7 @@
     "invalidFilterOperator": "{where}絞り込みの演算子「{operator}」は「{field}」（{kind}）には使えません。条件を削除し、絞り込みパネルから設定し直してください。",
     "malformedFilter": "{where}絞り込みが条件の一覧になっていません。絞り込みを解除し、絞り込みパネルから設定し直してください。",
     "seriesSameAsGroup": "{where}系列フィールド「{field}」が集計軸と同じです。別の系列フィールドを選んでください。",
+    "duplicateLabels": "{where}「{field}」の異なる値に同じラベル（{labels}）が付いているため、グラフで区別できません。別のフィールドを選ぶか、「{field}」のラベルが重複しないようにしてください。",
     "noMatchingData": "このグラフに該当するデータはありません。",
     "loadFailed": "グラフを読み込めませんでした。ページを再読み込みし、改善しない場合は管理者に連絡してください。"
   },

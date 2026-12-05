@@ -33,7 +33,7 @@ from helpers.schema_helpers import (
 from keys import x_approval as approval_key
 from version_of import version_of_entities, version_of_for
 from payment_config import PAYMENT_PRICE_ID_FIELD
-from helpers.label_field import build_label_expression, render_prisma_include
+from helpers.label_field import build_label_expression, label_parts, render_prisma_include, resolve_label_paths
 from helpers.bridge_direction import (
     collect_parent_bridge_fk_props, bridge_names,
 )
@@ -346,6 +346,140 @@ def _searchable_columns(model_name: str, columns: list, props: dict) -> list:
         c for c in columns
         if c in indexed or _column_filter_kind(props.get(c, {})) in ('enum', 'boolean')
     ]
+
+
+# Prisma column types a label part cannot be (Issue #1464): the list's filter
+# and sort have no way to read them.
+_UNSUPPORTED_LABEL_PRISMA_TYPES = frozenset({'Json', 'Bytes'})
+
+
+def _check_label_path(where: str, target: str, path: str) -> bool:
+    """Check one labelField path against schema.prisma (Issue #1459): every
+    segment but the last must be a to-one relation field of the model reached
+    so far, and the last a column of the final model, of a type a label part
+    may have (not Json / Bytes, Issue #1464). Raises ValueError otherwise.
+
+    Returns False when the path is one column that the target's Prisma model
+    does not have (a virtual label column): the relation is then not
+    filterable. Returns True when the path checks out, or when the FK's target
+    has no registered Prisma model (a unit test without set_prisma_models();
+    generate.py registers every model of schema.prisma)."""
+    segments = path.split('.')
+    if any(not s for s in segments):
+        raise ValueError(f"{where}: empty segment in the labelField path '{path}'.")
+    if target not in _prisma_models:
+        return True
+    current = target
+    for i, segment in enumerate(segments):
+        pm = _prisma_models.get(current)
+        if pm is None:
+            raise ValueError(f"{where}: no Prisma model '{current}' to resolve segment '{segment}'.")
+        field = pm.fields.get(segment)
+        if field is None:
+            if len(segments) == 1:
+                warnings.warn(
+                    f"{where}: the label column '{current}.{segment}' is not a column of the Prisma model; "
+                    "the relation is not filterable or sortable by its label."
+                )
+                return False
+            raise ValueError(f"{where}: Prisma model '{current}' has no field '{segment}'.")
+        if i < len(segments) - 1:
+            if not field.is_relation_object:
+                raise ValueError(
+                    f"{where}: '{current}.{segment}' is a column, not a relation; only the last segment "
+                    "of a dotted labelField may be a column."
+                )
+            if field.is_list:
+                raise ValueError(
+                    f"{where}: '{current}.{segment}' is a to-many relation; every hop of a dotted "
+                    "labelField must be a to-one relation."
+                )
+            current = field.prisma_type
+        else:
+            if field.is_relation_object:
+                raise ValueError(
+                    f"{where}: the last segment '{current}.{segment}' is a relation; it must be a column."
+                )
+            if field.prisma_type in _UNSUPPORTED_LABEL_PRISMA_TYPES:
+                raise ValueError(
+                    f"{where}: the label column '{current}.{segment}' is {field.prisma_type}; a list cannot "
+                    "filter or sort by it. Label a relation by text, enum, number, decimal, boolean or "
+                    "date / time columns."
+                )
+    return True
+
+
+def _relation_label_parts(model_name: str, prop_name: str, target: str, label_field, schema: dict) -> list | None:
+    """The parts of the label a relation display column filters and sorts by
+    (`RELATION_FILTER_FIELDS` / the dashboard widget filters and FK labels),
+    or None when the relation is not filterable.
+
+    One part per path of the labelField (`name`, `test_plan.name`, or a list
+    of such paths, Issue #1464), in order, each with the kind of its column
+    (helpers.label_field.label_parts: string, enum, integer, number, decimal,
+    boolean, date, date-time or time). A missing labelField means `name`.
+    Every path is checked against schema.prisma (_check_label_path): a
+    missing segment, a to-many hop, a relation as the last segment or a Json
+    / Bytes column fails generation, since `buildFilter` / `buildOrderBy`
+    could not turn the path into a valid Prisma clause. A one-column path to
+    a column the Prisma model lacks (a virtual label), or a path the JSON
+    schema cannot resolve (validate.py 2c reports it; the label renderers fall
+    back), makes the relation not filterable, with a warning.
+    """
+    where = f"'{model_name}.{prop_name}' (x-relationship.labelField {label_field!r})"
+    paths = _label_field_path_list(label_field) or ['name']
+    if not all([_check_label_path(where, target, path) for path in paths]):
+        return None
+    try:
+        resolve_label_paths(paths, target, schema)
+    except ValueError as exc:
+        # A path the JSON schema cannot resolve: validate.py (2c) reports it in a real run, and the label
+        # renderers fall back. The relation is left unfilterable, as before Issue #1464.
+        warnings.warn(f"{where}: {exc} The relation is not filterable or sortable by its label.")
+        return None
+    try:
+        return label_parts(paths, target, schema)
+    except ValueError as exc:
+        raise ValueError(f"{where}: {exc}") from exc
+
+
+def _label_field_path_list(label_field) -> list:
+    if isinstance(label_field, str):
+        return [label_field] if label_field else []
+    if isinstance(label_field, list):
+        return [str(p) for p in label_field if p]
+    return []
+
+
+def relation_filter_ts(parts: list) -> str:
+    """The `RelationFilterMap` entry (lib/_pagination.ts) of a relation's
+    label parts as TS source: `{ field: 'name' }` for a label of one text
+    column (matched by one `contains`, as before Issue #1464),
+    `{ parts: [...] }` otherwise."""
+    entry = relation_filter_entry(parts)
+    if 'field' in entry:
+        return f"{{ field: '{entry['field']}' }}"
+    return f"{{ parts: {json.dumps(entry['parts'], ensure_ascii=False)} }}"
+
+
+def relation_filter_entry(parts: list) -> dict:
+    """The `RelationFilter` value (lib/_pagination.ts) of a relation's label
+    parts, as a dict for JSON: see relation_filter_ts()."""
+    if len(parts) == 1 and parts[0]['kind'] == 'string':
+        return {'field': parts[0]['path']}
+    return {'parts': parts}
+
+
+def _has_user_relation(model_name: str, relation: str) -> bool:
+    """True when `model_name`'s Prisma model has a to-one relation field
+    `relation` (`creator` / `updater`) to `user`, and `user` has a `name`
+    column to label it by. False without registered Prisma models."""
+    pm = _prisma_models.get(model_name)
+    user = _prisma_models.get('user')
+    if pm is None or user is None or 'name' not in user.fields:
+        return False
+    field = pm.fields.get(relation)
+    return bool(field and field.is_relation_object and not field.is_list and field.prisma_type == 'user')
 
 
 def _column_filter_kind(prop: dict) -> str:
@@ -1341,12 +1475,22 @@ def _set_fk_checks(children_data: list[dict], schema: dict) -> list[dict]:
 
 def _child_fk_delete_checks(children_data: list[dict]) -> list[dict]:
     """Inline child rows written by the parent whose own foreign keys are checked:
-    deleting the parent deletes them, so their stored references are checked too."""
-    return [
-        {'prop': c['property_name'], 'checks': c['fk_write_checks']}
-        for c in children_data
-        if not c['use_connect'] and c.get('fk_write_checks')
-    ]
+    deleting the parent deletes them, so their stored references are checked too.
+
+    `select` is the Prisma select entry that reads the rows off the parent row and
+    `path` the access path to them (`_row` + path), both from `_child_select`: an
+    x-bridge child is reached through the parent's bridge row, not as a relation of
+    the parent model (Issue #1466)."""
+    out = []
+    for c in children_data:
+        if c['use_connect'] or not c.get('fk_write_checks'):
+            continue
+        inner = '{ select: { ' + ''.join(f"{k['prop']}: true, " for k in c['fk_write_checks']) + '} }'
+        select, path = _child_select(c, inner)
+        # The bridge FK of an x-bridge parent is required (§7.6), so the path needs no `?.`.
+        out.append({'prop': c['property_name'], 'checks': c['fk_write_checks'],
+                    'select': select, 'path': path.replace('?.', '.')})
+    return out
 
 
 def _build_child_fk_check(children_data: list[dict], for_update: bool,
@@ -4205,21 +4349,40 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
     # this entity's getters.ts context snapshot is built before generate.py
     # ever calls) so getters.ts.jinja2 -- rendered from build_context()'s own
     # return dict -- actually receives it.
-    _relation_filter_fields: list[tuple[str, str]] = []
+    #
+    # Issue #1459: a dotted labelField (`test_plan.name`) is filterable too,
+    # and since Issue #1464 a list labelField (`[test_plan.name, captured_at]`)
+    # and a label column of any kind but Json / Bytes.
+    # _relation_label_parts() checks every hop against schema.prisma (to-one
+    # relations) and gives each part its column's kind; buildFilter /
+    # buildOrderBy expand the parts into nested clauses (a one-text-column
+    # label stays the `{ field }` entry it was). `relation_label_parts` holds
+    # every filterable FK relation, shown in the table or not (the dashboard
+    # widget filters offer them all, generators.dashboard_filter_spec);
+    # checking all of them here makes an unsupported path fail generation
+    # whether or not the list shows it.
+    #
+    # The `creator` / `updater` audit relations (labelled by `user.name`) are
+    # sortable and filterable on every list whose model has them, as on the
+    # dashboard, though the list shows no column for them.
+    relation_label_parts: dict[str, list] = {}
+    for _r in list(parent_rels_raw) + list(selector_oto_rels):
+        _rprop = _r['prop_name']
+        if _rprop.endswith('_id'):
+            _rparts = _relation_label_parts(model, _rprop, _r.get('target') or '', _r.get('label_field'), schema)
+            if _rparts is not None:
+                relation_label_parts[_rprop[:-3]] = _rparts
+    _relation_filter_fields: list[tuple[str, list]] = []
     if xdisplay_table_raw:
-        _rel_label_map_for_filter: dict[str, str] = {}
-        for _r in list(parent_rels_raw) + list(selector_oto_rels):
-            _rprop = _r['prop_name']
-            if _rprop.endswith('_id'):
-                _rlf = _r.get('label_field')
-                if isinstance(_rlf, str) and '.' not in _rlf:
-                    _rel_label_map_for_filter[_rprop[:-3]] = _rlf
         for _vitem in xdisplay_table_raw:
             _rfn = list(_vitem.keys())[0]
-            if _rfn in _rel_label_map_for_filter:
-                _relation_filter_fields.append((_rfn, _rel_label_map_for_filter[_rfn]))
+            if _rfn in relation_label_parts:
+                _relation_filter_fields.append((_rfn, relation_label_parts[_rfn]))
+    for _audit_rel in ('creator', 'updater'):
+        if _has_user_relation(model, _audit_rel) and all(n != _audit_rel for n, _ in _relation_filter_fields):
+            _relation_filter_fields.append((_audit_rel, [{'path': 'name', 'kind': 'string'}]))
     relation_filter_fields_quoted = ', '.join(
-        f"'{_rel}': {{ field: '{_lf}' }}" for _rel, _lf in _relation_filter_fields
+        f"'{_rel}': {relation_filter_ts(_parts)}" for _rel, _parts in _relation_filter_fields
     )
 
     # Detail def for custom components (entity-level: list of components, plural key).
@@ -4312,7 +4475,7 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
     # When a relation's labelField walks through deeper m2o/o2o (e.g.
     # `patient_rel.patient.name`), the include must mirror that chain so
     # Prisma actually loads the data the label expression dereferences.
-    from helpers.label_field import build_label_expression, render_prisma_include
+    from helpers.label_field import build_label_expression, label_parts, render_prisma_include, resolve_label_paths
 
     def _write_only_narrowed_include(relation_name: str, target: str, label_field=None) -> str | None:
         """Prisma include fragment for a to-one/to-many FK relation whose
@@ -5139,6 +5302,7 @@ def build_context(entity: dict, schema: dict, has_reactions: bool = False) -> di
         unindexed_search_fields_quoted=unindexed_search_fields_quoted,
         sort_filter_field_kinds=_field_kinds,
         sort_filter_relation_fields=_relation_filter_fields,
+        relation_label_parts=relation_label_parts,
         sort_filter_enum_members=_enum_members,
         # Decimal scale per 'decimal'-kind column (DECIMAL_SCALES), structured for the dashboard
         # filter spec (generators.dashboard_filter_spec, Issue #907).
