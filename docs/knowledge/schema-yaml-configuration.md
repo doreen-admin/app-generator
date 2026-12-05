@@ -1729,9 +1729,10 @@ model memo {
 The embedded grid shows the child's columns the same way as any DataGrid child: the bridge column, `id`,
 timestamps and creator/updater are not shown. `x-display.table` on the child is not used (it has no list
 page; declaring one asks for list indexes it does not need). For another presentation, put
-`x-custom-component: {target: [upsert]}` on the bridge's array property (`memoable.memos`): every parent's
-edit form then draws the hand-written `components/<parent>/<prop>.tsx` instead of the grid, with the grid's
-contract (`code-generation-custom-extensions.md`, "On a child array property").
+`x-custom-component` on the bridge's array property (`memoable.memos`): with `target: [upsert]` every parent's
+edit form draws the hand-written `components/<parent>/<prop>.tsx` instead of the grid, with the grid's
+contract; with `view` every parent's view page draws `components/<parent>/<prop>_view.tsx` instead of the
+read-only grid (`code-generation-custom-extensions.md`, "On a child array property").
 
 ### Earlier forms
 
@@ -2350,6 +2351,15 @@ properties:
 
 The generator emits no default input for this field in the targeted form. You implement the
 custom component in the extension point file `components/{entity}/{FieldName}.tsx`.
+
+On an **array property that points at a child entity** (an embedded one-to-many child, §7.1, or the
+bridge's array property of an x-bridge child, §7.6) the key replaces the child's generated grid
+instead: `upsert` swaps the editable grid on the edit form for `components/{entity}/{prop}.tsx`
+(which keeps the grid's `getFields()` contract), and `view` swaps the read-only grid on the view
+page for `components/{entity}/{prop}_view.tsx` (props `fields`, `columns`, `title`). Each target
+works alone. `validate.py` refuses the key on a list, comment or many-to-many child (it has no
+grid) and any target other than `upsert` / `view`. Details:
+`code-generation-custom-extensions.md`, "On a child array property".
 
 ### On the entity (add custom components) — `x-custom-components`
 

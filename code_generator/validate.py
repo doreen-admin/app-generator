@@ -1046,6 +1046,48 @@ def _exclusive_parents_errors(schema: dict) -> list[str]:
     return errors
 
 
+def _child_custom_component_errors(schema: dict) -> list[str]:
+    """Errors for an `x-custom-component` on an array property that points at a child entity.
+
+    On such a property the key replaces the child's generated grid: `upsert` on the
+    parent's edit form, `view` on its view page (code-generation-custom-extensions.md,
+    "On a child array property"; Issue #1465). Only a grid child has that grid, so the
+    key on a list, comment or many-to-many child, or a target other than `upsert` /
+    `view`, would have no effect: refused (fail closed) rather than silently ignored.
+    """
+    defs = schema.get('definitions', {})
+    errors: list[str] = []
+    for def_key, entry in defs.items():
+        if def_key.startswith('__') or not isinstance(entry, dict):
+            continue
+        m2m = {
+            name for name, rel in (entry.get('x-relationships') or {}).items()
+            if isinstance(rel, dict) and rel.get('type') == 'many-to-many'
+        }
+        for prop_name, prop_def in get_entity_properties(def_key, schema).items():
+            if not isinstance(prop_def, dict) or 'x-custom-component' not in prop_def:
+                continue
+            if prop_def.get('type') != 'array' or not (prop_def.get('items') or {}).get('$ref'):
+                continue
+            where = f"Definition '{def_key}', property '{prop_name}': x-custom-component"
+            xc = prop_def['x-custom-component']
+            targets = xc.get('target') if isinstance(xc, dict) else None
+            if not isinstance(targets, list) or not targets or any(t not in ('upsert', 'view') for t in targets):
+                errors.append(
+                    f"{where} on a child array property takes `target`, a non-empty list of "
+                    f"`upsert` (edit form) and `view` (view page); got {targets!r}."
+                )
+                continue
+            output_type = prop_def.get('x-outputType') or prop_def.get('outputType')
+            if output_type in ('list', 'comments') or prop_name in m2m:
+                kind = 'a many-to-many list' if prop_name in m2m else f"an `x-outputType: {output_type}` child"
+                errors.append(
+                    f"{where} replaces a child's generated grid, but {kind} has no grid: the key "
+                    f"would have no effect. Remove it, or draw the child as a grid (no x-outputType)."
+                )
+    return errors
+
+
 def _create_inline_errors(schema: dict) -> list[str]:
     """Errors for every field declaring `x-create-inline`.
 
@@ -3628,6 +3670,7 @@ def validate_schema(schema: dict) -> None:
     # x-create-inline
     # -----------------------------------------------------------------------
     errors.extend(_create_inline_errors(schema))
+    errors.extend(_child_custom_component_errors(schema))
 
     # -----------------------------------------------------------------------
     # x-version-of

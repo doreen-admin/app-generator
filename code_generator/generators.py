@@ -4642,6 +4642,21 @@ def column_def_context(ctx: dict, schema: dict) -> dict:
 # form_view.tsx
 # ---------------------------------------------------------------------------
 
+def child_grid_props_with_custom_view(children: list[dict]) -> set[str]:
+    """Property names of the grid children whose array property declares
+    `x-custom-component` with a `view` target: the parent's view page draws the
+    hand-written components/{entity}/{prop}_view.tsx in place of the read-only grid
+    (Issue #1465). Applies to an embedded one-to-many child and to an x-bridge child
+    (the key sits on the bridge's array property). Independent of the `upsert` target."""
+    return {
+        c['property_name'] for c in children
+        if c.get('output_type') not in ('list', 'comments')
+        and (c.get('relationship') or {}).get('type') != 'many-to-many'
+        and isinstance(c.get('custom_component'), dict)
+        and 'view' in (c['custom_component'].get('target') or [])
+    }
+
+
 def form_view_context(ctx: dict, schema: dict | None = None) -> dict:
     parent        = ctx['parent']
     model         = ctx['model']
@@ -4895,6 +4910,13 @@ def form_view_context(ctx: dict, schema: dict | None = None) -> dict:
     custom_view_imports = '\n'.join(
         f"import {to_pascal_case(p)} from './{p}';" for p in custom_view_props
     )
+    # Grid children drawn on this page by a hand-written view component (Issue #1465).
+    custom_view_grid_props = child_grid_props_with_custom_view(children_raw)
+    _custom_view_grid_imports = [
+        f"import {to_pascal_case(p)}View from './{p}_view';" for p in sorted(custom_view_grid_props)
+    ]
+    if _custom_view_grid_imports:
+        custom_view_imports = '\n'.join(filter(None, [custom_view_imports, *_custom_view_grid_imports]))
 
     # Display order: x-display.form (if declared) takes the declared order;
     # otherwise plain schema declaration order (parent_props already carries
@@ -5145,6 +5167,19 @@ def form_view_context(ctx: dict, schema: dict | None = None) -> dict:
                     f"        />\n"
                     f"      </div>"
                 )
+        elif prop in custom_view_grid_props:
+            # `x-custom-component` with a `view` target on the child array property: the
+            # hand-written components/{entity}/{prop}_view.tsx takes the read-only grid's
+            # place and gets the rows, the grid's column definitions and the title
+            # (Issue #1465). A component that renders nothing hides the child.
+            child_var = safe_var_name(prop)
+            child_view_grids.append(
+                f"      <{to_pascal_case(prop)}View\n"
+                f"        fields={{src.{prop}}}\n"
+                f"        columns={{{child_var}Columns}}\n"
+                f"        title={{tf('{child_camel}')}}\n"
+                f"      />"
+            )
         else:
             child_var = safe_var_name(prop)
             child_view_grids.append(
@@ -5228,6 +5263,8 @@ def form_view_context(ctx: dict, schema: dict | None = None) -> dict:
         'comment_has_mention':    comment_has_mention,
         'has_list_children':      has_list_children or has_flatten_array,
         'has_grid_children':      bool(grid_children),
+        # FieldsViewGrid is imported only when a grid child still draws it.
+        'has_generated_view_grid': any(c['property_name'] not in custom_view_grid_props for c in grid_children),
         'col_fn_names':           col_fn_names,
         'view_enum_ns_hooks':     '\n'.join(enum_ns_hooks),
         'view_enum_opt_setups':   '\n'.join(enum_opt_setups + flatten_enum_opt_setups),
