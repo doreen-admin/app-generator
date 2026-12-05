@@ -152,7 +152,7 @@
   "overrides": {
     "postcss": ">=8.5.10",
     "fast-uri": "^3.1.6",
-    "fast-xml-parser": "^5.12.0",
+    "fast-xml-parser": "^5.12.1",
     "sharp": "^0.35.3",
     "@vercel/blob": {
       "undici": "^6.28.0"
