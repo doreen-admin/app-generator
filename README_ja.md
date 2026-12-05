@@ -167,9 +167,9 @@ code_generator/json_schema.yaml
 | ツール | 用途 | 最低バージョン |
 |------|---------|----------------|
 | [Git](https://git-scm.com/downloads) | リポジトリのクローン | 任意 |
-| [Node.js](https://nodejs.org/) | Next.js アプリケーションの実行 | 20 LTS |
-| [npm](https://docs.npmjs.com/downloading-and-installing-node-js-and-npm) | JavaScript 依存パッケージのインストール | 10 |
-| [Python 3](https://www.python.org/downloads/) | コードジェネレーターの実行 | 3.10+ |
+| [Node.js](https://nodejs.org/) | Next.js アプリケーションの実行 | 22.12（CI は 24） |
+| [npm](https://docs.npmjs.com/downloading-and-installing-node-js-and-npm) | JavaScript 依存パッケージのインストール | 11.16（`package.json` の `engines`） |
+| [Python 3](https://www.python.org/downloads/) | コードジェネレーターの実行 | 3.12（CI と `requirements.txt`） |
 | [pip](https://pip.pypa.io/en/stable/installation/) | Python 依存パッケージのインストール | 任意 |
 | [Docker](https://docs.docker.com/get-docker/) | PostgreSQL・Redis コンテナの実行 | 任意 |
 
@@ -188,23 +188,34 @@ source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### AUTH_SECRET の設定（必須）
+### ローカル env ファイルの設定（必須）
 
-`AUTH_SECRET` は必須です — 未設定の場合、Auth.js が `MissingSecret` エラーで起動を拒否します。
-
-以下のコマンドでシークレットを生成してください:
+シークレットとマシン固有の設定は gitignore 済みの `.local` ファイルに書き、コミット済みの `.env.development` /
+`.env.test` には書きません。チェックアウトごとに一度作成してください（worktree ごとに個別に必要です）:
 
 ```bash
-openssl rand -base64 32
+# 開発: npm run dev, dev:full, docker:up:dev
+echo "AUTH_SECRET=$(openssl rand -base64 32)" >> .env.development.local
+echo "COMPOSE_PROJECT_NAME=my-next-dev" >> .env.development.local   # チェックアウトごとに一意な値
+
+# テスト: npm run test:e2e:*、完了ゲート（CI が書き込むのと同じ行）
+echo "AUTH_SECRET=$(openssl rand -base64 32)" >> .env.test.local
+echo "MOCK_GOOGLE_OAUTH_TEST=true" >> .env.test.local
 ```
 
-生成した値を `.env.development`（ローカル開発用）と `.env.test`（E2E テスト用）に追加してください。本番環境では Vercel ダッシュボードで設定します。
+| 変数 | ファイル | 理由 |
+|------|----------|------|
+| `AUTH_SECRET` | `.env.development.local`、`.env.test.local` | 必須。未設定の場合、Auth.js が `MissingSecret` エラーで失敗し、E2E スイートはサインインできません。 |
+| `COMPOSE_PROJECT_NAME` | `.env.development.local`（`.env.test` には設定済み。`.env.test.local` で上書き） | 未設定の場合 `docker:up:*` / `docker:down:*` は実行を拒否します。2 つのチェックアウトが同じ Docker Compose プロジェクトを共有しないためです（CI は対象外）。[`docs/knowledge/env-file-loading-and-local-overrides.md`](docs/knowledge/env-file-loading-and-local-overrides.md) を参照。 |
+| `MOCK_GOOGLE_OAUTH_TEST=true` | `.env.test.local` | `cypress/e2e/auth/mfa.cy.ts` が使うテスト専用の Google サインインプロバイダーを登録します。未設定の場合、UI スイートの SSO / MFA スペックが失敗します。`test:e2e:build` / `test:e2e:cy:start` が書き込むセンチネルファイルがあるときだけ有効になるため、デプロイ環境でプロバイダーが有効になることはありません。 |
+
+本番環境では `AUTH_SECRET` を Vercel ダッシュボードで設定します。
 
 `AUTH_SECRET` は MFA シークレットと添付ファイル名の暗号化にも使われます。これらを失わずに値を変更するには、旧い値を `AUTH_SECRET_PREVIOUS` に残したまま `npm run secrets:reencrypt` を実行してください（[`docs/knowledge/authentication.md`](docs/knowledge/authentication.md) の "Rotating `AUTH_SECRET`" を参照）。`BCRYPT_COST`（10〜15、既定値 10）はパスワードハッシュのコストを設定します。
 
 ### クイックスタート（コマンド一発）
 
-依存パッケージのインストール後、一つのコマンドでデータベースの起動、コード生成、マイグレーション実行、シーディング、開発サーバー起動まで完了します:
+依存パッケージのインストールと上記のローカル env ファイルの作成の後、一つのコマンドでデータベースの起動、コード生成、マイグレーション実行、シーディング、開発サーバー起動まで完了します:
 
 ```bash
 npm run dev:full
@@ -374,6 +385,8 @@ client に差し替えます。本番相当の環境では決して有効にな�
 npm run test
 ```
 
+新しいチェックアウトでは先に `npm run db:generate` を実行してください。テストは Prisma クライアントを import し、それはこのコマンドで生成されます。
+
 ### Python ジェネレーターテスト（pytest）
 
 ```bash
@@ -415,29 +428,37 @@ Next.js は `NODE_ENV` に基づいて環境ファイルを自動的に読み込
 | ファイル | 環境 | 備考 |
 |------|------------|-------|
 | `.env` | 全環境 | 共通ベースライン（コミット済み） |
-| `.env.development` | 開発 | PORT 3001、postgres-dev（ポート 5433） |
-| `.env.test` | テスト/E2E | PORT 3000、postgres-test（ポート 5432）、redis-test（ポート 6379） |
-| `.env.production` | 本番 | Vercel ダッシュボードで変数を設定（gitignore 済み） |
-| `.env.local` | ローカル機密情報 | gitignore 済み；必要に応じて手動作成 |
+| `.env.development` | 開発 | コミット済み: PORT 3001、postgres-dev（ポート 5433） |
+| `.env.development.local` | 開発 | gitignore 済み: `AUTH_SECRET`、`COMPOSE_PROJECT_NAME`、ローカルでの上書き |
+| `.env.test` | テスト/E2E | コミット済み: テスト用ポート、`COMPOSE_PROJECT_NAME`、テスト専用の設定 |
+| `.env.test.local` | テスト/E2E | gitignore 済み: `AUTH_SECRET`、`MOCK_GOOGLE_OAUTH_TEST`、ローカルでの上書き |
+| `.env.local` | 開発、本番 | gitignore 済み。`NODE_ENV=test` のときは読み込まれません |
+| `.env.production`、`.env.production.local` | 本番 | gitignore 済み。Vercel ではダッシュボードで変数を設定 |
+
+`.local` ファイルはコミット済みの対応ファイルより優先されます。`docker:up:*` / `docker:down:*` も同じ組
+（`.env.<env>`、次に `.env.<env>.local`）を読み込みます。
 
 主要な変数:
 
 | 変数 | 開発 | テスト | 本番 |
 |----------|------------|------|-----------|
-| `PORT` | 3001 | 3000 | Vercel が割り当て |
-| `DATABASE_URL` | `postgresql://…@localhost:5433/my_next_dev` | `postgresql://…@localhost:5432/my_next_test` | Vercel 環境変数 |
-| `REDIS_URL` | 未設定（インメモリフォールバック） | `redis://localhost:6379` | マネージド |
-| `AUTH_SECRET` | `.env.development` で設定 | `.env.test` で設定 | Vercel で設定 |
-| `NEXTAUTH_URL` | `http://localhost:3001` | `http://localhost:3000` | 本番 URL |
+| `PORT` | 3001 | `.env.test` の `PORT` | Vercel が割り当て |
+| `DATABASE_URL` | `postgresql://…@localhost:5433/my_next_dev` | `postgresql://…@localhost:<POSTGRES_PORT>/my_next_test` | Vercel 環境変数 |
+| `REDIS_URL` | 未設定（インメモリフォールバック） | `redis://localhost:<REDIS_PORT>` | マネージド |
+| `AUTH_SECRET` | `.env.development.local` で設定 | `.env.test.local` で設定 | Vercel で設定 |
+| `NEXTAUTH_URL` | `http://localhost:3001` | `http://localhost:<PORT>` | 本番 URL |
 
-手動での環境切り替えやシンボリックリンクは不要です。
+テスト用ポートは `.env.test` の `PORT`、`POSTGRES_PORT`、`REDIS_PORT` です。`docker-compose.test.yml` はこれらが未設定の
+ときだけ 5432 / 6379 を使います。手動での環境切り替えやシンボリックリンクは不要です。
 
 ### ポート番号の変更
 
-ポート 3001（開発）または 3000（テスト）が他のアプリケーションと競合する場合は、該当する env ファイルの `PORT` を変更してください — `docker-compose.*.yml` の編集は不要です:
+ポートが他のアプリケーションや別のチェックアウトと競合する場合は、`.local` ファイルで上書きしてください —
+`docker-compose.*.yml` の編集は不要です。コミット済みファイルの URL にはポート番号が直接書かれているため、一緒に変更します:
 
-- 開発: `.env.development` に `PORT=<新しいポート番号>` を設定
-- テスト: `.env.test` に `PORT=<新しいポート番号>` を設定
+- 開発（`.env.development.local`）: `PORT` と `NEXTAUTH_URL`、`POSTGRES_PORT` と `DATABASE_URL`
+- テスト（`.env.test.local`）: `PORT` と `NEXTAUTH_URL`、`POSTGRES_PORT` と `DATABASE_URL`、`REDIS_PORT` と `REDIS_URL`、
+  およびそのチェックアウト専用の `COMPOSE_PROJECT_NAME`
 
 ### ローカルでの本番ビルド
 
