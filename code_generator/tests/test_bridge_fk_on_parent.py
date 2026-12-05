@@ -277,3 +277,45 @@ def test_search_template_returns_the_parent_id_and_uses_the_join():
     src = (Path(__file__).parent.parent / 'templates' / 'search_helpers.ts.jinja2').read_text()
     assert 'parent.id::text AS id,' in src
     assert 'parent ON {{ child.join_on }}' in src
+
+
+# ---------------------------------------------------------------------------
+# Cypress populate helper (Issue #1469)
+# ---------------------------------------------------------------------------
+
+def _populate_child_helper(schema: dict, parent: str) -> str:
+    import re
+
+    from generators_test import helper_context
+    from helpers.naming import to_camel_case, to_pascal_case
+
+    env = _env()
+    env.filters['pascal_case'] = to_pascal_case
+    env.filters['camel_case'] = to_camel_case
+    config = {**_ALL_TRUE, 'api': False, 'fields': None}
+    ctx = helper_context(parent, _entity(schema, parent)['children'], schema, parent, parent, config)
+    text = env.get_template('test_helper.ts.jinja2').render(**ctx)
+    name = f'populate{to_pascal_case(parent)}MemoData'
+    start = text.index(f'export async function {name}(')
+    rest = text[start + 1:]
+    nxt = re.search(r'\nexport (async )?(function|const) ', rest)
+    return text[start:start + 1 + (nxt.start() if nxt else len(rest))]
+
+
+def test_populate_child_helper_writes_rows_under_the_parents_own_bridge_row():
+    for parent in ('work', 'scene'):
+        body = _populate_child_helper(_schema(), parent)
+        assert (
+            f'prisma.{parent}.findUniqueOrThrow({{ where: {{ id: parentId }}, '
+            'select: { memoable_id: true } })'
+        ) in body, body
+        assert 'memoable_id: parentRow.memoable_id,' in body, body
+
+
+def test_populate_child_helper_writes_no_parent_column_and_no_fresh_bridge_row():
+    body = _populate_child_helper(_schema(), 'work')
+    # The child has no `work_id` column, and a new bridge row would orphan the rows.
+    assert 'work_id' not in body, body
+    assert 'prisma.memoable.create' not in body, body
+    data = body[body.index('prisma.memo.create('):body.index('records.push')]
+    assert data.count('memoable_id:') == 1, data

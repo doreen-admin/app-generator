@@ -1725,6 +1725,12 @@ model memo {
   (an x-bridge `<bridge>_id`, `commentable_id`, `attachable_id`), like `approvable`. The parent's children,
   comments and attachments stay with the parent; parts start with none. An app that needs to copy or move
   them does it in its own hand-written code.
+- **Cypress populate helper** (`populate<Parent><Child>Data(parentId, length)` in
+  `cypress/support/<parent>/helper.ts`, for a child drawn in the generated grid): it reads the parent's own
+  `<bridge>_id` (`findUniqueOrThrow(... select: { <bridge>_id: true })`) and writes each row with that value. It
+  writes no `<parent>_id` (the child has none) and creates no bridge row of its own, unlike a one-off backing
+  row such as `comment.commentable_id` on a top-level fixture (Issue #1469). A child whose grid is replaced by
+  `x-custom-component` with `upsert` gets no such helper.
 
 The embedded grid shows the child's columns the same way as any DataGrid child: the bridge column, `id`,
 timestamps and creator/updater are not shown. `x-display.table` on the child is not used (it has no list

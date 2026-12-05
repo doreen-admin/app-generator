@@ -1612,7 +1612,11 @@ def analyze_children(children: list, schema: dict, parent_model_name: str) -> li
 
         names = get_child_names(child)
         child_required = child_def.get('required') or []
-        parent_fk_prop = f'{parent_model_name}_id'
+        # An x-bridge child (§7.6) holds no `<parent>_id`: its link to the parent
+        # is the bridge column, whose value is the parent's own `<bridge>_id`
+        # (Issue #1469). Every other datagrid child points at its parent directly.
+        bridge_via = child.get('bridge_via') or None
+        parent_fk_prop = bridge_via['fk'] if bridge_via else f'{parent_model_name}_id'
 
         child_rels = get_parent_relationships(child_def, schema)
         exclude_keys = {'id', parent_fk_prop, 'order'} | _child_system_managed_fk_excludes(child_def)
@@ -1646,6 +1650,7 @@ def analyze_children(children: list, schema: dict, parent_model_name: str) -> li
                 if not f['required'] and f['prop_name'] not in _child_filter_values
             ],
             'parent_fk_prop': parent_fk_prop,
+            'bridge_via': bridge_via,
         })
     return result
 
@@ -3512,6 +3517,14 @@ def helper_context(
         # same nested-create pattern as populate{{pascal}}Data's own internal_fk_deps,
         # otherwise this "add child to existing parent" helper omits a required column.
         child_internal_fk_deps = get_all_internal_fk_deps(child_name, schema)
+        # An x-bridge child's bridge column is its parent link, read from the
+        # parent row (`bridge_parent_fk` below), so it must not get a fresh,
+        # empty bridge row of its own like a one-off backing row (Issue #1469).
+        _child_bridge_via = child_meta.get('bridge_via')
+        if _child_bridge_via:
+            child_internal_fk_deps = [
+                d for d in child_internal_fk_deps if d['prop_name'] != _child_bridge_via['fk']
+            ]
         # A child that is also a full entity carries required creator_id /
         # updater_id columns; embedded-only children (no audit columns) do not.
         child_has_audit_fields = _model_has_audit_fields(child_name)
@@ -3519,6 +3532,7 @@ def helper_context(
             'model_name': child_name,
             'pascal': child_pascal,
             'parent_fk_prop': child_meta['parent_fk_prop'],
+            'bridge_parent_fk': _child_bridge_via['fk'] if _child_bridge_via else None,
             'has_order': bool(child_def.get('properties', {}).get('order')),
             'fields_prisma': child_fields_prisma,
             'has_fk_deps': has_fk_deps,
