@@ -3,6 +3,52 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/),
 and this project adheres to Semantic Versioning (https://semver.org/).
 
+## [Unreleased]
+### Added
+- **A list sorts and filters a relation column labelled by a dotted path** (`labelField: test_plan.name`, Issue #1459)
+  or by several parts matched word by word (`[test_plan.name, captured_at]`, Issue #1464), in the list panel, the REST
+  list API and the dashboard widget filters. See `docs/knowledge/list-search-panel.md` and
+  `docs/knowledge/list-filter-sort-column-type-dispatch.md` §2.
+- **Every list sorts and filters by creator / updater** (by the user's name) when its model has those relations, in the
+  list panel and the REST list API (`f.creator=`, `sort=updater:desc`). The grid draws no column for them. See
+  `docs/knowledge/list-search-panel.md`.
+- **A hand-written component can draw a child array on the view page** (Issue #1465): `x-custom-component` with a
+  `view` target on a child array property (or on the bridge array of an `x-bridge` child) replaces the read-only grid
+  with `components/<parent>/<prop>_view.tsx`. See `docs/knowledge/code-generation-custom-extensions.md` ("The `view`
+  target").
+
+### Changed
+- **`generate-code` checks more of the schema.** **Action:** fix any of these it now reports:
+  - a dotted `labelField` with a segment missing from `schema.prisma`, a to-many hop, or a relation as the last segment
+    (Issue #1459);
+  - `x-custom-component` on a child array where it has no effect (a target other than `upsert` / `view`, or a list,
+    comment or many-to-many child) (Issue #1465);
+  - a nullable `x-payment` Price column with a default (Issue #1463).
+- **A dashboard widget whose categories or series share a label reports it** (`duplicateLabels`, Issue #1462) instead
+  of drawing their bars on top of each other. See `docs/knowledge/dashboard-guide.md` ("Problem messages").
+
+### Fixed
+- **A NOT NULL column with a Prisma `@default` counts as always having a value** (Issue #1463), so it can end a list
+  primary field's `labelField` path without `_required: true`. See `docs/knowledge/schema-yaml-configuration.md`
+  ("Required (input) is not the same as non-nullable (database)").
+- **Column and line charts show their X axis labels** (Issue #1461); a long label is rotated and shortened, and the
+  tooltip shows it whole. See `docs/knowledge/dashboard-guide.md` ("Chart axes").
+- **Date-time labels stay distinct for values in the same second** (follow-up on #1462).
+- **An `x-bridge` child with a foreign key of its own generates compiling code** (Issue #1466), including the delete
+  check through the parent's bridge row. See `docs/knowledge/schema-yaml-configuration.md` §7.6.
+- **The generated Cypress helper populates an `x-bridge` child under its parent** (Issue #1469, PR #1470): it reuses the
+  parent's `<bridge>_id` instead of writing a `<parent>_id` the child lacks and creating an empty bridge row, so the UI
+  spec step "removes optional data and child items" passes. **Action:** a consumer that overrode
+  `db:populate<Parent><Child>` as a workaround can remove the override. See
+  `docs/knowledge/schema-yaml-configuration.md` §7.6.
+- **README / README_ja describe the local env setup the code expects**: `AUTH_SECRET` goes in the gitignored
+  `.env.development.local` / `.env.test.local`, `docker:up:*` needs a `COMPOSE_PROJECT_NAME`, the UI suite needs
+  `MOCK_GOOGLE_OAUTH_TEST=true`, the test ports come from `.env.test`, and the minimum Node / npm / Python versions
+  match `package.json` and CI.
+
+### Security
+- WebSocket and XML parsing packages are updated to resolve security alerts (#1468).
+
 ## [8.0.0] - 2026-12-04
 ### Breaking
 Regenerate after upgrading, and write the migrations below yourself (`prisma migrate dev --create-only`, then replace

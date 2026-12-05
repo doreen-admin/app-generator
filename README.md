@@ -190,9 +190,9 @@ See [docs/knowledge/architecture-overview.md](docs/knowledge/architecture-overvi
 | Tool | Purpose | Minimum version |
 |------|---------|----------------|
 | [Git](https://git-scm.com/downloads) | Clone the repository | any |
-| [Node.js](https://nodejs.org/) | Run the Next.js application | 20 LTS |
-| [npm](https://docs.npmjs.com/downloading-and-installing-node-js-and-npm) | Install JavaScript dependencies | 10 |
-| [Python 3](https://www.python.org/downloads/) | Run the code generator | 3.10+ |
+| [Node.js](https://nodejs.org/) | Run the Next.js application | 22.12 (CI uses 24) |
+| [npm](https://docs.npmjs.com/downloading-and-installing-node-js-and-npm) | Install JavaScript dependencies | 11.16 (`engines` in `package.json`) |
+| [Python 3](https://www.python.org/downloads/) | Run the code generator | 3.12 (CI and `requirements.txt`) |
 | [pip](https://pip.pypa.io/en/stable/installation/) | Install Python dependencies | any |
 | [Docker](https://docs.docker.com/get-docker/) | Run PostgreSQL and Redis containers | any |
 
@@ -211,23 +211,34 @@ source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### Configure AUTH_SECRET (required)
+### Configure Local Env Files (required)
 
-`AUTH_SECRET` is required — Auth.js will fail with a `MissingSecret` error if it is not set.
-
-Generate a secret:
+Secrets and machine-local settings go in the gitignored `.local` files, never in the committed `.env.development` /
+`.env.test`. Create them once per checkout (every worktree needs its own):
 
 ```bash
-openssl rand -base64 32
+# Development: npm run dev, dev:full, docker:up:dev
+echo "AUTH_SECRET=$(openssl rand -base64 32)" >> .env.development.local
+echo "COMPOSE_PROJECT_NAME=my-next-dev" >> .env.development.local   # unique per checkout
+
+# Tests: npm run test:e2e:*, the completion gates (the same lines CI writes)
+echo "AUTH_SECRET=$(openssl rand -base64 32)" >> .env.test.local
+echo "MOCK_GOOGLE_OAUTH_TEST=true" >> .env.test.local
 ```
 
-Add the output to `.env.development` (for local dev) and `.env.test` (for E2E tests). For production, set it in the Vercel dashboard.
+| Variable | File | Why |
+|----------|------|-----|
+| `AUTH_SECRET` | `.env.development.local`, `.env.test.local` | Required. Auth.js fails with a `MissingSecret` error without it, and the E2E suites cannot sign in. |
+| `COMPOSE_PROJECT_NAME` | `.env.development.local` (`.env.test` sets one; override it in `.env.test.local`) | `docker:up:*` / `docker:down:*` refuse to run without one, so two checkouts never share a Docker Compose project (CI is exempt). See [`docs/knowledge/env-file-loading-and-local-overrides.md`](docs/knowledge/env-file-loading-and-local-overrides.md). |
+| `MOCK_GOOGLE_OAUTH_TEST=true` | `.env.test.local` | Registers the test-only Google sign-in provider that `cypress/e2e/auth/mfa.cy.ts` uses; without it the SSO / MFA specs of the UI suite fail. It takes effect only with the sentinel file `test:e2e:build` / `test:e2e:cy:start` write, so it cannot enable the provider in a deployment. |
+
+For production, set `AUTH_SECRET` in the Vercel dashboard.
 
 `AUTH_SECRET` also encrypts MFA secrets and attachment names. To change it without losing them, keep the old value in `AUTH_SECRET_PREVIOUS` and run `npm run secrets:reencrypt` (see [`docs/knowledge/authentication.md`](docs/knowledge/authentication.md), "Rotating `AUTH_SECRET`"). `BCRYPT_COST` (10 to 15, default 10) sets the password hashing cost.
 
 ### Quick Start (One Command)
 
-After installing dependencies, a single command starts the database, generates code, runs migrations, seeds, and launches the dev server:
+After installing dependencies and creating the local env files above, a single command starts the database, generates code, runs migrations, seeds, and launches the dev server:
 
 ```bash
 npm run dev:full
@@ -398,6 +409,8 @@ See [docs/knowledge/performance-improvements.md](docs/knowledge/performance-impr
 npm run test
 ```
 
+On a fresh checkout run `npm run db:generate` first: the tests import the Prisma client, which it generates.
+
 ### Python Generator Tests (pytest)
 
 ```bash
@@ -439,29 +452,37 @@ Next.js loads environment files automatically based on `NODE_ENV`:
 | File | Environment | Notes |
 |------|------------|-------|
 | `.env` | All | Common baseline (committed) |
-| `.env.development` | Development | PORT 3001, postgres-dev (port 5433) |
-| `.env.test` | Test/E2E | PORT 3000, postgres-test (port 5432), redis-test (port 6379) |
-| `.env.production` | Production | Set variables in Vercel dashboard (gitignored) |
-| `.env.local` | Local secrets | Gitignored; created manually if needed |
+| `.env.development` | Development | Committed: PORT 3001, postgres-dev (port 5433) |
+| `.env.development.local` | Development | Gitignored: `AUTH_SECRET`, `COMPOSE_PROJECT_NAME`, local overrides |
+| `.env.test` | Test/E2E | Committed: test ports, `COMPOSE_PROJECT_NAME`, test-only settings |
+| `.env.test.local` | Test/E2E | Gitignored: `AUTH_SECRET`, `MOCK_GOOGLE_OAUTH_TEST`, local overrides |
+| `.env.local` | Development, Production | Gitignored; never read when `NODE_ENV=test` |
+| `.env.production`, `.env.production.local` | Production | Gitignored; on Vercel, set variables in the dashboard |
+
+A `.local` file wins over its committed counterpart. `docker:up:*` / `docker:down:*` read the same pair
+(`.env.<env>`, then `.env.<env>.local`).
 
 Key variables:
 
 | Variable | Development | Test | Production |
 |----------|------------|------|-----------|
-| `PORT` | 3001 | 3000 | Vercel-assigned |
-| `DATABASE_URL` | `postgresql://…@localhost:5433/my_next_dev` | `postgresql://…@localhost:5432/my_next_test` | Vercel env var |
-| `REDIS_URL` | not set (in-memory fallback) | `redis://localhost:6379` | managed |
-| `AUTH_SECRET` | set in `.env.development` | set in `.env.test` | set in Vercel |
-| `NEXTAUTH_URL` | `http://localhost:3001` | `http://localhost:3000` | production URL |
+| `PORT` | 3001 | `PORT` in `.env.test` | Vercel-assigned |
+| `DATABASE_URL` | `postgresql://…@localhost:5433/my_next_dev` | `postgresql://…@localhost:<POSTGRES_PORT>/my_next_test` | Vercel env var |
+| `REDIS_URL` | not set (in-memory fallback) | `redis://localhost:<REDIS_PORT>` | managed |
+| `AUTH_SECRET` | set in `.env.development.local` | set in `.env.test.local` | set in Vercel |
+| `NEXTAUTH_URL` | `http://localhost:3001` | `http://localhost:<PORT>` | production URL |
 
-No manual environment switching or symlinks are required.
+The test ports are `PORT`, `POSTGRES_PORT` and `REDIS_PORT` in `.env.test`; `docker-compose.test.yml` falls back to
+5432 / 6379 only when they are unset. No manual environment switching or symlinks are required.
 
 ### Changing the Port
 
-If port 3001 (dev) or 3000 (test) conflicts with another application, update `PORT` in the relevant env file — no edits to `docker-compose.*.yml` are needed:
+If a port conflicts with another application or another checkout, override it in the `.local` file — no edits to
+`docker-compose.*.yml` are needed. The URLs in the committed files spell the port out, so change them with it:
 
-- Development: set `PORT=<new-port>` in `.env.development`
-- Test: set `PORT=<new-port>` in `.env.test`
+- Development (`.env.development.local`): `PORT` with `NEXTAUTH_URL`, `POSTGRES_PORT` with `DATABASE_URL`
+- Test (`.env.test.local`): `PORT` with `NEXTAUTH_URL`, `POSTGRES_PORT` with `DATABASE_URL`, `REDIS_PORT` with
+  `REDIS_URL`, and a `COMPOSE_PROJECT_NAME` of its own
 
 ### Local Production Build
 
