@@ -6704,8 +6704,9 @@ def form_upsert_context(ctx: dict, schema: dict) -> dict:
     for c in non_comment_ch:
         if c.get('output_type') == 'list' or (c.get('relationship') or {}).get('type') == 'many-to-many':
             continue
-        if c['property_name'] in custom_grid_props:
-            continue  # no generated columns, so no relation cell configs
+        # A grid replaced by a hand-written component (custom_grid_props) still gets its
+        # column definitions, built with these configs and handed to the component as
+        # `columns`, so its configs are declared too (Issue #1466).
         cdef = _raw_def(c['name'], schema)
         parent_fk_props_cdef = resolve_parent_fk_props(c, cdef, model) | set(c.get('exclusive_parent_fks') or ())
         child_prop_name = c['property_name']

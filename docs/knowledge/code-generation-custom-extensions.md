@@ -146,6 +146,9 @@ cover the component with its own tests. The default `dashboard.widgets` property
 offers the data source as a list of the `x-display.dashboard` entities the user can read (see
 `docs/knowledge/schema-yaml-configuration.md`, "Dashboard membership").
 
+The FK columns of the child keep their option sources: the form declares the `{prop}Config` of every FK column it hands to
+the column hook, also when the component replaces the grid, so `columns` carries working FK cells (Issue #1466).
+
 #### The `view` target: replacing the read-only grid on the view page
 
 With `view` in `target` (Issue #1465), the parent's `FormView.tsx` draws `<WidgetsView ... />` instead of the read-only

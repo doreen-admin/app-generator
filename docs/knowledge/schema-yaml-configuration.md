@@ -1734,6 +1734,29 @@ edit form draws the hand-written `components/<parent>/<prop>.tsx` instead of the
 contract; with `view` every parent's view page draws `components/<parent>/<prop>_view.tsx` instead of the
 read-only grid (`code-generation-custom-extensions.md`, "On a child array property").
 
+A foreign key of the child's own (besides the bridge column) is declared as on any entity: the column
+with `x-relationship`, optionally with the relation entry beside it (Issue #1466):
+
+```yaml
+step_placement:
+  x-bridge: { name: step_placementable, parents: [test_case_version, step_version] }
+  properties:
+    step_placementable_id: {}
+    placed_step_version_id:
+      x-relationship: { labelField: name }
+    placed_step_version:
+      $ref: "#/definitions/step_version"
+  required: [placed_step_version]
+```
+
+The grid shows it as an autocomplete column labelled by `labelField`. Each parent's create and update check
+that the referenced row is reachable by the actor, and its delete is refused (403) while a child row
+references a row the actor cannot reach (the delete check reads the children through the bridge row).
+`build_user_schema.py` drops the relation entry (`placed_step_version`) of a standalone entity, an embedded
+or x-bridge child, whose many-to-one foreign key column carries `x-relationship`, with its name in `required`: the
+foreign key already gives the relation, and the entry would otherwise be read as a second, untyped column
+of the child.
+
 ### Earlier forms
 
 The object form with `child`, `parentCardinality` and parent entries `{role, target, labelField}` gave the child

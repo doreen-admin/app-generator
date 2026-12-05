@@ -1475,12 +1475,22 @@ def _set_fk_checks(children_data: list[dict], schema: dict) -> list[dict]:
 
 def _child_fk_delete_checks(children_data: list[dict]) -> list[dict]:
     """Inline child rows written by the parent whose own foreign keys are checked:
-    deleting the parent deletes them, so their stored references are checked too."""
-    return [
-        {'prop': c['property_name'], 'checks': c['fk_write_checks']}
-        for c in children_data
-        if not c['use_connect'] and c.get('fk_write_checks')
-    ]
+    deleting the parent deletes them, so their stored references are checked too.
+
+    `select` is the Prisma select entry that reads the rows off the parent row and
+    `path` the access path to them (`_row` + path), both from `_child_select`: an
+    x-bridge child is reached through the parent's bridge row, not as a relation of
+    the parent model (Issue #1466)."""
+    out = []
+    for c in children_data:
+        if c['use_connect'] or not c.get('fk_write_checks'):
+            continue
+        inner = '{ select: { ' + ''.join(f"{k['prop']}: true, " for k in c['fk_write_checks']) + '} }'
+        select, path = _child_select(c, inner)
+        # The bridge FK of an x-bridge parent is required (§7.6), so the path needs no `?.`.
+        out.append({'prop': c['property_name'], 'checks': c['fk_write_checks'],
+                    'select': select, 'path': path.replace('?.', '.')})
+    return out
 
 
 def _build_child_fk_check(children_data: list[dict], for_update: bool,

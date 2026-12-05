@@ -1,21 +1,37 @@
 """
-A child array drawn by hand-written components on the view page (Issue #1465).
+A child array drawn by hand-written components on the view page (Issue #1465), and an
+x-bridge child with a foreign key of its own (Issue #1466).
 
-`x-custom-component` with a `view` target on a child array property (an embedded
+#1465: `x-custom-component` with a `view` target on a child array property (an embedded
 one-to-many child, or the bridge's array property of an x-bridge child) makes the parent's
 FormView draw `components/<parent>/<prop>_view.tsx` instead of the generated read-only grid.
+
+#1466: an x-bridge child whose own foreign key is declared with `x-relationship` and a `$ref`
+relation property generates code that compiles for every parent:
+  1. the child's type declares the relation once: build_user_schema drops the `$ref` entry of a
+     standalone entity next to its own FK column with `x-relationship`, which already yields the
+     relation (otherwise it was a second, untyped column of the child everywhere: type, grid
+     column, required row field, Prisma write);
+  2. the parent form declares the FK column's option source whenever it passes it, also when a
+     hand-written component replaces the child grid;
+  3. the delete reachability check reads the child rows through the parent's bridge row.
+
+The fixture `code_generator/tests/fixtures/security_matrix_e2e_gate/` builds and type-checks the
+same shapes in a whole app (sx_memo, sx_placement, sx_contact).
 
 Run:
     cd code_generator && python3 -m pytest tests/test_child_custom_view_and_bridge_child_fk.py -v
 """
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 from jinja2 import Environment, FileSystemLoader
 
 from build_context import build_context
-from generate_types import extract_entities
-from generators import form_upsert_context, form_view_context
+from context import build_entity_context
+from generate_types import _make_env, extract_entities
+from generators import form_upsert_context, form_view_context, service_context
 from validate import SchemaValidationError, validate_schema
 
 _CUID = {'type': 'string', 'pattern': '^c[a-z0-9]{24,}$'}
@@ -25,7 +41,9 @@ _ALL_TRUE = {'list': True, 'view': True, 'new': True, 'edit': True, 'delete': Tr
 
 def _bridge_schema(custom: dict | None = None) -> dict:
     """Bridge `placementable` holding `placements`; child `placement` (x-bridge, parents work and
-    scene) with its own required FK `step_id` to the organization-scoped entity `step`."""
+    scene) with its own required FK `step_id` to the organization-scoped entity `step` (the shape
+    of Issue #1466, as build_user_schema hands it on: the `step` relation entry is dropped, see
+    test_standalone_child_drops_the_relation_entry_its_fk_gives)."""
     placements = {'type': 'array', 'items': {'$ref': '#/definitions/placement'}, 'x-parent-fk': ['placementable_id']}
     if custom is not None:
         placements['x-custom-component'] = custom
@@ -154,6 +172,111 @@ def test_without_a_view_target_the_view_page_draws_the_generated_grid(custom):
     assert '<FieldsViewGrid fields={src.widgets} columns={widgetsColumns} />' in out
     assert 'WidgetsView' not in out
     assert fv['has_generated_view_grid'] is True
+
+
+# ---------------------------------------------------------------------------
+# Issue #1466: an x-bridge child with a foreign key of its own
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('parent', ['work', 'scene'])
+def test_child_type_declares_the_relation_once(parent):
+    schema = _bridge_schema()
+    types = build_entity_context(_entity(schema, parent), schema)
+    [child] = [c for c in types.children if c.property_name == 'placements']
+    assert [f.name for f in child.fields] == ['id', 'placementable_id', 'step_no', 'step_id']
+    assert [r.relation_name for r in child.relationships] == ['step']
+    out = _make_env().get_template('types.ts.jinja2').render(**asdict(types))
+    block = out[out.index('export type Placement = {'):]
+    block = block[:block.index('};')]
+    assert block.count('  step:') == 0 and block.count('  step?:') == 1
+    assert '  step?: Step | null;' in block
+
+
+_PRISMA = """
+model step {
+  id String @id @default(cuid())
+  name String
+  placements placement[]
+  @@index([name])
+}
+
+model placement {
+  id String @id @default(cuid())
+  step_no Int
+  step_id String
+  step step @relation(fields: [step_id], references: [id])
+  backup_step_id String?
+  backup_step step? @relation("Backup", fields: [backup_step_id], references: [id])
+  @@index([step_id])
+  @@index([backup_step_id])
+}
+"""
+
+
+def test_standalone_child_drops_the_relation_entry_its_fk_gives(tmp_path):
+    from build_user_schema import build_intermediate_schema
+    from schema_deriver import parse_prisma_schema
+    path = tmp_path / 'schema.prisma'
+    path.write_text(_PRISMA.replace('placements placement[]', 'placements placement[]\n  backups placement[] @relation("Backup")'))
+    user_schema = {'definitions': {
+        'step': {'x-generate': _ALL_TRUE, 'properties': {'name': {}}},
+        'placement': {
+            'properties': {
+                'step_no': {},
+                'step_id': {'x-relationship': {'labelField': 'name'}},
+                'step': {'$ref': '#/definitions/step'},
+                # A relation entry alone: its FK column is auto-inferred (§2), so the same applies.
+                'backup_step': {'$ref': '#/definitions/step'},
+            },
+        },
+    }}
+    placement = build_intermediate_schema(user_schema, parse_prisma_schema(path))['definitions']['placement']
+    assert 'step' not in placement['properties']
+    assert 'step' not in placement['required'] and 'step_id' in placement['required']
+    user_schema['definitions']['placement']['required'] = ['step']
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')  # the redundant-required warning of build_user_schema
+        placement = build_intermediate_schema(user_schema, parse_prisma_schema(path))['definitions']['placement']
+    assert 'step' not in placement['required']
+    assert placement['properties']['step_id']['x-relationship']['target'] == 'step'
+    assert 'backup_step' not in placement['properties']
+    assert placement['properties']['backup_step_id']['x-relationship']['target'] == 'step'
+
+
+@pytest.mark.parametrize('custom', [None, {'target': ['upsert']}, {'target': ['upsert', 'view']}])
+def test_parent_form_declares_the_fk_column_config_it_passes(custom):
+    schema = _bridge_schema(custom)
+    for parent in ('work', 'scene'):
+        ctx = form_upsert_context(build_context(_entity(schema, parent), schema), schema)
+        assert 'const placementsColumns = usePlacementsColumns(true, stepIdConfig);' in ctx['child_grid_setup']
+        assert 'const stepIdConfig = useMemo<EntityAutocompleteCellConfig>(' in ctx['child_entity_rel_opt']
+
+
+@pytest.mark.parametrize('parent', ['work', 'scene'])
+def test_delete_check_reads_the_children_through_the_bridge(parent):
+    schema = _bridge_schema({'target': ['upsert']})
+    ctx = build_context(_entity(schema, parent), schema)
+    ctx = {**ctx, **service_context(ctx, schema)}
+    out = _env().get_template('service.ts.jinja2').render(**ctx)
+    fn = out[out.index(f'export async function assertDeleteReferencesReachable{parent.capitalize()}('):]
+    fn = fn[:fn.index('\n}\n')]
+    assert 'placementable: { select: { placements: { select: { step_id: true, } } } }' in fn
+    assert '..._row.placementable.placements.flatMap((_c) => [' in fn
+    assert "{ model: 'step', id: _c.step_id," in fn
+    # Not as a relation of the parent model, which it is not.
+    assert 'select: { placements:' not in fn.replace('placementable: { select: { placements:', '')
+    assert '_row.placements' not in fn
+
+
+def test_delete_check_of_a_plain_child_is_unchanged():
+    from build_context import _child_fk_delete_checks
+    [entry] = _child_fk_delete_checks([{
+        'property_name': 'lines', 'use_connect': False,
+        'fk_write_checks': [{'prop': 'account_id', 'target': 'account', 'self_only': False}],
+    }])
+    assert entry['select'] == 'lines: { select: { account_id: true, } }'
+    assert entry['path'] == '.lines'
 
 
 # ---------------------------------------------------------------------------
