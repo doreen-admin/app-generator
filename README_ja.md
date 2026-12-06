@@ -209,6 +209,11 @@ echo "MOCK_GOOGLE_OAUTH_TEST=true" >> .env.test.local
 | `COMPOSE_PROJECT_NAME` | `.env.development.local`（`.env.test` には設定済み。`.env.test.local` で上書き） | 未設定の場合 `docker:up:*` / `docker:down:*` は実行を拒否します。2 つのチェックアウトが同じ Docker Compose プロジェクトを共有しないためです（CI は対象外）。[`docs/knowledge/env-file-loading-and-local-overrides.md`](docs/knowledge/env-file-loading-and-local-overrides.md) を参照。 |
 | `MOCK_GOOGLE_OAUTH_TEST=true` | `.env.test.local` | `cypress/e2e/auth/mfa.cy.ts` が使うテスト専用の Google サインインプロバイダーを登録します。未設定の場合、UI スイートの SSO / MFA スペックが失敗します。`test:e2e:build` / `test:e2e:cy:start` が書き込むセンチネルファイルがあるときだけ有効になるため、デプロイ環境でプロバイダーが有効になることはありません。 |
 
+Orca のワークツリーでは、`orca.yaml` のセットアップがテスト環境についてこれを行います。メインのチェックアウトから
+`.env.test.local` をコピーし（`.worktreeinclude`）、`scripts/worktree-setup.js` がワークツリー固有のポート、URL、
+`COMPOSE_PROJECT_NAME` を書き込むため、複数のワークツリーで同時にゲートを実行できます。
+[`docs/knowledge/orca-worktree-setup.md`](docs/knowledge/orca-worktree-setup.md) を参照。
+
 本番環境では `AUTH_SECRET` を Vercel ダッシュボードで設定します。
 
 `AUTH_SECRET` は MFA シークレットと添付ファイル名の暗号化にも使われます。これらを失わずに値を変更するには、旧い値を `AUTH_SECRET_PREVIOUS` に残したまま `npm run secrets:reencrypt` を実行してください（[`docs/knowledge/authentication.md`](docs/knowledge/authentication.md) の "Rotating `AUTH_SECRET`" を参照）。`BCRYPT_COST`（10〜15、既定値 10）はパスワードハッシュのコストを設定します。

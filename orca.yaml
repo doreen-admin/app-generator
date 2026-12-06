@@ -1,0 +1,7 @@
+# Orca worktree setup. See docs/knowledge/orca-worktree-setup.md.
+scripts:
+  setup: |
+    node scripts/worktree-setup.js
+    npm ci
+    python3 -m venv .venv
+    .venv/bin/pip install -q -r requirements.txt

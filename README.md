@@ -232,6 +232,11 @@ echo "MOCK_GOOGLE_OAUTH_TEST=true" >> .env.test.local
 | `COMPOSE_PROJECT_NAME` | `.env.development.local` (`.env.test` sets one; override it in `.env.test.local`) | `docker:up:*` / `docker:down:*` refuse to run without one, so two checkouts never share a Docker Compose project (CI is exempt). See [`docs/knowledge/env-file-loading-and-local-overrides.md`](docs/knowledge/env-file-loading-and-local-overrides.md). |
 | `MOCK_GOOGLE_OAUTH_TEST=true` | `.env.test.local` | Registers the test-only Google sign-in provider that `cypress/e2e/auth/mfa.cy.ts` uses; without it the SSO / MFA specs of the UI suite fail. It takes effect only with the sentinel file `test:e2e:build` / `test:e2e:cy:start` write, so it cannot enable the provider in a deployment. |
 
+In an Orca worktree, `orca.yaml`'s setup does this for the test environment: it copies `.env.test.local` from the main
+checkout (`.worktreeinclude`) and `scripts/worktree-setup.js` writes the worktree's own ports, URLs and
+`COMPOSE_PROJECT_NAME` into it, so worktrees can run the gates side by side. See
+[`docs/knowledge/orca-worktree-setup.md`](docs/knowledge/orca-worktree-setup.md).
+
 For production, set `AUTH_SECRET` in the Vercel dashboard.
 
 `AUTH_SECRET` also encrypts MFA secrets and attachment names. To change it without losing them, keep the old value in `AUTH_SECRET_PREVIOUS` and run `npm run secrets:reencrypt` (see [`docs/knowledge/authentication.md`](docs/knowledge/authentication.md), "Rotating `AUTH_SECRET`"). `BCRYPT_COST` (10 to 15, default 10) sets the password hashing cost.

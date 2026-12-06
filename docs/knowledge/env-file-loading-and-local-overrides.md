@@ -153,6 +153,9 @@ remains the durable mechanism for anyone who isn't manually exporting.
 ## Related
 
 - `scripts/docker-compose-env.js` — the fix in this repo.
+- `scripts/worktree-setup.js` (run by Orca's `orca.yaml` `scripts.setup`) gives each git worktree its own
+  ports, URLs and `COMPOSE_PROJECT_NAME` by writing them into the worktree's gitignored `.env.test.local`,
+  which wins over the tracked `.env.test` through both paths above. See `orca-worktree-setup.md`.
 - This repo is also consumed through isolated git worktrees by separate
   internal tooling that derives a per-worktree `COMPOSE_PROJECT_NAME` and
   ports and writes them directly into the worktree's `.env.test`, to avoid
