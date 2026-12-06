@@ -24,7 +24,17 @@
 // worktrees one at a time: two setups running at once can pick the same slot.
 // See docs/knowledge/orca-worktree-setup.md.
 const { execFileSync } = require('node:child_process');
-const { copyFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
+const {
+  closeSync,
+  constants: fsConstants,
+  copyFileSync,
+  fstatSync,
+  ftruncateSync,
+  openSync,
+  readFileSync,
+  readSync,
+  writeSync,
+} = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 
@@ -33,8 +43,53 @@ const LOCAL_FILE = '.env.test.local';
 const SLOT_STEP = 10;
 const MANAGED_HEADER = '# --- per-worktree values (scripts/worktree-setup.js) ---';
 
+// No existsSync() before the read: a check followed by a separate use of the
+// same path is a race (CodeQL js/file-system-race). ENOENT means "no file".
 function readText(file) {
-  return existsSync(file) ? readFileSync(file, 'utf8') : '';
+  try {
+    return readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return '';
+    throw err;
+  }
+}
+
+// Read, transform and write back through one file descriptor, so the file
+// that is written is the file that was read: there is no second path lookup
+// in which the file could be replaced (CodeQL js/file-system-race). The file
+// must exist; main() creates it first when it is missing.
+function updateFile(file, transform) {
+  const fd = openSync(file, 'r+');
+  try {
+    const size = fstatSync(fd).size;
+    const buffer = Buffer.alloc(size);
+    let read = 0;
+    while (read < size) {
+      const n = readSync(fd, buffer, read, size - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    const next = Buffer.from(transform(buffer.subarray(0, read).toString('utf8')), 'utf8');
+    ftruncateSync(fd, 0);
+    let written = 0;
+    while (written < next.length) {
+      written += writeSync(fd, next, written, next.length - written, written);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Creates an empty file; false when it already exists ('wx' fails with EEXIST
+// instead of truncating, so no separate existence check is needed).
+function createEmpty(file) {
+  try {
+    closeSync(openSync(file, 'wx'));
+    return true;
+  } catch (err) {
+    if (err && err.code === 'EEXIST') return false;
+    throw err;
+  }
 }
 
 // Last-line-wins `KEY=value` parse with optional quotes, the same rule
@@ -160,12 +215,16 @@ async function main() {
   }
 
   const localPath = path.join(here, LOCAL_FILE);
-  if (!existsSync(localPath)) {
-    const source = path.join(mainCheckout, LOCAL_FILE);
-    if (existsSync(source)) {
-      copyFileSync(source, localPath);
-      console.log(`[worktree-setup] Copied ${LOCAL_FILE} from ${mainCheckout}.`);
-    } else {
+  const source = path.join(mainCheckout, LOCAL_FILE);
+  // COPYFILE_EXCL instead of an existsSync() check: the copy itself fails with
+  // EEXIST when the worktree already has the file (Orca copied it), and with
+  // ENOENT when the main checkout has none.
+  try {
+    copyFileSync(source, localPath, fsConstants.COPYFILE_EXCL);
+    console.log(`[worktree-setup] Copied ${LOCAL_FILE} from ${mainCheckout}.`);
+  } catch (err) {
+    if (!err || (err.code !== 'EEXIST' && err.code !== 'ENOENT')) throw err;
+    if (err.code === 'ENOENT' && createEmpty(localPath)) {
       console.warn(
         `[worktree-setup] ${source} does not exist; ${LOCAL_FILE} will hold only the per-worktree values. ` +
           'Add AUTH_SECRET and MOCK_GOOGLE_OAUTH_TEST=true to it before running the gates (see README).',
@@ -174,17 +233,18 @@ async function main() {
   }
 
   const basePath = path.join(here, BASE_FILE);
-  if (!existsSync(basePath)) {
-    console.error(`[worktree-setup] ${basePath} is missing; cannot derive the per-worktree values.`);
+  const baseText = readText(basePath);
+  if (!baseText) {
+    console.error(`[worktree-setup] ${basePath} is missing or empty; cannot derive the per-worktree values.`);
     process.exit(1);
   }
-  const base = parseEnv(readText(basePath));
+  const base = parseEnv(baseText);
   const slot = pickSlot(
     slotOf(here),
     worktrees.filter((dir) => dir !== here).map(slotOf),
   );
   const values = computeValues(base, slot, here);
-  writeFileSync(localPath, mergeLocalEnv(readText(localPath), values));
+  updateFile(localPath, (text) => mergeLocalEnv(text, values));
 
   console.log(`[worktree-setup] Wrote slot ${slot} values to ${localPath}:`);
   for (const key of ['PORT', 'POSTGRES_PORT', 'REDIS_PORT', 'COMPOSE_PROJECT_NAME']) {

@@ -125,6 +125,20 @@ describe('worktree-setup in a real git repository', () => {
     expect(readFileSync(path.join(main, '.env.test.local'), 'utf8')).toBe('AUTH_SECRET=secret\n');
   });
 
+  it('keeps a .env.test.local the worktree already has (copied by Orca) and does not overwrite it from main', () => {
+    const wt = path.join(root, 'delta');
+    git(main, 'worktree', 'add', '-q', wt);
+    writeFileSync(path.join(wt, '.env.test.local'), 'AUTH_SECRET=own\nPORT=3000\n');
+    rmSync(path.join(main, '.env.test.local'));
+    const result = run(wt);
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain('does not exist');
+    const env = localEnv(wt);
+    expect(env.AUTH_SECRET).toBe('own');
+    expect(env.PORT).toBe('3010');
+    expect(readFileSync(path.join(wt, '.env.test.local'), 'utf8').match(/^PORT=/gm)).toHaveLength(1);
+  });
+
   it('writes the values even when the main checkout has no .env.test.local', () => {
     rmSync(path.join(main, '.env.test.local'));
     const wt = path.join(root, 'gamma');
