@@ -17,6 +17,10 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   with `components/<parent>/<prop>_view.tsx`. See `docs/knowledge/code-generation-custom-extensions.md` ("The `view`
   target").
 
+- **A `[csp:violation]` log line names the origin of the code that caused the violation** (`source`, from the report's
+  `source-file`; scheme, host and port only), so violations from the Vercel Toolbar or a browser extension can be told
+  apart from the app's own. See `docs/knowledge/content-security-policy.md` "Violation reports".
+
 ### Changed
 - **`generate-code` checks more of the schema.** **Action:** fix any of these it now reports:
   - a dotted `labelField` with a segment missing from `schema.prisma`, a to-many hop, or a relation as the last segment
