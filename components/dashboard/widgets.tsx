@@ -29,7 +29,7 @@ import ListQueryPanel from '@/components/_standard/ListQueryPanel';
 import { joinConditions, panelSpecOf, splitConditions } from './filter-panel';
 import { useProblemMessage } from './widget-problem-message';
 import {
-  groupByChoices, normalizeRow, seriesChoices, showsBucket, showsSeries, stackModeEnabled,
+  groupByChoices, normalizeRow, seriesChoices, showsBucket, showsSeries, showsValueField, stackModeEnabled,
 } from './widget-rules';
 
 type Row = Record<string, unknown>;
@@ -129,6 +129,7 @@ const Widgets = forwardRef<WidgetsHandle, WidgetsProps>(function Widgets({ initi
       merged.series_field = null;
       merged.group_by_bucket = null;
       merged.stack_mode = null;
+      merged.value_field = null;
       // Conditions on a field the new data source cannot filter by mean nothing for it.
       const spec = entity.filter ?? EMPTY_FILTER_SPEC;
       merged.filter_conditions = (parseFilterConditions(merged.filter_conditions) ?? [])
@@ -181,6 +182,9 @@ const Widgets = forwardRef<WidgetsHandle, WidgetsProps>(function Widgets({ initi
         const fields = known?.groupable_fields ?? [];
         const groupOptions = withCurrentField(fieldOptionsOf(groupByChoices(fields, row.chart_type)), row.group_by_field);
         const seriesOptions = withCurrentField(fieldOptionsOf(seriesChoices(fields, row)), row.series_field);
+        // The numeric fields a sum can add up (Issue #1473).
+        const valueOptions = withCurrentField(fieldOptionsOf(known?.value_fields ?? []), row.value_field);
+        const aggregateOptions = optionsOf('aggregate');
         // The rest of what the widget view would complain about (filter, bucket, time zone, ...), shown while editing.
         // The data source and group-by problems have their own, more specific alerts above and below.
         const otherProblems = findWidgetProblems(DASHBOARDABLE_ENTITIES, row)
@@ -221,6 +225,24 @@ const Widgets = forwardRef<WidgetsHandle, WidgetsProps>(function Widgets({ initi
                 required
               />
               {row.chart_type === 'line' && <AppText variant="caption" mb={1}>{t('lineNeedsDatetime')}</AppText>}
+              {aggregateOptions.length > 0 && (
+                <AppFieldSelect
+                  label={tf('aggregate')}
+                  options={aggregateOptions}
+                  value={selectValue(aggregateOptions, row.aggregate ?? 'count')}
+                  onChange={(v) => update(id, { aggregate: v ?? 'count' })}
+                  required
+                />
+              )}
+              {known && showsValueField(row) && (
+                <AppFieldSelect
+                  label={tf('valueField')}
+                  options={valueOptions}
+                  value={selectValue(valueOptions, row.value_field)}
+                  onChange={(v) => update(id, { value_field: v || null })}
+                  required
+                />
+              )}
               {unknownField && <AppAlert severity="error" mb={1}>{t('unknownField', { name: String(row.group_by_field) })}</AppAlert>}
               {known && showsBucket(fields, row) && (
                 <AppFieldSelect

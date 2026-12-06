@@ -5,7 +5,15 @@
 import prisma from '@/lib/prisma';
 import { DASHBOARDABLE_ENTITIES, findDashboardEntity, findDashboardField, DashboardField } from './catalog';
 import { requireDashboardReadScope, tryDashboardReadScope, combineWhere } from './access-where';
-import { duplicateLabelsProblem, findWidgetProblems, WidgetProblemError, type WidgetInput } from './widget-problem';
+import {
+  duplicateLabelsProblem,
+  findWidgetProblems,
+  summedField,
+  WidgetProblemError,
+  type WidgetAggregate,
+  type WidgetInput,
+} from './widget-problem';
+import { ValueSum, sumValueToNumber } from './value-sum';
 import { conditionClauses, parseFilterConditions, EMPTY_FILTER_SPEC, type FilterCondition } from './filter-conditions';
 import { DEFAULT_TIMEZONE, type Timezone } from '@/lib/_timezone';
 import { labelSelect, renderLabel } from '@/lib/_label_parts';
@@ -20,14 +28,32 @@ import {
 export { truncateToBucket };
 
 // Type definitions live here to avoid circular imports with aggregate.ts.
+// `count` is the bar's value: the number of records, or the sum of the widget's value field (Issue #1473). The name
+// is kept so the REST response did not change shape.
 export type AggregateBucket = { label: string; count: number };
-export type { BucketGranularity, FilterCondition };
+export type { BucketGranularity, FilterCondition, WidgetAggregate };
+
+/** What each record adds to its bar (Issue #1473): 1 (`count`, the default) or the value of `value_field` (`sum`). */
+export type WidgetMeasure = { aggregate?: string | null; value_field?: string | null };
+
+// The resolved measure: null counts records, a field name sums that field.
+type Summed = string | null;
+
+// groupBy arguments and the value of one groupBy row, for the measure.
+function measureArgs(summed: Summed): Record<string, unknown> {
+  return summed ? { _sum: { [summed]: true } } : { _count: { id: true } };
+}
+function measureOfRow(summed: Summed, row: Record<string, unknown>): number {
+  if (!summed) return (row._count as { id: number }).id;
+  return sumValueToNumber((row._sum as Record<string, unknown> | undefined)?.[summed]);
+}
 
 // `timezone` is set only when time buckets were computed in a zone other than UTC, so the caller
-// can label the chart with the zone's translated name.
+// can label the chart with the zone's translated name. `value_field` is set only for a sum (Issue #1473): the values
+// are sums of that field, not record counts.
 export type AggregateOutput =
-  | { kind: 'single'; data: AggregateBucket[]; timezone?: Timezone }
-  | { kind: 'multi'; categories: string[]; series: { label: string; data: number[] }[]; timezone?: Timezone };
+  | { kind: 'single'; data: AggregateBucket[]; timezone?: Timezone; value_field?: string }
+  | { kind: 'multi'; categories: string[]; series: { label: string; data: number[] }[]; timezone?: Timezone; value_field?: string };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyPrismaModel = { groupBy: (args: any) => Promise<any[]>; findMany: (args: any) => Promise<any[]> };
@@ -121,6 +147,19 @@ function applyLabel(labelMap: Map<string, string>, raw: unknown, field: Dashboar
   return labelMap.get(rawKey(raw)) ?? (field.kind === 'fk' ? '(unknown)' : String(raw));
 }
 
+// A bucket's value is added up in TypeScript: a record count, or an exact sum of the value field (value-sum.ts).
+class BucketValue {
+  private records = 0;
+  private readonly sum = new ValueSum();
+  add(summed: Summed, row: Record<string, unknown>): void {
+    if (summed) this.sum.add(row[summed]);
+    else this.records += 1;
+  }
+  value(summed: Summed): number {
+    return summed ? this.sum.toNumber() : this.records;
+  }
+}
+
 // Fetch all rows and group by timestamp bucket in TypeScript (no raw SQL).
 async function aggregateBucketSingle(
   entityName: string,
@@ -128,23 +167,25 @@ async function aggregateBucketSingle(
   bucket: BucketGranularity,
   where: Record<string, unknown> | undefined,
   zone: Timezone,
+  summed: Summed,
 ): Promise<{ kind: 'single'; data: AggregateBucket[]; timezone?: Timezone }> {
   const rows = await getModelClient(entityName).findMany({
-    select: { [field.name]: true },
+    select: { [field.name]: true, ...(summed ? { [summed]: true } : {}) },
     where,
   }) as Array<Record<string, unknown>>;
 
-  const counts = new Map<string, number>();
+  const values = new Map<string, BucketValue>();
   for (const row of rows) {
     const val = row[field.name];
     const key = bucketKeyOf(val, bucket, zone);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (!values.has(key)) values.set(key, new BucketValue());
+    values.get(key)!.add(summed, row);
   }
 
-  const sorted = [...counts.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-  const data = sorted.map(([key, count]) => ({
+  const sorted = [...values.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const data = sorted.map(([key, value]) => ({
     label: key === '(unspecified)' ? key : formatBucketKey(key, bucket),
-    count,
+    count: value.value(summed),
   }));
   assertUniqueLabels(entityName, 'group_by_field', field, data.map((d) => d.label));
   return {
@@ -163,14 +204,15 @@ async function aggregateBucketMultiSeries(
   where: Record<string, unknown> | undefined,
   zone: Timezone,
   userId: string,
+  summed: Summed,
 ): Promise<{ kind: 'multi'; categories: string[]; series: { label: string; data: number[] }[]; timezone?: Timezone }> {
   const rows = await getModelClient(entityName).findMany({
-    select: { [catField.name]: true, [serField.name]: true },
+    select: { [catField.name]: true, [serField.name]: true, ...(summed ? { [summed]: true } : {}) },
     where,
   }) as Array<Record<string, unknown>>;
 
-  // Accumulate (bucketKey, seriesKey) → count
-  const counts = new Map<string, Map<string, number>>();
+  // Accumulate (bucketKey, seriesKey) → count or sum
+  const counts = new Map<string, Map<string, BucketValue>>();
   const bucketOrder: string[] = [];
 
   for (const row of rows) {
@@ -183,7 +225,8 @@ async function aggregateBucketMultiSeries(
       bucketOrder.push(bucketKey);
     }
     const inner = counts.get(bucketKey)!;
-    inner.set(serKey, (inner.get(serKey) ?? 0) + 1);
+    if (!inner.has(serKey)) inner.set(serKey, new BucketValue());
+    inner.get(serKey)!.add(summed, row);
   }
   const rawSerVals = distinctRaw(rows.map((r) => r[serField.name]));
 
@@ -194,7 +237,7 @@ async function aggregateBucketMultiSeries(
 
   const series = rawSerVals.map((sv) => ({
     label: applyLabel(serLabels, sv, serField),
-    data: bucketOrder.map((bk) => counts.get(bk)?.get(rawKey(sv)) ?? 0),
+    data: bucketOrder.map((bk) => counts.get(bk)?.get(rawKey(sv))?.value(summed) ?? 0),
   }));
   assertUniqueLabels(entityName, 'series_field', serField, series.map((s) => s.label));
 
@@ -207,10 +250,11 @@ async function aggregateMultiSeries(
   serField: DashboardField,
   where: Record<string, unknown> | undefined,
   userId: string,
+  summed: Summed,
 ): Promise<{ kind: 'multi'; categories: string[]; series: { label: string; data: number[] }[] }> {
   const rows = await getModelClient(entityName).groupBy({
     by: [catField.name, serField.name],
-    _count: { id: true },
+    ...measureArgs(summed),
     where,
   });
 
@@ -218,7 +262,7 @@ async function aggregateMultiSeries(
   const rawSerSet = distinctRaw(rows.map((r) => r[serField.name]));
   const countOf = new Map<string, number>();
   for (const r of rows) {
-    countOf.set(`${rawKey(r[catField.name])}\u0000${rawKey(r[serField.name])}`, r._count.id as number);
+    countOf.set(`${rawKey(r[catField.name])}\u0000${rawKey(r[serField.name])}`, measureOfRow(summed, r));
   }
 
   const [catLabels, serLabels] = await Promise.all([
@@ -249,6 +293,7 @@ export async function aggregateForWidgetCore(
   filterConditions?: unknown,
   groupByBucket?: BucketGranularity,
   timezone?: string | null,
+  measure?: WidgetMeasure,
 ): Promise<AggregateOutput> {
   // Reject a request the data source cannot answer with a typed problem (not a bare message), so the caller can
   // say which setting is wrong and how to fix it. The chart-level rules (line needs a bucket, stack needs a series)
@@ -260,6 +305,8 @@ export async function aggregateForWidgetCore(
     group_by_bucket: groupByBucket,
     timezone,
     filter_conditions: filterConditions,
+    aggregate: measure?.aggregate,
+    value_field: measure?.value_field,
   };
   const [problem] = findWidgetProblems(DASHBOARDABLE_ENTITIES, request);
   if (problem) throw new WidgetProblemError(problem);
@@ -273,27 +320,43 @@ export async function aggregateForWidgetCore(
   const access = await requireDashboardReadScope(entityName, userId);
   // The row scope first, then one clause per condition, all ANDed.
   const where = combineWhere([...access, ...clauses], undefined);
+  // The checks above accepted the measure: a sum names a value field of the data source.
+  const summed = summedField(request);
+  const output = await aggregateRows(userId, entityName, field, groupByField, seriesField, groupByBucket, where, zone, summed);
+  return summed ? { ...output, value_field: summed } : output;
+}
 
+async function aggregateRows(
+  userId: string,
+  entityName: string,
+  field: DashboardField,
+  groupByField: string,
+  seriesField: string | undefined,
+  groupByBucket: BucketGranularity | undefined,
+  where: Record<string, unknown> | undefined,
+  zone: Timezone,
+  summed: Summed,
+): Promise<AggregateOutput> {
   if (groupByBucket) {
     if (seriesField) {
       const serField = findDashboardField(entityName, seriesField)!;
-      return aggregateBucketMultiSeries(entityName, field, serField, groupByBucket, where, zone, userId);
+      return aggregateBucketMultiSeries(entityName, field, serField, groupByBucket, where, zone, userId, summed);
     }
-    return aggregateBucketSingle(entityName, field, groupByBucket, where, zone);
+    return aggregateBucketSingle(entityName, field, groupByBucket, where, zone, summed);
   }
 
   if (seriesField) {
     const serField = findDashboardField(entityName, seriesField)!;
-    return aggregateMultiSeries(entityName, field, serField, where, userId);
+    return aggregateMultiSeries(entityName, field, serField, where, userId, summed);
   }
 
   const rows = await getModelClient(entityName).groupBy({
     by: [groupByField],
-    _count: { id: true },
+    ...measureArgs(summed),
     where,
   });
 
-  const data = await singleSeriesData(field, rows, groupByField, userId);
+  const data = await singleSeriesData(field, rows, groupByField, userId, summed);
   assertUniqueLabels(entityName, 'group_by_field', field, data.map((d) => d.label));
   return { kind: 'single', data };
 }
@@ -305,27 +368,28 @@ async function singleSeriesData(
   rows: any[],
   groupByField: string,
   userId: string,
+  summed: Summed,
 ): Promise<AggregateBucket[]> {
   // A null value is '(unspecified)' as in the multi-series paths (applyLabel); before Issue #1462 a nullable boolean
   // drew null and false as two bars labelled 'No'.
   if (field.kind === 'boolean') {
     return rows.map((r) => ({
       label: r[groupByField] == null ? '(unspecified)' : r[groupByField] ? 'Yes' : 'No',
-      count: r._count.id,
+      count: measureOfRow(summed, r),
     }));
   }
 
   if (field.kind === 'enum') {
     return rows.map((r) => {
       const idx = r[groupByField] as number | null;
-      return { label: idx == null ? '(unspecified)' : field.enum_values[idx] ?? String(idx), count: r._count.id };
+      return { label: idx == null ? '(unspecified)' : field.enum_values[idx] ?? String(idx), count: measureOfRow(summed, r) };
     });
   }
 
   if (field.kind === 'number' || field.kind === 'datetime') {
     return rows.map((r) => ({
       label: r[groupByField] == null ? '(unspecified)' : String(r[groupByField]),
-      count: r._count.id,
+      count: measureOfRow(summed, r),
     }));
   }
 
@@ -336,6 +400,6 @@ async function singleSeriesData(
   const labelById = await lookupFkLabels(field, fkIds, userId);
   return rows.map((r) => ({
     label: r[groupByField] == null ? '(unspecified)' : labelById.get(String(r[groupByField])) ?? '(unknown)',
-    count: r._count.id,
+    count: measureOfRow(summed, r),
   }));
 }

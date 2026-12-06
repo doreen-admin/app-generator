@@ -413,6 +413,10 @@ def build_dashboard_catalog(schema: dict, filter_specs: dict | None = None) -> l
       - a string with format 'date' or 'date-time' (datetime range filter);
       - the audit timestamps `created_at` / `updated_at` (date-time). `id` stays excluded.
 
+    Each entry also lists its **value fields** (`value_fields`, Issue #1473): what a widget with
+    `aggregate: sum` may add up. A value field is an integer or number without enum (kind `number`)
+    or a Decimal column (`_prisma_decimal_type`, kind `decimal`); a foreign key never is.
+
     `filter_specs` maps an entity name to its `dashboard_filter_spec()` (built from the per-entity
     context in generate.py); it becomes the entry's `filter`.
 
@@ -429,10 +433,14 @@ def build_dashboard_catalog(schema: dict, filter_specs: dict | None = None) -> l
         if not (isinstance(xdisplay, dict) and xdisplay.get('dashboard')):
             continue
         groupable = []
+        value_fields = []
         for prop_name, prop in (defn.get('properties') or {}).items():
             if prop_name in ('id', 'created_at', 'updated_at'):
                 continue
             rel = prop.get('x-relationship') or {}
+            value_kind = _dashboard_value_kind(prop)
+            if value_kind and not rel:
+                value_fields.append({'name': prop_name, 'label': to_title_case(prop_name), 'kind': value_kind})
             if rel.get('type') == 'many-to-one' and rel.get('target'):
                 stem = prop_name[:-3] if prop_name.endswith('_id') else prop_name
                 groupable.append({
@@ -489,11 +497,26 @@ def build_dashboard_catalog(schema: dict, filter_specs: dict | None = None) -> l
             'name': entity_name,
             'label': to_title_case(entity_name),
             'groupable_fields': groupable,
+            'value_fields': value_fields,
             # What a widget may filter by (dashboard_filter_spec); an entity the per-entity loop did not
             # generate has no list allow-list, so nothing is filterable.
             'filter': (filter_specs or {}).get(entity_name) or _EMPTY_DASHBOARD_FILTER,
         })
     return catalog
+
+
+def _dashboard_value_kind(prop: dict) -> str | None:
+    """The kind of a field a dashboard widget can sum (Issue #1473), or None.
+
+    `decimal` for a Decimal column (a string in the JSON schema, marked `_prisma_decimal_type`),
+    `number` for an integer or number without `enum`. Everything else (text, enums, dates,
+    booleans, Json) cannot be added up.
+    """
+    if prop.get('_prisma_decimal_type'):
+        return 'decimal'
+    if _get_actual_type(prop) in ('integer', 'number') and not isinstance(prop.get('enum'), list):
+        return 'number'
+    return None
 
 
 def _label_paths_of(label_field) -> list[str]:

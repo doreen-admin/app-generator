@@ -18,7 +18,10 @@ export function useDashboardNameLabels() {
   const fieldLabel = useCallback((name: string, entity?: string) => {
     const key = camelCase(name);
     if (tf.has?.(key)) return tf(key);
-    return (entity ? findDashboardEntity(entity)?.groupable_fields.find((f) => f.name === name)?.label : undefined) ?? name;
+    const known = entity ? findDashboardEntity(entity) : undefined;
+    return known?.groupable_fields.find((f) => f.name === name)?.label
+      ?? known?.value_fields?.find((f) => f.name === name)?.label
+      ?? name;
   }, [tf]);
   return { entityLabel, fieldLabel };
 }
@@ -35,7 +38,7 @@ export function useProblemMessage() {
   const tk = useTranslations('DashboardWidgetEditor.fieldKind');
 
   return useCallback((problem: WidgetProblem, where = ''): string => {
-    const { entity, field, kind, value, mode, operator, labels } = problem.params;
+    const { entity, field, kind, value, mode, operator, labels, allowed, chart } = problem.params;
     const entityLabel = (name: string) => {
       const key = camelCase(name);
       return te.has?.(key) ? te(key) : findDashboardEntity(name)?.label ?? name;
@@ -46,6 +49,7 @@ export function useProblemMessage() {
       const known = entity ? findDashboardEntity(entity) : undefined;
       // A filter condition may name a field the catalog does not group by (a text column, a relation display column).
       return known?.groupable_fields.find((f) => f.name === name)?.label
+        ?? known?.value_fields?.find((f) => f.name === name)?.label
         ?? known?.filter?.fields.find((f) => f.key === name)?.label
         ?? name;
     };
@@ -58,6 +62,8 @@ export function useProblemMessage() {
       mode: mode ?? '',
       operator: operator ?? '',
       labels: labels ?? '',
+      allowed: allowed ?? '',
+      chart: chart ?? '',
     });
   }, [t, te, tf, tk]);
 }

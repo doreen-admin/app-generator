@@ -19,6 +19,8 @@ type SingleSeriesProps = {
   multiSeries?: undefined;
   stackMode?: undefined;
   height?: number;
+  /** What the values are, the line's series label: "Count", or "Sum of <field>" (Issue #1473). */
+  valueLabel?: string;
 };
 
 // bar / column multi-series with stack_mode
@@ -28,6 +30,7 @@ type MultiSeriesBarColumnProps = {
   multiSeries: MultiSeriesData;
   stackMode: StackMode;
   height?: number;
+  valueLabel?: undefined;
 };
 
 // line chart multi-series (time series from group_by_bucket + series_field)
@@ -37,6 +40,7 @@ type MultiSeriesLineProps = {
   multiSeries: MultiSeriesData;
   stackMode?: undefined;
   height?: number;
+  valueLabel?: undefined;
 };
 
 type Props = SingleSeriesProps | MultiSeriesBarColumnProps | MultiSeriesLineProps;
@@ -103,8 +107,9 @@ function toPercent(
   }));
 }
 
-export default function DashboardChart({ type, data, multiSeries, stackMode, height = 240 }: Props) {
+export default function DashboardChart({ type, data, multiSeries, stackMode, height = 240, valueLabel }: Props) {
   const t = useTranslations('DashboardView');
+  const seriesLabel = valueLabel ?? t('count');
   // Multi-series path
   if (multiSeries) {
     const isEmpty = multiSeries.series.length === 0 || multiSeries.categories.length === 0;
@@ -197,7 +202,7 @@ export default function DashboardChart({ type, data, multiSeries, stackMode, hei
       <LineChart
         height={height}
         xAxis={[{ scaleType: 'point', ...xCategoryAxis(singleData.map((d) => d.label)) }]}
-        series={[{ label: t('count'), data: singleData.map((d) => d.count) }]}
+        series={[{ label: seriesLabel, data: singleData.map((d) => d.count) }]}
       />
     );
   }

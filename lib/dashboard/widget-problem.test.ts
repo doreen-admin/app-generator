@@ -4,7 +4,9 @@ import {
   duplicateLabelsProblem,
   findChartProblems,
   findDuplicateLabels,
+  findOutputProblems,
   findWidgetProblems,
+  summedField,
   type CatalogEntity,
   type WidgetInput,
 } from './widget-problem';
@@ -19,6 +21,10 @@ const catalog: CatalogEntity[] = [
       { name: 'owner_id', kind: 'fk' },
       { name: 'due_date', kind: 'datetime', datetime_format: 'date' },
       { name: 'created_at', kind: 'datetime', datetime_format: 'date-time' },
+    ],
+    value_fields: [
+      { name: 'points', kind: 'number' },
+      { name: 'amount', kind: 'decimal' },
     ],
     filter: {
       fields: [],
@@ -133,6 +139,90 @@ describe('findWidgetProblems', () => {
   });
 });
 
+// Issue #1473: a widget counts records or sums a numeric field.
+describe('findWidgetProblems: aggregate and value field', () => {
+  it('accepts a count without a value field, with or without the aggregate set', () => {
+    expect(codes({ ...ok, aggregate: 'count' })).toEqual([]);
+    expect(codes({ ...ok, aggregate: null, value_field: null })).toEqual([]);
+    expect(codes({ ...ok, aggregate: 'count', value_field: '' })).toEqual([]);
+  });
+
+  it('accepts a sum of an integer or a Decimal value field', () => {
+    expect(codes({ ...ok, aggregate: 'sum', value_field: 'points' })).toEqual([]);
+    expect(codes({ ...ok, aggregate: 'sum', value_field: 'amount' })).toEqual([]);
+  });
+
+  it('rejects an unknown aggregate, naming the allowed ones', () => {
+    const [p] = findWidgetProblems(catalog, { ...ok, aggregate: 'avg', value_field: 'points' });
+    expect(p).toEqual({ code: 'unknownAggregate', setting: 'aggregate', params: { value: 'avg', allowed: 'count, sum' } });
+    expect(codes({ ...ok, aggregate: 1 as unknown as string })).toEqual(['unknownAggregate']);
+  });
+
+  it('needs a value field for a sum', () => {
+    expect(findWidgetProblems(catalog, { ...ok, aggregate: 'sum' })).toEqual([
+      { code: 'valueFieldRequired', setting: 'value_field', params: {} },
+    ]);
+    expect(codes({ ...ok, aggregate: 'sum', value_field: '' })).toEqual(['valueFieldRequired']);
+  });
+
+  it('rejects a value field the data source cannot sum', () => {
+    // Text, an enum, a foreign key and an unknown name are not value fields.
+    for (const field of ['title', 'status', 'owner_id', 'nope']) {
+      expect(findWidgetProblems(catalog, { ...ok, aggregate: 'sum', value_field: field })).toEqual([
+        { code: 'unknownField', setting: 'value_field', params: { entity: 'task', field } },
+      ]);
+    }
+  });
+
+  it('rejects a value field with a count', () => {
+    expect(findWidgetProblems(catalog, { ...ok, aggregate: 'count', value_field: 'points' })).toEqual([
+      { code: 'valueFieldNeedsSum', setting: 'value_field', params: { field: 'points' } },
+    ]);
+    expect(codes({ ...ok, value_field: 'points' })).toEqual(['valueFieldNeedsSum']);
+  });
+
+  it('names the summed field only for a sum', () => {
+    expect(summedField({ aggregate: 'sum', value_field: 'amount' })).toBe('amount');
+    expect(summedField({ aggregate: 'count', value_field: 'amount' })).toBeNull();
+    expect(summedField({ aggregate: 'sum', value_field: null })).toBeNull();
+    expect(summedField({})).toBeNull();
+  });
+});
+
+describe('findOutputProblems', () => {
+  const single = (...values: number[]) => ({ kind: 'single' as const, data: values.map((count) => ({ count })) });
+  const multi = (...values: number[]) => ({ kind: 'multi' as const, series: [{ data: values }] });
+
+  it('rejects a negative value in a pie chart', () => {
+    expect(findOutputProblems({ chart_type: 'pie' }, single(3, -1.5))).toEqual([
+      { code: 'negativeValues', setting: 'chart_type', params: { chart: 'pie', value: '-1.5' } },
+    ]);
+  });
+
+  it('rejects a negative value in a normalized bar or column stack', () => {
+    for (const chart_type of ['bar', 'column']) {
+      expect(findOutputProblems({ chart_type, stack_mode: 'standardized' }, multi(2, -4))).toEqual([
+        { code: 'negativeValues', setting: 'stack_mode', params: { chart: 'standardized', value: '-4' } },
+      ]);
+    }
+  });
+
+  it('accepts negative values in every other chart, and non-negative values everywhere', () => {
+    expect(findOutputProblems({ chart_type: 'column' }, single(-3))).toEqual([]);
+    expect(findOutputProblems({ chart_type: 'bar', stack_mode: 'stacked' }, multi(-3, 2))).toEqual([]);
+    expect(findOutputProblems({ chart_type: 'line', stack_mode: null }, multi(-3))).toEqual([]);
+    expect(findOutputProblems({ chart_type: 'pie' }, single(0, 4))).toEqual([]);
+    expect(findOutputProblems({ chart_type: 'column', stack_mode: 'standardized' }, multi(0, 1))).toEqual([]);
+  });
+
+  it('has an English sentence per chart naming the fix', () => {
+    expect(describeProblem({ code: 'negativeValues', setting: 'chart_type', params: { chart: 'pie', value: '-2' } }))
+      .toContain('pie chart cannot show a negative value (-2)');
+    expect(describeProblem({ code: 'negativeValues', setting: 'stack_mode', params: { chart: 'standardized', value: '-2' } }))
+      .toContain('normalized stack cannot show a negative value (-2)');
+  });
+});
+
 describe('findChartProblems', () => {
   it('needs a time bucket for a line chart', () => {
     expect(findChartProblems({ chart_type: 'line' }).map((p) => p.code)).toEqual(['lineNeedsBucket']);
@@ -149,7 +239,8 @@ describe('describeProblem', () => {
   it('has a distinct English sentence per code that names the setting and the fix', () => {
     const codes = ['noDataSources', 'dataSourceUnavailable', 'noPermission', 'unknownField', 'bucketNeedsDatetime',
       'lineNeedsBucket', 'stackNeedsSeries', 'timezoneNeedsDatetime', 'invalidFilterValue', 'invalidFilterOperator',
-      'malformedFilter', 'seriesSameAsGroup', 'duplicateLabels'] as const;
+      'malformedFilter', 'seriesSameAsGroup', 'duplicateLabels', 'unknownAggregate', 'valueFieldRequired',
+      'valueFieldNeedsSum', 'negativeValues'] as const;
     const texts = codes.map((code) => describeProblem({ code, setting: null, params: { entity: 'task', field: 'status', kind: 'enum', value: 'x', mode: 'stacked', operator: '>' } }));
     expect(new Set(texts).size).toBe(codes.length);
     expect(describeProblem({ code: 'bucketNeedsDatetime', setting: 'group_by_bucket', params: { field: 'status', kind: 'enum' } }))

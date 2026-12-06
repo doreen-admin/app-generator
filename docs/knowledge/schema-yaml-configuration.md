@@ -2266,7 +2266,9 @@ render, and corrects the row when a change makes a setting inapplicable (rules i
 - a pie chart has no series and no stack mode;
 - `stack_mode` is offered for bar / column once a series is chosen; picking a series on a bar / column without a bucket
   sets `grouped`, and clearing the series clears the stack mode;
-- the series cannot be the group-by field itself.
+- the series cannot be the group-by field itself;
+- `value_field` is offered only when `aggregate` is `sum` (Issue #1473), as a dropdown of the data source's value
+  fields; setting `aggregate` back to `count`, or changing the data source, clears it.
 
 A stored field the data source no longer offers stays visible, flagged, until the user changes it; an unchanged widget is
 saved as it was.
@@ -2293,6 +2295,10 @@ everywhere. Each case has its own message:
 | `malformedFilter`: `filter_conditions` is not a list of conditions | Filter | clear it and set it again |
 | `seriesSameAsGroup`: the series is the group-by field | Series field | choose another |
 | `duplicateLabels`: distinct group-by or series values have the same label in the data (found by the aggregate only) | Group by or Series field | choose another field, or make the label unique |
+| `unknownAggregate`: `aggregate` is not `count` or `sum` | Aggregate | use one of the allowed values |
+| `valueFieldRequired`: `aggregate: sum` without a value field | Value field | choose one, or count |
+| `valueFieldNeedsSum`: a value field with `aggregate: count` | Value field | set Sum, or clear it |
+| `negativeValues`: a negative sum in a Pie chart or a Normalized stack (found where the chart is drawn) | Chart type or Stack mode | choose another, or filter the negative records out |
 
 A filter that matches no rows is not a problem: the widget says "No data matches this chart."
 
@@ -2318,6 +2324,11 @@ when it is one of:
 - a `boolean` (Yes / No);
 - an `integer` or `number` without `enum` (kind `number`);
 - a string with `format: date` or `format: date-time` (kind `datetime`).
+
+Each entry also lists its **value fields** (`value_fields`, Issue #1473): what a widget with `aggregate: sum` adds up
+instead of counting records. A value field is an `integer` or `number` without `enum` (kind `number`) or a Prisma
+`Decimal` column (kind `decimal`, which is not groupable); a foreign key never is. Decimal sums are exact. See
+[dashboard-guide.md](dashboard-guide.md) "Which fields can be summed".
 
 Every dashboardable entity also gets `creator_id` and `updater_id` (FKs to `user`) and
 `created_at` / `updated_at` (date-time) appended, so the catalog is never empty for an
