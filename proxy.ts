@@ -6,7 +6,7 @@ import { getRateLimiter } from '@/lib/rate-limit';
 import { clientIp } from '@/lib/rate-limit/client-ip';
 import { safeRedirectPath } from '@/lib/auth/safe-redirect';
 import { resolveExternalUrl } from '@/lib/auth/external-url';
-import { CSP_NONCE_HEADER, cspReportOnlyFromEnv, generateNonce } from '@/lib/csp';
+import { cspReportOnlyFromEnv, generateNonce, setCspRequestHeaders } from '@/lib/csp';
 import { MFA_SETUP_PATH, isPathAllowedWhileEnrollmentRequired } from '@/lib/auth/mfa-required';
 
 const intlMiddleware = createIntlMiddleware(routing);
@@ -170,11 +170,11 @@ export const proxy = auth(async (req) => {
   // Per-request nonce for the report-only Content Security Policy. Setting it on the request
   // headers before next-intl runs makes next-intl copy it into the forwarded request headers,
   // where the root layout reads it (and Next.js reads the nonce out of the policy header to
-  // stamp its own inline scripts). See docs/knowledge/content-security-policy.md.
+  // stamp its own inline scripts; on Vercel only the `Content-Security-Policy` request header reaches
+  // the render, so the policy goes under both names). See docs/knowledge/content-security-policy.md.
   const nonce = generateNonce();
   const csp = cspReportOnlyFromEnv(nonce);
-  req.headers.set(CSP_NONCE_HEADER, nonce);
-  req.headers.set(CSP_REPORT_ONLY_HEADER, csp);
+  setCspRequestHeaders(req.headers, nonce, csp);
 
   // Always run the next-intl middleware (handles locale prefix redirects/rewrites)
   const intlResponse = intlMiddleware(req);

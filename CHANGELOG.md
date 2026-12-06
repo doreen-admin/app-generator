@@ -32,6 +32,10 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   of drawing their bars on top of each other. See `docs/knowledge/dashboard-guide.md` ("Problem messages").
 
 ### Fixed
+- **Next.js stamps its own inline scripts with the CSP nonce on Vercel.** The proxy also sets the policy as a
+  `Content-Security-Policy` request header (the report-only request header does not reach the page render on Vercel),
+  so pages no longer report `script-src-elem` / `inline`. The response headers are unchanged. See
+  `docs/knowledge/content-security-policy.md`.
 - **A NOT NULL column with a Prisma `@default` counts as always having a value** (Issue #1463), so it can end a list
   primary field's `labelField` path without `_required: true`. See `docs/knowledge/schema-yaml-configuration.md`
   ("Required (input) is not the same as non-nullable (database)").

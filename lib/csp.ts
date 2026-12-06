@@ -83,3 +83,16 @@ export function cspReportOnlyFromEnv(nonce: string, env: Record<string, string |
     development: env.NODE_ENV === 'development',
   });
 }
+
+/**
+ * Put the nonce and the policy on the headers of the request that is forwarded to the page render.
+ * Next.js takes the nonce for its own inline scripts from a `Content-Security-Policy` or
+ * `Content-Security-Policy-Report-Only` request header. On Vercel the report-only request header does
+ * not reach the render, so the policy is also set as `Content-Security-Policy`. These are request
+ * headers only: the browser never sees them, and the response keeps the report-only policy.
+ */
+export function setCspRequestHeaders(headers: Headers, nonce: string, policy: string): void {
+  headers.set(CSP_NONCE_HEADER, nonce);
+  headers.set('Content-Security-Policy-Report-Only', policy);
+  headers.set('Content-Security-Policy', policy);
+}
