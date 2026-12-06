@@ -1,5 +1,5 @@
 // AUTO-GENERATED - DO NOT EDIT
-// Catalog of dashboardable entities and their groupable fields.
+// Catalog of dashboardable entities, their groupable fields and the fields a sum can add up.
 // Source: x-display.dashboard flag in code_generator/json_schema.yaml.
 // `filter` is what a widget may filter the entity by: the entity list's own buildFilter inputs
 // (lib/dashboard/filter-conditions.ts, Issue #907).
@@ -14,10 +14,14 @@ export type DashboardField =
   | { name: string; label: string; kind: 'number' }
   | { name: string; label: string; kind: 'datetime'; datetime_format: 'date' | 'date-time' };
 
+// A numeric field a widget with aggregate `sum` adds up (Issue #1473): an integer or a Decimal column.
+export type DashboardValueField = { name: string; label: string; kind: 'number' | 'decimal' };
+
 export type DashboardEntity = {
   name: string;
   label: string;
   groupable_fields: DashboardField[];
+  value_fields: DashboardValueField[];
   filter: DashboardFilterSpec;
 };
 
@@ -39,6 +43,11 @@ export const DASHBOARDABLE_ENTITIES: DashboardEntity[] = [
 {% else %}
       { name: '{{ f.name }}', label: '{{ f.label }}', kind: 'boolean' },
 {% endif %}
+{% endfor %}
+    ],
+    value_fields: [
+{% for f in e.value_fields %}
+      { name: '{{ f.name }}', label: '{{ f.label }}', kind: '{{ f.kind }}' },
 {% endfor %}
     ],
     filter: {{ e.filter | tojson }},

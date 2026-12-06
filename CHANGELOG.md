@@ -16,6 +16,12 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   `view` target on a child array property (or on the bridge array of an `x-bridge` child) replaces the read-only grid
   with `components/<parent>/<prop>_view.tsx`. See `docs/knowledge/code-generation-custom-extensions.md` ("The `view`
   target").
+- **A dashboard widget can sum a numeric field instead of counting records** (Issue #1473): `dashboard_widget` gets
+  `aggregate` (`count`, the default, or `sum`) and `value_field`, a number or Decimal column of the data source (the
+  catalog's new `value_fields`). Decimal sums are exact. A Pie chart or a Normalized stack refuses to draw a negative
+  sum (`negativeValues`). `POST /api/dashboard/aggregate` takes `aggregate` and `value_field`. **Action:** write the
+  migration for the two new columns (`prisma migrate dev`; both have defaults, existing widgets keep counting). See
+  `docs/knowledge/dashboard-guide.md` ("Which fields can be summed").
 
 ### Changed
 - **`generate-code` checks more of the schema.** **Action:** fix any of these it now reports:

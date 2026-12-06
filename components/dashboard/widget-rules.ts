@@ -35,6 +35,11 @@ export function showsSeries(row: Row): boolean {
   return row.chart_type !== 'pie';
 }
 
+/** The value field applies to a sum only: a count adds 1 per record (Issue #1473). */
+export function showsValueField(row: Row): boolean {
+  return row.aggregate === 'sum';
+}
+
 /** Stack mode is offered for bar / column once a series exists (it needs one). */
 export function showsStackMode(row: Row): boolean {
   return isStackable(row.chart_type);
@@ -57,6 +62,7 @@ export function normalizeRow(fields: RuleField[], row: Row, defaultBucket: strin
   if (next.chart_type === 'line' && showsBucket(fields, next) && !next.group_by_bucket) next.group_by_bucket = defaultBucket;
   if (!showsSeries(next) || next.series_field === next.group_by_field) next.series_field = null;
   if (!showsStackMode(next) || !next.series_field) next.stack_mode = null;
+  if (!showsValueField(next)) next.value_field = null;
   // Without a bucket or a stack mode the series is ignored; a bar / column then defaults to grouped bars.
   if (showsStackMode(next) && next.series_field && !next.stack_mode && !next.group_by_bucket) next.stack_mode = 'grouped';
   return next;

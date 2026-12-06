@@ -72,7 +72,12 @@ vi.mock('./catalog', () => {
     enum_members: { status: ['open', 'closed'] },
     decimal_scales: { amount: 2 },
   };
-  const entity = { name: 'ticket', label: 'Ticket', groupable_fields: fields, filter };
+  // What a sum may add up (Issue #1473): an integer and a Decimal column.
+  const value_fields = [
+    { name: 'points', label: 'Points', kind: 'number' },
+    { name: 'amount', label: 'Amount', kind: 'decimal' },
+  ];
+  const entity = { name: 'ticket', label: 'Ticket', groupable_fields: fields, value_fields, filter };
   return {
     DASHBOARDABLE_ENTITIES: [entity],
     findDashboardEntity: (n: string) => (n === 'ticket' ? entity : undefined),
@@ -597,5 +602,90 @@ describe('duplicate labels', () => {
       kind: 'single',
       data: [{ label: String(first), count: 1 }, { label: String(second), count: 2 }],
     });
+  });
+});
+
+// Issue #1473: a widget sums a numeric field instead of counting records, on every path.
+describe('sum of a value field', () => {
+  // A stand-in for the Prisma.Decimal a Decimal column and its _sum arrive as.
+  const decimal = (text: string) => ({ toString: () => text });
+  const sum = { aggregate: 'sum', value_field: 'amount' };
+
+  it('sums in the database for a single group-by, Decimal sums read exactly', async () => {
+    m.ticketGroupBy.mockResolvedValue([
+      { status: 'open', _sum: { amount: decimal('30.50') } },
+      { status: 'closed', _sum: { amount: null } },
+    ]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'status', undefined, undefined, undefined, undefined, sum);
+    const args = m.ticketGroupBy.mock.calls[0][0];
+    expect(args._sum).toEqual({ amount: true });
+    expect(args._count).toBeUndefined();
+    expect(out).toEqual({
+      kind: 'single', value_field: 'amount',
+      data: [{ label: 'open', count: 30.5 }, { label: 'closed', count: 0 }],
+    });
+  });
+
+  it('sums in the database for a two-field group-by', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ status: 'open', is_urgent: true, _sum: { points: 8 } }]);
+    const out = await aggregateForWidgetCore(
+      'api-user', 'ticket', 'status', 'is_urgent', undefined, undefined, undefined, { aggregate: 'sum', value_field: 'points' },
+    );
+    expect(m.ticketGroupBy.mock.calls[0][0]._sum).toEqual({ points: true });
+    expect(out).toEqual({ kind: 'multi', value_field: 'points', categories: ['open'], series: [{ label: 'Yes', data: [8] }] });
+  });
+
+  it('adds up a bucketed single query exactly, skipping empty values', async () => {
+    m.ticketFindMany.mockResolvedValue([
+      { opened_at: new Date('2026-03-04T00:00:00Z'), amount: decimal('0.1') },
+      { opened_at: new Date('2026-03-20T00:00:00Z'), amount: decimal('0.2') },
+      { opened_at: new Date('2026-03-21T00:00:00Z'), amount: null },
+      { opened_at: new Date('2026-04-01T00:00:00Z'), amount: decimal('-5') },
+    ]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'opened_at', undefined, undefined, 'month', undefined, sum);
+    expect(m.ticketFindMany.mock.calls[0][0].select).toEqual({ opened_at: true, amount: true });
+    expect(out).toEqual({
+      kind: 'single', value_field: 'amount',
+      data: [{ label: '2026-03', count: 0.3 }, { label: '2026-04', count: -5 }],
+    });
+  });
+
+  it('adds up a bucketed two-field query per bucket and series', async () => {
+    m.ticketFindMany.mockResolvedValue([
+      { opened_at: new Date('2026-03-04T00:00:00Z'), status: 'open', amount: decimal('10.50') },
+      { opened_at: new Date('2026-03-05T00:00:00Z'), status: 'open', amount: decimal('20.00') },
+      { opened_at: new Date('2026-03-06T00:00:00Z'), status: 'closed', amount: decimal('99.99') },
+    ]);
+    const out = await aggregateForWidgetCore('api-user', 'ticket', 'opened_at', 'status', undefined, 'month', undefined, sum);
+    expect(m.ticketFindMany.mock.calls[0][0].select).toEqual({ opened_at: true, status: true, amount: true });
+    expect(out).toEqual({
+      kind: 'multi', value_field: 'amount', categories: ['2026-03'],
+      series: [{ label: 'open', data: [30.5] }, { label: 'closed', data: [99.99] }],
+    });
+  });
+
+  it('counts records when the aggregate is count or left out, without value_field in the output', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ status: 'open', _count: { id: 2 } }]);
+    const counted = await aggregateForWidgetCore('api-user', 'ticket', 'status', undefined, undefined, undefined, undefined, { aggregate: 'count' });
+    expect(m.ticketGroupBy.mock.calls[0][0]._count).toEqual({ id: true });
+    expect(counted).toEqual({ kind: 'single', data: [{ label: 'open', count: 2 }] });
+  });
+
+  it('passes the measure through the Server Action', async () => {
+    m.ticketGroupBy.mockResolvedValue([{ status: 'open', _sum: { amount: decimal('1.25') } }]);
+    const result = await aggregateForWidget('ticket', 'status', undefined, undefined, undefined, undefined, sum);
+    expect(result).toEqual({ ok: true, output: { kind: 'single', value_field: 'amount', data: [{ label: 'open', count: 1.25 }] } });
+  });
+
+  it('refuses a sum the data source cannot answer before querying', async () => {
+    const problemOf = async (measure: { aggregate?: string; value_field?: string }) => {
+      const result = await aggregateForWidget('ticket', 'status', undefined, undefined, undefined, undefined, measure);
+      return result.ok ? null : result.problem;
+    };
+    expect(await problemOf({ aggregate: 'sum' })).toMatchObject({ code: 'valueFieldRequired' });
+    expect(await problemOf({ aggregate: 'sum', value_field: 'title' })).toMatchObject({ code: 'unknownField', setting: 'value_field' });
+    expect(await problemOf({ aggregate: 'avg', value_field: 'amount' })).toMatchObject({ code: 'unknownAggregate' });
+    expect(await problemOf({ aggregate: 'count', value_field: 'amount' })).toMatchObject({ code: 'valueFieldNeedsSum' });
+    expect(m.ticketGroupBy).not.toHaveBeenCalled();
   });
 });

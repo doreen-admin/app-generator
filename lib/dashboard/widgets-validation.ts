@@ -12,18 +12,28 @@ import {
 import { parseFilterConditions } from './filter-conditions';
 
 type LabelledField = CatalogEntity['groupable_fields'][number] & { label?: string };
-type LabelledCatalog = Array<{ name: string; label?: string; groupable_fields: LabelledField[]; filter?: CatalogEntity['filter'] }>;
+type LabelledValueField = NonNullable<CatalogEntity['value_fields']>[number] & { label?: string };
+type LabelledCatalog = Array<{
+  name: string;
+  label?: string;
+  groupable_fields: LabelledField[];
+  value_fields?: LabelledValueField[];
+  filter?: CatalogEntity['filter'];
+}>;
 
 // The message key renders in the form's language; names in it are the schema's display labels.
 function messageArgs(catalog: LabelledCatalog, problem: WidgetProblem, widgetEntity: string, where: string): MessageArgs {
   const { entity = '', field = '', kind = '', value = '', mode = '' } = problem.params;
   const entityDef = catalog.find((e) => e.name === (entity || widgetEntity));
   const fieldLabel = entityDef?.groupable_fields.find((f) => f.name === field)?.label
+    ?? entityDef?.value_fields?.find((f) => f.name === field)?.label
     ?? entityDef?.filter?.fields.find((f) => f.key === field)?.label
     ?? field;
   return {
     where, entity: entity ? (entityDef?.label ?? entity) : '', field: fieldLabel, kind, value, mode,
     operator: problem.params.operator ?? '',
+    allowed: problem.params.allowed ?? '',
+    chart: problem.params.chart ?? '',
   };
 }
 
@@ -31,12 +41,16 @@ type StoredWidget = WidgetInput & { id?: string };
 
 const SETTINGS: Array<keyof WidgetInput> = [
   'entity_name', 'group_by_field', 'chart_type', 'stack_mode', 'series_field', 'group_by_bucket',
-  'timezone', 'filter_conditions',
+  'timezone', 'filter_conditions', 'aggregate', 'value_field',
 ];
 
-// filter_conditions is a list: compared by content. A missing list and an empty one are the same filter.
-const settingKey = (widget: StoredWidget, key: keyof WidgetInput) =>
-  key === 'filter_conditions' ? JSON.stringify(widget[key] ?? []) : (widget[key] ?? null);
+// filter_conditions is a list: compared by content. A missing list and an empty one are the same filter. A missing
+// aggregate is the column's default, count.
+const settingKey = (widget: StoredWidget, key: keyof WidgetInput) => {
+  if (key === 'filter_conditions') return JSON.stringify(widget[key] ?? []);
+  if (key === 'aggregate') return widget.aggregate ?? 'count';
+  return widget[key] ?? null;
+};
 
 const unchanged = (widget: StoredWidget, stored: StoredWidget | undefined) =>
   !!stored && SETTINGS.every((key) => settingKey(widget, key) === settingKey(stored, key));
@@ -50,7 +64,7 @@ function malformedFilterError(index: number, widget: StoredWidget & { name?: str
     'widgets',
     'invalid',
     'DashboardWidgetProblem.malformedFilter',
-    { where, entity: '', field: '', kind: '', value: '', mode: '', operator: '' },
+    { where, entity: '', field: '', kind: '', value: '', mode: '', operator: '', allowed: '', chart: '' },
   );
 }
 

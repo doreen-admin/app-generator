@@ -363,7 +363,7 @@ def test_aggregate_route_accepts_the_timezone_enum_literal_and_passes_it_through
     env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)))
     result = env.get_template('dashboard_aggregate_route.ts.jinja2').render()
     assert 'timezone?: string | null;' in result
-    assert 'group_by_bucket, timezone } = body;' in result
+    assert 'group_by_bucket, timezone, aggregate, value_field } = body;' in result
     assert 'resolveBucketGranularity(group_by_bucket),\n      timezone,' in result
 
 
@@ -648,3 +648,57 @@ def test_aggregate_route_takes_filter_conditions_and_refuses_the_former_fields()
     assert 'if (body.filter !== undefined || body.conditions !== undefined) {' in result
     assert 'series_field,\n      filter_conditions,\n      resolveBucketGranularity(group_by_bucket),' in result
     assert 'AggregateFilter' not in result
+
+
+# ---------------------------------------------------------------------------
+# Issue #1473: what a widget with `aggregate: sum` may add up
+# ---------------------------------------------------------------------------
+
+def test_value_fields_are_the_integer_number_and_decimal_columns():
+    schema = _schema({
+        'project': {'properties': {'name': {'type': 'string'}}},
+        '__order': _entity({
+            'quantity': {'type': 'integer'},
+            'score': {'type': 'number'},
+            'amount': {'type': 'string', '_prisma_decimal_type': True, 'x-decimal-scale': 2},
+            'tax': {'type': ['string', 'null'], '_prisma_decimal_type': True, 'x-decimal-scale': 2},
+            # Not summable: an integer enum, text, a date, a boolean and a foreign key.
+            'level': {'type': 'integer', 'enum': [0, 1]},
+            'title': {'type': 'string'},
+            'due_on': {'type': 'string', 'format': 'date'},
+            'paid': {'type': 'boolean'},
+            'project_id': {'type': 'string', 'x-relationship': {'type': 'many-to-one', 'target': 'project'}},
+        }),
+    })
+    [entry] = build_dashboard_catalog(schema)
+    assert entry['value_fields'] == [
+        {'name': 'quantity', 'label': 'Quantity', 'kind': 'number'},
+        {'name': 'score', 'label': 'Score', 'kind': 'number'},
+        {'name': 'amount', 'label': 'Amount', 'kind': 'decimal'},
+        {'name': 'tax', 'label': 'Tax', 'kind': 'decimal'},
+    ]
+    # A Decimal column is summable but still not a Group by field.
+    assert 'amount' not in {f['name'] for f in entry['groupable_fields']}
+
+
+def test_value_fields_are_empty_without_a_numeric_column():
+    [entry] = build_dashboard_catalog(_schema({'__task': _entity({'title': {'type': 'string'}})}))
+    assert entry['value_fields'] == []
+
+
+def test_catalog_template_renders_the_value_fields():
+    schema = _schema({'__order': _entity({
+        'quantity': {'type': 'integer'},
+        'amount': {'type': 'string', '_prisma_decimal_type': True, 'x-decimal-scale': 2},
+    })})
+    result = _make_env().get_template('dashboard_catalog.ts.jinja2').render(entities=build_dashboard_catalog(schema))
+    assert "export type DashboardValueField = { name: string; label: string; kind: 'number' | 'decimal' };" in result
+    assert "value_fields: DashboardValueField[];" in result
+    assert "{ name: 'quantity', label: 'Quantity', kind: 'number' }," in result
+    assert "{ name: 'amount', label: 'Amount', kind: 'decimal' }," in result
+
+
+def test_aggregate_route_takes_the_aggregate_and_value_field():
+    result = _make_env().get_template('dashboard_aggregate_route.ts.jinja2').render()
+    assert 'aggregate?: string | null;' in result and 'value_field?: string | null;' in result
+    assert '{ aggregate, value_field },' in result

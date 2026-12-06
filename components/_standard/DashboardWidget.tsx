@@ -12,7 +12,7 @@ import Tooltip from '@mui/material/Tooltip';
 import DownloadIcon from '@mui/icons-material/Download';
 import DashboardChart, { ChartDatum, ChartType, StackMode } from './DashboardChart';
 import { aggregateForWidget, AggregateOutput, FilterCondition, BucketGranularity } from '@/lib/dashboard/aggregate';
-import { findChartProblems, type WidgetProblem } from '@/lib/dashboard/widget-problem';
+import { findChartProblems, findOutputProblems, summedField, type WidgetProblem } from '@/lib/dashboard/widget-problem';
 import { useProblemMessage, useDashboardNameLabels } from '@/components/dashboard/widget-problem-message';
 import { findDashboardEntity } from '@/components/dashboard/catalog-source';
 import { localizeOutput, type LabelTranslators } from '@/lib/dashboard/localize-output';
@@ -33,6 +33,9 @@ export type WidgetConfig = {
   group_by_bucket?: BucketGranularity | null;
   // Timezone enum member (e.g. 'asia_tokyo'); only meaningful for a date-time group_by_field.
   timezone?: string | null;
+  // What each record adds (Issue #1473): 1 ('count', the default) or the value of value_field ('sum').
+  aggregate?: 'count' | 'sum' | null;
+  value_field?: string | null;
 };
 
 // chart_type/stack_mode/group_by_bucket are Prisma nativeEnum columns (cmd_446 Class A) —
@@ -136,14 +139,21 @@ export default function DashboardWidget({ widget }: { widget: WidgetConfig }) {
       activeConditions ?? undefined,
       groupByBucket,
       widget.timezone ?? undefined,
+      { aggregate: widget.aggregate ?? 'count', value_field: widget.value_field || null },
     )
       .then((result) => {
         if (cancelled) return;
-        dispatch(result.ok ? { type: 'success', output: result.output } : { type: 'problem', problem: result.problem });
+        if (!result.ok) {
+          dispatch({ type: 'problem', problem: result.problem });
+          return;
+        }
+        // A sum can be negative, which a pie chart or a normalized stack cannot draw (Issue #1473).
+        const [drawProblem] = findOutputProblems(widget, result.output);
+        dispatch(drawProblem ? { type: 'problem', problem: drawProblem } : { type: 'success', output: result.output });
       })
       .catch(() => { if (!cancelled) dispatch({ type: 'failed' }); });
     return () => { cancelled = true; };
-  }, [widget.entity_name, widget.group_by_field, widget.stack_mode, widget.series_field, widget.group_by_bucket, widget.timezone, validationError, condKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [widget.entity_name, widget.group_by_field, widget.stack_mode, widget.series_field, widget.group_by_bucket, widget.timezone, widget.chart_type, widget.aggregate, widget.value_field, validationError, condKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Category and series labels arrive as fixed tokens / raw values; show them as the lists and forms do.
   const localized = useMemo(() => {
@@ -166,6 +176,9 @@ export default function DashboardWidget({ widget }: { widget: WidgetConfig }) {
 
   const chartType = normalizeChartType(widget.chart_type);
   const stackMode = normalizeStackMode(widget.stack_mode);
+  // What the values are: record counts, or the sums of the value field.
+  const summed = summedField(widget);
+  const valueLabel = summed ? tv('sumOf', { field: fieldLabel(summed, widget.entity_name) }) : tv('count');
 
   function renderChart() {
     if (localized.kind === 'multi') {
@@ -185,7 +198,7 @@ export default function DashboardWidget({ widget }: { widget: WidgetConfig }) {
     }
     // Single-series fallback (also covers line without series_field)
     const singleData: ChartDatum[] = localized.kind === 'single' ? localized.data : [];
-    return <DashboardChart type={chartType} data={singleData} />;
+    return <DashboardChart type={chartType} data={singleData} valueLabel={valueLabel} />;
   }
 
   const hasData =
@@ -197,9 +210,17 @@ export default function DashboardWidget({ widget }: { widget: WidgetConfig }) {
       <CardHeader
         title={widget.name}
         // A non-UTC zone is named in the subheader so the buckets are never ambiguous.
-        subheader={!loading && !problem && !failed && output.timezone
-          ? tv('subtitleWithZone', { entity: entityLabel(widget.entity_name), field: fieldLabel(widget.group_by_field, widget.entity_name), zone: tz(output.timezone) })
-          : tv('subtitle', { entity: entityLabel(widget.entity_name), field: fieldLabel(widget.group_by_field, widget.entity_name) })}
+        subheader={(() => {
+          const entity = entityLabel(widget.entity_name);
+          const field = fieldLabel(widget.group_by_field, widget.entity_name);
+          const value = summed ? fieldLabel(summed, widget.entity_name) : '';
+          // A non-UTC zone is named so the buckets are never ambiguous; a sum names the field it adds up.
+          if (!loading && !problem && !failed && output.timezone) {
+            const zone = tz(output.timezone);
+            return summed ? tv('subtitleSumWithZone', { entity, field, value, zone }) : tv('subtitleWithZone', { entity, field, zone });
+          }
+          return summed ? tv('subtitleSum', { entity, field, value }) : tv('subtitle', { entity, field });
+        })()}
         titleTypographyProps={{ variant: 'subtitle1' }}
         subheaderTypographyProps={{ variant: 'caption' }}
         action={
@@ -207,7 +228,7 @@ export default function DashboardWidget({ widget }: { widget: WidgetConfig }) {
             <Tooltip title={tv('exportCsv')}>
               <IconButton
                 size="small"
-                onClick={() => exportToCSV(localized, widget.name, { label: tv('csvLabel'), count: tv('csvCount'), category: tv('csvCategory') })}
+                onClick={() => exportToCSV(localized, widget.name, { label: tv('csvLabel'), count: summed ? valueLabel : tv('csvCount'), category: tv('csvCategory') })}
                 aria-label={tv('exportCsv')}
               >
                 <DownloadIcon fontSize="small" />
