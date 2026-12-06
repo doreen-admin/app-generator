@@ -29,7 +29,15 @@ The policy:
 
 ## Violation reports
 
-`POST /api/security/csp-report` accepts the `application/csp-report` and `application/reports+json` formats without a session. It is rate limited per IP (`csp:report`, 120 per minute), accepts bodies up to 16 KiB and answers 204. It logs one `[csp:violation]` warning through `lib/logger.ts` per report with only `directive`, `blocked`, `page` and `disposition`. URLs keep scheme, host and path; query strings, fragments, referrers, source files, line numbers and script samples are dropped (`lib/csp-report.ts`).
+`POST /api/security/csp-report` accepts the `application/csp-report` and `application/reports+json` formats without a session. It is rate limited per IP (`csp:report`, 120 per minute), accepts bodies up to 16 KiB and answers 204. It logs one `[csp:violation]` warning through `lib/logger.ts` per report with only `directive`, `blocked`, `page`, `source` and `disposition`. `blocked` and `page` keep scheme, host and path. `source` is the origin (scheme, host and port) of the report's `source-file` (`sourceFile` in the Reporting API format): the code that caused the violation. It is left out when the report has no source file. Query strings, fragments, referrers, the path of the source file, line and column numbers and script samples are dropped (`lib/csp-report.ts`).
+
+`source` tells the causes of a violation apart:
+
+- the app's own origin: the page or one of its scripts. An inline `blocked` with the app's origin is an inline `<script>` / `<style>` in the page without the request nonce, or one that a script on the page inserted.
+- another host (for example `https://vercel.live`, the Vercel Toolbar on preview deployments): a third-party script. Allow it in the policy, or turn it off.
+- `chrome-extension://<id>`, `moz-extension://<id>`, `safari-web-extension://<id>`: a browser extension of the visitor. The policy cannot prevent it; leave such reports out when reading the log.
+
+The browser does not always attribute an inline element to the code that inserted it. It can report the document URL instead, so the app's own origin does not rule out an extension. Open the page with extensions off to tell the two apart.
 
 Read the log for violations before the policy is enforced. Enforcing it (sending the same policy as `Content-Security-Policy`) is a separate decision, made after the reports show no violations.
 

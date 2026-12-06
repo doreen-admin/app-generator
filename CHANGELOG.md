@@ -23,6 +23,10 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   migration for the two new columns (`prisma migrate dev`; both have defaults, existing widgets keep counting). See
   `docs/knowledge/dashboard-guide.md` ("Which fields can be summed").
 
+- **A `[csp:violation]` log line names the origin of the code that caused the violation** (`source`, from the report's
+  `source-file`; scheme, host and port only), so violations from the Vercel Toolbar or a browser extension can be told
+  apart from the app's own. See `docs/knowledge/content-security-policy.md` "Violation reports".
+
 ### Changed
 - **`generate-code` checks more of the schema.** **Action:** fix any of these it now reports:
   - a dotted `labelField` with a segment missing from `schema.prisma`, a to-many hop, or a relation as the last segment
