@@ -39,6 +39,17 @@ export type WidgetMeasure = { aggregate?: string | null; value_field?: string | 
 // The resolved measure: null counts records, a field name sums that field.
 type Summed = string | null;
 
+// The summed field's name as the catalog spells it, not as the request does. findWidgetProblems has already rejected a
+// name that is not one of the entity's value fields; taking the catalog's own string keeps a request value out of every
+// Prisma argument key (`_sum`, `select`), which CodeQL reports as js/remote-property-injection (PR #1474).
+function resolveSummed(entityName: string, measure: WidgetMeasure): Summed {
+  const requested = summedField(measure);
+  if (!requested) return null;
+  const valueField = findDashboardEntity(entityName)?.value_fields.find((f) => f.name === requested);
+  if (!valueField) throw new Error(`Value field '${requested}' not found on '${entityName}'`);
+  return valueField.name;
+}
+
 // groupBy arguments and the value of one groupBy row, for the measure.
 function measureArgs(summed: Summed): Record<string, unknown> {
   return summed ? { _sum: { [summed]: true } } : { _count: { id: true } };
@@ -321,7 +332,7 @@ export async function aggregateForWidgetCore(
   // The row scope first, then one clause per condition, all ANDed.
   const where = combineWhere([...access, ...clauses], undefined);
   // The checks above accepted the measure: a sum names a value field of the data source.
-  const summed = summedField(request);
+  const summed = resolveSummed(entityName, request);
   const output = await aggregateRows(userId, entityName, field, groupByField, seriesField, groupByBucket, where, zone, summed);
   return summed ? { ...output, value_field: summed } : output;
 }

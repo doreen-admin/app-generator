@@ -73,6 +73,12 @@ The sum is exact: a Decimal is added as a decimal, not as a binary floating-poin
 added in `lib/dashboard/value-sum.ts` (scaled BigInts from the value's decimal text). An empty value adds nothing,
 and a group whose values are all empty is `0`. The result reaches the chart as a JavaScript number.
 
+The field name that becomes a Prisma argument key (`_sum: { <field>: true }`, `select`) is the catalog entry's own
+`name` (`resolveSummed` in `lib/dashboard/aggregate-core.ts`), not the request's `value_field` string, even though
+`findWidgetProblems` has already matched the two. A computed key built from the request string is reported by CodeQL
+as `js/remote-property-injection` (PR #1474); group-by and series keys avoid it the same way, through
+`findDashboardField`.
+
 ### What the widget editor offers
 
 `components/dashboard/widgets.tsx` replaces the generated child grid of `dashboard.widgets` (it is mounted with
