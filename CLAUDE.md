@@ -20,6 +20,7 @@ your change.
 - `docs/knowledge/appendix/approval-flow.md` - Approval Flow System detail
 - `docs/knowledge/appendix/comment-bridge.md` - Comment Bridge System detail
 - `docs/knowledge/virtual-resolver-guide.md` - virtual display columns spec
+- `docs/knowledge/orca-worktree-setup.md` - per-worktree ports / `COMPOSE_PROJECT_NAME` (`orca.yaml`, `scripts/worktree-setup.js`)
 - `docs/knowledge/claude-code-hooks-and-agents.md` - `.claude/` hooks, `gate-runner` /
   `schema-consistency-reviewer` subagents, `learning-observer` skill
 - Other `docs/knowledge/*.md` - topical references (i18n, dark mode, datagrid, timezone, etc.)
@@ -44,6 +45,17 @@ npm run docker:down:test # stop test containers
 ```
 
 Dev environment sets no `REDIS_URL` in `.env.development`, so `getRateLimiter()` falls back to the in-memory rate limiter automatically. Redis is only required for E2E tests and Redis adapter unit tests.
+
+### Working in a worktree (Orca)
+
+Worktree work uses the test environment. Orca's `orca.yaml` setup runs `scripts/worktree-setup.js`, which writes
+this worktree's own `PORT` / `POSTGRES_PORT` / `REDIS_PORT`, URLs and `COMPOSE_PROJECT_NAME` into `.env.test.local`
+(see `docs/knowledge/orca-worktree-setup.md`).
+
+- Before starting, check that `.env.test.local` has `WORKTREE_SLOT` and that `node_modules` and `.venv` exist;
+  otherwise run `node scripts/worktree-setup.js`, `npm ci` and create `.venv` from `requirements.txt`.
+- Never hard-code a port, database URL or compose project name; read them from the env files.
+- If a port is in use, report it; do not stop the other process.
 
 ## Task classification
 
