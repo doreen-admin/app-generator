@@ -691,13 +691,13 @@ class TestNonNullableWithDefaultCountsAsValue:
         with pytest.raises(SchemaValidationError, match="labelField path 'reviewed_def'"):
             validate_schema(_run_status_schema(_derived_snapshot(tmp_path), 'reviewed_def'))
 
-    def test_now_default_scalar_primary_passes(self, tmp_path):
+    def test_literal_default_scalar_primary_passes(self, tmp_path):
         raw = _derived_snapshot(tmp_path)
         schema = _entity_schema(
             model='snapshot',
             props=raw['properties'],
             required=raw['required'],
-            xdisplay={'table': [{'captured_at': {'primary': True}}]},
+            xdisplay={'table': [{'sequence_no': {'primary': True}}]},
         )
         validate_schema(schema)  # must not raise
 
@@ -737,5 +737,54 @@ class TestNonNullableWithDefaultCountsAsValue:
                     'properties': {'id': {'type': 'string'}, 'name': {'type': 'string'}},
                 },
             },
+        )
+        validate_schema(schema)  # must not raise
+
+
+# ---------------------------------------------------------------------------
+# (g) Issues #1484 / #1485: a date, date-time or time column is not a
+# supported list primary column, even when it always has a value.
+# ---------------------------------------------------------------------------
+
+class TestDatePrimaryRejected:
+    @pytest.mark.parametrize('fmt', ['date', 'date-time', 'time'])
+    def test_required_date_family_primary_rejected(self, fmt):
+        schema = _entity_schema(
+            model='snapshot',
+            props={
+                'id': {'type': 'string'},
+                'snapshot_date': {'type': 'string', 'format': fmt},
+            },
+            required=['id', 'snapshot_date'],
+            xdisplay={'table': [{'snapshot_date': {'primary': True}}]},
+        )
+        with pytest.raises(
+            SchemaValidationError,
+            match=f"list primary field 'snapshot_date' has format '{fmt}'",
+        ):
+            validate_schema(schema)
+
+    def test_derived_datetime_with_default_primary_rejected(self, tmp_path):
+        """A Prisma DateTime is derived as format: date-time and is rejected too."""
+        raw = _derived_snapshot(tmp_path)
+        schema = _entity_schema(
+            model='snapshot',
+            props=raw['properties'],
+            required=raw['required'],
+            xdisplay={'table': [{'captured_at': {'primary': True}}]},
+        )
+        with pytest.raises(SchemaValidationError, match="has format 'date-time'"):
+            validate_schema(schema)
+
+    def test_date_column_beside_text_primary_passes(self):
+        schema = _entity_schema(
+            model='snapshot',
+            props={
+                'id': {'type': 'string'},
+                'name': {'type': 'string'},
+                'snapshot_date': {'type': 'string', 'format': 'date'},
+            },
+            required=['id', 'name', 'snapshot_date'],
+            xdisplay={'table': [{'name': {'primary': True}}, {'snapshot_date': {}}]},
         )
         validate_schema(schema)  # must not raise

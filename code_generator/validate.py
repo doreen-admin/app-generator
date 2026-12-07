@@ -2080,6 +2080,20 @@ def validate_schema(schema: dict) -> None:
 
         elif primary_field in props:
             # Primary field is a plain scalar (e.g. primary='name').
+            # Issues #1484 / #1485: a date, date-time or time column is not a
+            # supported primary. The DataGrid link cell renders the raw value
+            # (no date formatting) and the generated specs expect a string
+            # placeholder, so desktop, mobile and the specs disagree.
+            _primary_format = (props.get(primary_field) or {}).get('format')
+            if _primary_format in ('date', 'date-time', 'time'):
+                errors.append(
+                    f"Entity '{model}': list primary field '{primary_field}' has "
+                    f"format '{_primary_format}'. A date, date-time or time column "
+                    f"cannot be the x-display.table primary column (the list link "
+                    f"and card title); mark a text, number or enum column, or a "
+                    f"relation, with 'primary: true' instead and list "
+                    f"'{primary_field}' as an ordinary column."
+                )
             if not field_always_has_value(primary_field, props, req_set):
                 errors.append(
                     f"Entity '{model}': list primary field '{primary_field}' must be "

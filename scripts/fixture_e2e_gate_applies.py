@@ -58,6 +58,7 @@ GATES: dict[str, list[str]] = {
         'code_generator/templates/inline_create_*.jinja2',
         'components/_standard/DataGridClient.tsx',
         'components/_standard/DataGridDatePickers.tsx',
+        'components/_standard/DateTimeWrapper.tsx',      # required date stand-in (Issue #1487)
         'components/_standard/FieldsDataGrid.tsx',
         'components/_standard/OrderedFieldsDataGrid.tsx',
         'components/_standard/InlineCreate.tsx',
