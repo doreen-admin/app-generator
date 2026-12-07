@@ -44,7 +44,7 @@ class TestGenAssertCommandsSelfRefFK:
         fields = [_fk_field('parent_id', 'procedure', 'Parent')]
         fk_dep_vars = {'parent_id': 'parent'}
         cmds = gen_assert_commands(fields, 'Procedure', '  ', fk_dep_vars)
-        assert cmds == ["  cy.checkField('Parent', 'Test Parent A');"]
+        assert cmds == ["  cy.checkField('Parent', deps.parent.name);"]
 
     def test_self_ref_fk_without_dep_vars_falls_back_to_entity_title(self):
         fields = [_fk_field('parent_id', 'procedure', 'Parent')]
@@ -57,7 +57,7 @@ class TestGenAssertCommandsSelfRefFK:
         fields = [_fk_field('assignee_id', 'user_account', 'Assignee')]
         fk_dep_vars = {'assignee_id': 'assignee'}
         cmds = gen_assert_commands(fields, 'Procedure', '  ', fk_dep_vars)
-        assert cmds == ["  cy.checkField('Assignee', 'Test Assignee A');"]
+        assert cmds == ["  cy.checkField('Assignee', deps.assignee.name);"]
 
 
 class TestGenAssertCommandsNormalFK:
@@ -67,7 +67,7 @@ class TestGenAssertCommandsNormalFK:
         fields = [_fk_field('product_id', 'product', 'Product')]
         fk_dep_vars = {'product_id': 'product'}
         cmds = gen_assert_commands(fields, 'Order', '  ', fk_dep_vars)
-        assert cmds == ["  cy.checkField('Product', 'Test Product A');"]
+        assert cmds == ["  cy.checkField('Product', deps.product.name);"]
 
     def test_normal_fk_without_dep_vars_uses_target_title(self):
         fields = [_fk_field('product_id', 'product', 'Product')]
@@ -83,6 +83,21 @@ class TestGenAssertCommandsNormalFK:
         fields = [_text_field('name', 'Name')]
         cmds = gen_assert_commands(fields, 'Procedure', '  ')
         assert cmds == ["  cy.checkField('Name', 'Test Procedure');"]
+
+    def test_overridden_labelfield_column_expects_the_dependency_value(self):
+        # Issue #1486: a helper_custom.ts dependencyValues() override can change a
+        # labelField column (e.g. version_no), which a title fixed at generation
+        # time cannot see; expect the label of the row the helper created.
+        schema = {'definitions': {'test_case_version': {
+            'type': 'object', 'required': ['id', 'title'],
+            'properties': {'id': {'type': 'string'}, 'version_no': {'type': ['integer', 'null']},
+                           'title': {'type': 'string'}},
+        }}}
+        field = {**_fk_field('test_case_version_id', 'test_case_version', 'Test Case Version'),
+                 'dep_label_field': ['version_no', 'title']}
+        cmds = gen_assert_commands([field], 'Test Case Run', '  ',
+                                   {'test_case_version_id': 'testCaseVersion'}, schema=schema)
+        assert cmds == ["  cy.checkField('Test Case Version', deps.testCaseVersion.name);"]
 
     def test_fk_labelled_by_row_id_expects_the_dependency_value(self):
         # A database-generated id cannot match a fixed title, so the assertion
@@ -104,9 +119,9 @@ class TestFillAssertSymmetry:
         fk_dep_vars = {'parent_id': 'parent'}
         fill_cmds = gen_fill_commands(fields, 'Procedure', '  ', fk_dep_vars)
         assert_cmds = gen_assert_commands(fields, 'Procedure', '  ', fk_dep_vars)
-        # fill references deps.parent.name; assert expects 'Test Parent A'
+        # both reference the row the populate helper created (Issue #1486)
         assert "deps.parent.name" in fill_cmds[0]
-        assert "'Test Parent A'" in assert_cmds[0]
+        assert "deps.parent.name" in assert_cmds[0]
 
 
 class TestGenAssertCommandsSecondFKToSameTarget:
@@ -147,8 +162,8 @@ class TestGenAssertCommandsSecondFKToSameTarget:
         fk_dep_vars = {'parameter_id': 'parameter', 'source_parameter_id': 'sourceParameter'}
         cmds = gen_assert_commands(fields, 'Step Argument', '', fk_dep_vars, schema=self._schema())
         assert cmds == [
-            "cy.checkField('Parameter', 'Test Title A Test Parameter A');",
-            "cy.checkField('Source Parameter', 'Test Title A Test Source Parameter A');",
+            "cy.checkField('Parameter', deps.parameter.name);",
+            "cy.checkField('Source Parameter', deps.sourceParameter.name);",
         ]
 
     def test_single_fk_to_target_is_unchanged(self):
@@ -156,7 +171,7 @@ class TestGenAssertCommandsSecondFKToSameTarget:
         cmds = gen_assert_commands(
             fields, 'Step Argument', '', {'parameter_id': 'parameter'}, schema=self._schema()
         )
-        assert cmds == ["cy.checkField('Parameter', 'Test Title A Test Parameter A');"]
+        assert cmds == ["cy.checkField('Parameter', deps.parameter.name);"]
 
     def test_without_dep_vars_falls_back_to_target_title(self):
         fields = [self._field('source_parameter_id', 'Source Parameter')]

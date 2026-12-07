@@ -2176,6 +2176,12 @@ The primary column must always have a value: a scalar primary, the `{primary}_id
 field of that FK's `labelField` path must be non-nullable in Prisma. A NOT NULL column with a `@default(...)` counts,
 although it is not in `required` (see "Required (input) is not the same as non-nullable (database)" above).
 
+A scalar primary may not be a `format: date`, `date-time` or `time` column (a Prisma `DateTime` is derived as
+`format: date-time`); `validate.py` rejects it, naming the entity and the column (Issues #1484, #1485). The list
+link cell (`DataGridClient`) shows the primary value unformatted and the generated specs expect a text value, so a
+date primary cannot be shown or asserted consistently. Mark a text, number or enum column, or a relation, as the
+primary and list the date as an ordinary column; ordinary columns are formatted (`YYYY-MM-DD`).
+
 The shared list components (`DataGridClient`, `CardListClient`, `ResponsiveListClient`) have no
 default for `primaryField`: a generated list page passes the declared primary column explicitly.
 A caller that omits it gets no link column in the table and the record id as the card title.
