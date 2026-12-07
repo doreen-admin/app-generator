@@ -24,7 +24,11 @@
     "updated_sx_orders sx_order[] @relation(\"SxOrderUpdater\")",
     "requested_sx_orders sx_order[] @relation(\"SxOrderRequester\")",
     "created_sx_memos sx_memo[] @relation(\"SxMemoCreator\")",
-    "updated_sx_memos sx_memo[] @relation(\"SxMemoUpdater\")"
+    "updated_sx_memos sx_memo[] @relation(\"SxMemoUpdater\")",
+    "created_sx_placements sx_placement[] @relation(\"SxPlacementCreator\")",
+    "updated_sx_placements sx_placement[] @relation(\"SxPlacementUpdater\")",
+    "created_sx_contacts sx_contact[] @relation(\"SxContactCreator\")",
+    "updated_sx_contacts sx_contact[] @relation(\"SxContactUpdater\")"
   ],
   "organization": [
     "sx_accounts sx_account[]",

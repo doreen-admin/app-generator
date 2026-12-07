@@ -15,6 +15,7 @@ model dg_project {
   organization    organization   @relation(fields: [organization_id], references: [id])
   milestones      dg_milestone[]
   tickets         dg_ticket[]
+  releases        dg_release[]
   created_at      DateTime       @default(now()) @db.Timestamptz(0)
   updated_at      DateTime       @updatedAt @db.Timestamptz(0)
   creator_id      String
@@ -32,6 +33,8 @@ model dg_milestone {
   title           String
   project_id      String
   project         dg_project   @relation(fields: [project_id], references: [id])
+  release_id      String?
+  release         dg_release?  @relation(fields: [release_id], references: [id])
   organization_id String
   organization    organization @relation(fields: [organization_id], references: [id])
   tickets         dg_ticket[]
@@ -42,6 +45,32 @@ model dg_milestone {
   updater_id      String
   updater         user         @relation("DgMilestoneUpdater", fields: [updater_id], references: [id])
   @@index([title])
+  @@index([project_id])
+  @@index([release_id])
+  @@index([organization_id])
+  @@index([creator_id])
+  @@index([updater_id])
+}
+
+// The target of two list labelFields (Issue #1464): [name, shipped_at] and [project.name, number].
+model dg_release {
+  id              String         @id @default(cuid())
+  name            String
+  shipped_at      DateTime       @db.Timestamptz(0)
+  number          Int
+  project_id      String
+  project         dg_project     @relation(fields: [project_id], references: [id])
+  organization_id String
+  organization    organization   @relation(fields: [organization_id], references: [id])
+  milestones      dg_milestone[]
+  tickets         dg_ticket[]
+  created_at      DateTime       @default(now()) @db.Timestamptz(0)
+  updated_at      DateTime       @updatedAt @db.Timestamptz(0)
+  creator_id      String
+  creator         user           @relation("DgReleaseCreator", fields: [creator_id], references: [id])
+  updater_id      String
+  updater         user           @relation("DgReleaseUpdater", fields: [updater_id], references: [id])
+  @@index([name])
   @@index([project_id])
   @@index([organization_id])
   @@index([creator_id])
@@ -60,6 +89,8 @@ model dg_ticket {
   project         dg_project     @relation(fields: [project_id], references: [id])
   milestone_id    String?
   milestone       dg_milestone?  @relation(fields: [milestone_id], references: [id])
+  release_id      String?
+  release         dg_release?    @relation(fields: [release_id], references: [id])
   organization_id String
   organization    organization   @relation(fields: [organization_id], references: [id])
   created_at      DateTime       @default(now()) @db.Timestamptz(0)
@@ -77,6 +108,7 @@ model dg_ticket {
   @@index([due_on])
   @@index([project_id])
   @@index([milestone_id])
+  @@index([release_id])
   @@index([organization_id])
   @@index([creator_id])
   @@index([updater_id])

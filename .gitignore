@@ -401,6 +401,7 @@ cypress/e2e/api/*.cy.ts
 !cypress/e2e/api/mobile_token_dual_auth.cy.ts
 !cypress/e2e/api/fk_autocomplete_options.cy.ts
 !cypress/e2e/api/list_trigram_search.cy.ts
+!cypress/e2e/api/list_creator_updater_filter_sort.cy.ts
 !cypress/e2e/api/fk_read_permission_graceful_degradation.cy.ts
 !cypress/e2e/api/approval_flow_crud.cy.ts
 !cypress/e2e/api/notification_approval.cy.ts

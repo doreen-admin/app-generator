@@ -569,6 +569,14 @@ definitions:
       # Prisma Json (`@default("[]")`): the widget's filter conditions, edited by components/dashboard/widgets.tsx
       # with the entity list's filter panel and checked on save (lib/dashboard/widgets-validation.ts). Issue #907.
       filter_conditions: {}
+      # Native enum `DashboardWidgetAggregate`: count records (default) or sum value_field, a number or Decimal
+      # column of the data source (lib/dashboard/catalog.ts value_fields). Issue #1473.
+      aggregate:
+        enum:
+          - count
+          - sum
+        default: count
+      value_field: {}
       order:
         default: 0
   dashboard:

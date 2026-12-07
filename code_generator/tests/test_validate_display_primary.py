@@ -608,3 +608,183 @@ class TestStructuralExclusionsAccepted:
         )
         schema['definitions']['__product']['x-internal'] = {'page': False, 'embed': False, 'api': False}
         validate_schema(schema)  # must not raise
+
+
+# ---------------------------------------------------------------------------
+# (f) Issue #1463: nullability comes from Prisma, not from `required`.
+# A NOT NULL column with a Prisma @default is left out of `required` (input
+# may omit it) but always holds a value, so it satisfies the list primary
+# field and labelField checks. The properties below are derived from a real
+# schema.prisma so the deriver and the validator are tested together.
+# ---------------------------------------------------------------------------
+
+_SNAPSHOT_PRISMA = """
+model snapshot {
+  id           String    @id @default(cuid())
+  name         String
+  captured_at  DateTime  @default(now()) @db.Timestamptz(0)
+  sequence_no  Int       @default(1)
+  reviewed_at  DateTime? @db.Timestamptz(0)
+  reviewed_def DateTime? @default(now()) @db.Timestamptz(0)
+}
+"""
+
+
+def _derived_snapshot(tmp_path) -> dict:
+    from schema_deriver import derive_raw_entity, parse_prisma_schema
+
+    path = tmp_path / 'schema.prisma'
+    path.write_text(_SNAPSHOT_PRISMA, encoding='utf-8')
+    model = parse_prisma_schema(path)['snapshot']
+    return derive_raw_entity(
+        model,
+        {'name': {}, 'captured_at': {}, 'sequence_no': {}, 'reviewed_at': {}, 'reviewed_def': {}},
+    )
+
+
+def _run_status_schema(snapshot_raw: dict, label_field) -> dict:
+    return _entity_schema(
+        model='run_status',
+        props={
+            'id': {'type': 'string'},
+            'snapshot_id': {
+                'type': 'string',
+                'x-relationship': {
+                    'type': 'many-to-one',
+                    'target': 'snapshot',
+                    'labelField': label_field,
+                },
+            },
+        },
+        required=['id', 'snapshot_id'],
+        xdisplay={'table': [{'snapshot': {'primary': True}}]},
+        extra_defs={'snapshot': snapshot_raw},
+    )
+
+
+class TestNonNullableWithDefaultCountsAsValue:
+    def test_now_default_labelfield_passes(self, tmp_path):
+        """The issue's example: `captured_at DateTime @default(now())` in a list labelField."""
+        raw = _derived_snapshot(tmp_path)
+        assert 'captured_at' not in raw['required']
+        validate_schema(_run_status_schema(raw, ['name', 'captured_at']))  # must not raise
+
+    def test_now_default_string_labelfield_passes(self, tmp_path):
+        validate_schema(_run_status_schema(_derived_snapshot(tmp_path), 'captured_at'))
+
+    def test_literal_default_labelfield_passes(self, tmp_path):
+        raw = _derived_snapshot(tmp_path)
+        assert 'sequence_no' not in raw['required']
+        validate_schema(_run_status_schema(raw, ['name', 'sequence_no']))
+
+    def test_no_default_non_nullable_labelfield_passes(self, tmp_path):
+        raw = _derived_snapshot(tmp_path)
+        assert 'name' in raw['required']
+        validate_schema(_run_status_schema(raw, 'name'))
+
+    def test_nullable_labelfield_rejected(self, tmp_path):
+        with pytest.raises(SchemaValidationError, match="labelField path 'reviewed_at'"):
+            validate_schema(_run_status_schema(_derived_snapshot(tmp_path), ['name', 'reviewed_at']))
+
+    def test_nullable_with_now_default_labelfield_rejected(self, tmp_path):
+        """A default does not make a nullable (`DateTime?`) column non-nullable."""
+        with pytest.raises(SchemaValidationError, match="labelField path 'reviewed_def'"):
+            validate_schema(_run_status_schema(_derived_snapshot(tmp_path), 'reviewed_def'))
+
+    def test_literal_default_scalar_primary_passes(self, tmp_path):
+        raw = _derived_snapshot(tmp_path)
+        schema = _entity_schema(
+            model='snapshot',
+            props=raw['properties'],
+            required=raw['required'],
+            xdisplay={'table': [{'sequence_no': {'primary': True}}]},
+        )
+        validate_schema(schema)  # must not raise
+
+    def test_nullable_scalar_primary_rejected(self, tmp_path):
+        raw = _derived_snapshot(tmp_path)
+        schema = _entity_schema(
+            model='snapshot',
+            props=raw['properties'],
+            required=raw['required'],
+            xdisplay={'table': [{'reviewed_at': {'primary': True}}]},
+        )
+        with pytest.raises(SchemaValidationError, match="list primary field 'reviewed_at'"):
+            validate_schema(schema)
+
+    def test_fk_primary_with_dynamic_default_passes(self):
+        """FK primary (`{primary}_id`) is checked with the same rule."""
+        schema = _entity_schema(
+            model='order',
+            props={
+                'id': {'type': 'string'},
+                'customer_id': {
+                    'type': 'string',
+                    '_prisma_dynamic_default': True,
+                    'x-relationship': {
+                        'type': 'many-to-one',
+                        'target': 'customer',
+                        'labelField': 'name',
+                    },
+                },
+            },
+            required=['id'],
+            xdisplay={'table': [{'customer': {'primary': True}}]},
+            extra_defs={
+                'customer': {
+                    'type': 'object',
+                    'required': ['id', 'name'],
+                    'properties': {'id': {'type': 'string'}, 'name': {'type': 'string'}},
+                },
+            },
+        )
+        validate_schema(schema)  # must not raise
+
+
+# ---------------------------------------------------------------------------
+# (g) Issues #1484 / #1485: a date, date-time or time column is not a
+# supported list primary column, even when it always has a value.
+# ---------------------------------------------------------------------------
+
+class TestDatePrimaryRejected:
+    @pytest.mark.parametrize('fmt', ['date', 'date-time', 'time'])
+    def test_required_date_family_primary_rejected(self, fmt):
+        schema = _entity_schema(
+            model='snapshot',
+            props={
+                'id': {'type': 'string'},
+                'snapshot_date': {'type': 'string', 'format': fmt},
+            },
+            required=['id', 'snapshot_date'],
+            xdisplay={'table': [{'snapshot_date': {'primary': True}}]},
+        )
+        with pytest.raises(
+            SchemaValidationError,
+            match=f"list primary field 'snapshot_date' has format '{fmt}'",
+        ):
+            validate_schema(schema)
+
+    def test_derived_datetime_with_default_primary_rejected(self, tmp_path):
+        """A Prisma DateTime is derived as format: date-time and is rejected too."""
+        raw = _derived_snapshot(tmp_path)
+        schema = _entity_schema(
+            model='snapshot',
+            props=raw['properties'],
+            required=raw['required'],
+            xdisplay={'table': [{'captured_at': {'primary': True}}]},
+        )
+        with pytest.raises(SchemaValidationError, match="has format 'date-time'"):
+            validate_schema(schema)
+
+    def test_date_column_beside_text_primary_passes(self):
+        schema = _entity_schema(
+            model='snapshot',
+            props={
+                'id': {'type': 'string'},
+                'name': {'type': 'string'},
+                'snapshot_date': {'type': 'string', 'format': 'date'},
+            },
+            required=['id', 'name', 'snapshot_date'],
+            xdisplay={'table': [{'name': {'primary': True}}, {'snapshot_date': {}}]},
+        )
+        validate_schema(schema)  # must not raise

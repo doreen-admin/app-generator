@@ -144,7 +144,34 @@ Rows whose `id` starts with `temp-` are created, the others updated, and rows no
 UI tests do not drive such a child (they do not know the component's layout; the API tests still send the rows), so
 cover the component with its own tests. The default `dashboard.widgets` property uses this: `components/dashboard/widgets.tsx`
 offers the data source as a list of the `x-display.dashboard` entities the user can read (see
-`docs/knowledge/schema-yaml-configuration.md`, "Dashboard membership"). A `view` target is not used for child arrays.
+`docs/knowledge/schema-yaml-configuration.md`, "Dashboard membership").
+
+The FK columns of the child keep their option sources: the form declares the `{prop}Config` of every FK column it hands to
+the column hook, also when the component replaces the grid, so `columns` carries working FK cells (Issue #1466).
+
+#### The `view` target: replacing the read-only grid on the view page
+
+With `view` in `target` (Issue #1465), the parent's `FormView.tsx` draws `<WidgetsView ... />` instead of the read-only
+`FieldsViewGrid`, imported from `./widgets_view` (`components/{entity}/{prop}_view.tsx`, PascalCase of the property name +
+`View`; never created or overwritten by the generator). It is a separate file from the edit-form component, so the view page
+does not take on the `getFields()` contract:
+
+```tsx
+interface Props {
+  fields: ReadonlyArray<Record<string, unknown>>;  // the rows as loaded (src.{prop})
+  columns?: ReadonlyArray<{ field: string }>;     // the grid's read-only column definitions
+  title?: string;
+}
+```
+
+A component that renders nothing hides the child on the view page. The targets are independent: `[upsert]` keeps the
+generated read-only grid on the view page, `[view]` keeps the generated editable grid on the edit form (and the generated
+UI tests still drive it there; they never assert a child's grid on the view page), `[upsert, view]` replaces both. Both
+work the same for an embedded one-to-many child and, on the bridge's array property, for an x-bridge child (every parent).
+
+`validate.py` refuses `x-custom-component` on a child array property where it would have no effect: a `target` that is not
+a non-empty list of `upsert` / `view`, or a child with no grid (an `x-outputType: list` or `comments` child, a many-to-many
+list).
 
 ---
 
@@ -404,6 +431,7 @@ export function dependencyValues(
 - The same key applies to every copy of that dependency in the helper: the plain create, the second instance, the per-row copies created in `populate<Entity>Data` / `populate<Entity>FullData`, the nested copies, and the find-or-create lookup.
 - Before each create, `helper.ts` calls `dependencyValues(key, defaults)` with the columns it would write and creates the row with what comes back. Returning `defaults` keeps the generated behavior, which is what the stub does.
 - Before each find-or-create lookup, it calls the hook with the lookup columns as `defaults` and uses the result as the `where`. A row that only matches the default value is therefore not reused when the hook changes that column.
+- The generated UI spec reads a relation's expected label from the row the helper created (`deps.<name>.name`, built from the stored columns), both when it fills the autocomplete and when it checks the view page after a create, so an override of a `labelField` column (for example `version_no`) shows up in both (Issue #1486). Only a check made where no dependency row is in scope, and the inner field of a flattened accordion, still compare with a label fixed when the spec was generated from the defaults.
 - The hook applies only to dependencies created by this entity's helper. A dependency created inside another entity's helper needs the same rule in that helper's `helper_custom.ts`.
 - The hook changes dependency values only. The helper's exported names are unchanged and may be relied on by hand-written specs: `populate<Entity>Dependencies`, `populate<Entity>Data`, `populate<Entity>FullData`, `_reset<Entity>CallSeq` (when generated), `populate<Entity><Child>Data`, `populate<Entity>With<Rel>Data`, `setup<Entity>ApprovalFlow`, and the approval and mention variants. Do not rename them.
 
@@ -466,7 +494,8 @@ components/{entity}/
   FormUpsert.tsx          ← overwritten by generator
   FormView.tsx            ← overwritten by generator
   form_validation.ts      ← overwritten by generator (schema-derived checks)
-  {prop}.tsx              ← never touched by generator (type-a custom field)
+  {prop}.tsx              ← never touched by generator (type-a custom field; on a child array: the edit-form grid replacement)
+  {prop}_view.tsx         ← never touched by generator (on a child array with a `view` target: the view-page grid replacement)
   {ComponentName}.tsx     ← never touched by generator (type-b entity component)
 
 lib/{entity}/

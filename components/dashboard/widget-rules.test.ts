@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { groupByChoices, normalizeRow, seriesChoices, showsBucket, showsSeries, stackModeEnabled, type RuleField } from './widget-rules';
+import {
+  groupByChoices, normalizeRow, seriesChoices, showsBucket, showsSeries, showsValueField, stackModeEnabled, type RuleField,
+} from './widget-rules';
 
 const fields: RuleField[] = [
   { name: 'status', kind: 'enum' },
@@ -57,5 +59,13 @@ describe('widget rules', () => {
 
   it('clears a series equal to the group-by field', () => {
     expect(normalizeRow(fields, { ...row, series_field: 'status' }, 'day').series_field).toBeNull();
+  });
+
+  // Issue #1473: the value field belongs to a sum.
+  it('offers the value field only for a sum, and clears it for a count', () => {
+    expect(showsValueField({ ...row, aggregate: 'sum' })).toBe(true);
+    expect(showsValueField({ ...row, aggregate: 'count' })).toBe(false);
+    expect(normalizeRow(fields, { ...row, aggregate: 'count', value_field: 'points' }, 'day').value_field).toBeNull();
+    expect(normalizeRow(fields, { ...row, aggregate: 'sum', value_field: 'points' }, 'day').value_field).toBe('points');
   });
 });

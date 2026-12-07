@@ -565,6 +565,12 @@ enum DashboardWidgetStackMode {
   standardized
 }
 
+// What each record adds to a widget's bar (Issue #1473): 1 (count) or the value of value_field (sum).
+enum DashboardWidgetAggregate {
+  count
+  sum
+}
+
 enum DashboardWidgetGroupByBucket {
   day
   week
@@ -589,6 +595,10 @@ model dashboard_widget {
   // the entity list's buildFilter (lib/dashboard/filter-conditions.ts, Issue #907). Replaced filter_field /
   // filter_value; prisma/sql/dashboard_widget_filter_conditions_migration.sql moves existing rows.
   filter_conditions Json @default("[]")
+  // Count records (default) or add up value_field, a number or Decimal column of the data source
+  // (lib/dashboard/catalog.ts value_fields; Issue #1473).
+  aggregate       DashboardWidgetAggregate @default(count)
+  value_field     String?
   order          Int       @default(0)
   created_at     DateTime  @default(now()) @db.Timestamptz(0)
   updated_at     DateTime  @updatedAt @db.Timestamptz(0)

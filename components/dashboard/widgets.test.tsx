@@ -14,7 +14,7 @@ const catalog = vi.hoisted(() => ({
   entities: [
     { name: 'task', label: 'Task', groupable_fields: [] },
     { name: 'secret_note', label: 'Secret Note', groupable_fields: [] },
-  ] as Array<{ name: string; label: string; groupable_fields: unknown[]; filter?: unknown }>,
+  ] as Array<{ name: string; label: string; groupable_fields: unknown[]; value_fields?: unknown[]; filter?: unknown }>,
 }));
 
 vi.mock('./catalog-source', () => ({
@@ -117,17 +117,22 @@ describe('dashboard widget editor', () => {
     const fields = [
       { name: 'status', label: 'Status', kind: 'enum', enum_values: ['open'] },
       { name: 'created_at', label: 'Created At', kind: 'datetime', datetime_format: 'date-time' },
-      { name: 'owner_id', label: 'Owner', kind: 'fk', fk_target: 'user', fk_label_field: 'name' },
+      { name: 'owner_id', label: 'Owner', kind: 'fk', fk_target: 'user', fk_label_parts: [{ path: 'name', kind: 'string' }] },
     ];
     const statusFilter = {
       fields: [{ key: 'status', label: 'Status', kind: 'enum', options: ['open'] }],
       allowed: ['status'], kinds: { status: 'enum' }, relations: {}, enum_members: { status: ['open'] }, decimal_scales: {},
     };
+    const valueFields = [
+      { name: 'points', label: 'Points', kind: 'number' },
+      { name: 'amount', label: 'Amount', kind: 'decimal' },
+    ];
     beforeEach(() => {
-      catalog.entities = [{ name: 'task', label: 'Task', groupable_fields: fields, filter: statusFilter }];
+      catalog.entities = [{ name: 'task', label: 'Task', groupable_fields: fields, value_fields: valueFields, filter: statusFilter }];
     });
     const columns = [
       { field: 'chart_type', valueOptions: [{ value: 'column', label: 'Column' }, { value: 'line', label: 'Line' }, { value: 'pie', label: 'Pie' }] },
+      { field: 'aggregate', valueOptions: [{ value: 'count', label: 'Count' }, { value: 'sum', label: 'Sum' }] },
       { field: 'group_by_bucket', valueOptions: [{ value: '', label: '' }, { value: 'day', label: 'Day' }] },
       { field: 'stack_mode', valueOptions: [{ value: 'grouped', label: 'Grouped' }] },
     ];
@@ -189,6 +194,38 @@ describe('dashboard widget editor', () => {
       expect(screen.getByText('DashboardWidgetProblem:invalidFilterValue')).toBeInTheDocument();
     });
 
+    // Issue #1473: a sum adds up one of the data source's numeric fields.
+    it('offers the value field only for a sum, listing the numeric fields with their kind', async () => {
+      const ref = await open({});
+      expect(screen.queryByLabelText(/Fields:valueField/)).not.toBeInTheDocument();
+      fireEvent.mouseDown(screen.getByLabelText(/Fields:aggregate/));
+      fireEvent.click(within(await screen.findByRole('listbox')).getByText('Sum'));
+      expect(screen.getByText('DashboardWidgetProblem:valueFieldRequired')).toBeInTheDocument();
+      fireEvent.mouseDown(screen.getByLabelText(/Fields:valueField/));
+      const listbox = await screen.findByRole('listbox');
+      expect(within(listbox).getByText('Points (DashboardWidgetEditor.fieldKind:number)')).toBeInTheDocument();
+      fireEvent.click(within(listbox).getByText('Amount (DashboardWidgetEditor.fieldKind:decimal)'));
+      expect(ref.current?.getFields()[0]).toMatchObject({ aggregate: 'sum', value_field: 'amount' });
+      expect(screen.queryByText(/^DashboardWidgetProblem:/)).not.toBeInTheDocument();
+    });
+
+    it('clears the value field when the aggregate goes back to count', async () => {
+      const ref = await open({ aggregate: 'sum', value_field: 'amount' });
+      fireEvent.mouseDown(screen.getByLabelText(/Fields:aggregate/));
+      fireEvent.click(within(await screen.findByRole('listbox')).getByText('Count'));
+      expect(ref.current?.getFields()[0]).toMatchObject({ aggregate: 'count', value_field: null });
+      expect(screen.queryByLabelText(/Fields:valueField/)).not.toBeInTheDocument();
+    });
+
+    it('clears the value field when the data source changes', async () => {
+      catalog.entities = [...catalog.entities, { name: 'bug', label: 'Bug', groupable_fields: [] }];
+      mockReadable.mockResolvedValue(['task', 'bug']);
+      const ref = await open({ aggregate: 'sum', value_field: 'amount' });
+      fireEvent.mouseDown(screen.getByLabelText(/Fields:entityName/));
+      fireEvent.click(within(await screen.findByRole('listbox')).getByText('Bug'));
+      expect(ref.current?.getFields()[0]).toMatchObject({ entity_name: 'bug', value_field: null });
+    });
+
     it('shows no problem for a consistent widget', async () => {
       await open({ filter_conditions: [{ field: 'status', value: 'open' }] });
       expect(screen.queryByText(/^DashboardWidgetProblem:/)).not.toBeInTheDocument();
@@ -208,7 +245,7 @@ describe('dashboard widget editor', () => {
       ],
       allowed: ['title', 'status', 'points', 'due_on', 'done', 'owner_id'],
       kinds: { title: 'string', status: 'enum', points: 'number', due_on: 'date', done: 'boolean', owner_id: 'string' },
-      relations: { owner: 'name' },
+      relations: { owner: { field: 'name' } },
       enum_members: { status: ['open', 'closed'] },
       decimal_scales: {},
     };

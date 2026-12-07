@@ -58,7 +58,7 @@ describe('DashboardWidget', () => {
 
   it('translates boolean and placeholder category labels before charting them', async () => {
     vi.mocked(findDashboardEntity).mockReturnValue({
-      name: 'task', label: 'Task', groupable_fields: [{ name: 'status', label: 'Status', kind: 'boolean' }], filter: EMPTY_FILTER_SPEC,
+      name: 'task', label: 'Task', groupable_fields: [{ name: 'status', label: 'Status', kind: 'boolean' }], value_fields: [], filter: EMPTY_FILTER_SPEC,
     });
     mockAggregate.mockResolvedValue({
       ok: true,
@@ -159,7 +159,7 @@ describe('DashboardWidget', () => {
     const conditions = [{ field: 'priority', value: 'high' }, { field: 'points', operator: '>', value: '3' }];
     render(<DashboardWidget widget={{ ...widget, filter_conditions: conditions }} />);
     await waitFor(() => {
-      expect(mockAggregate).toHaveBeenCalledWith('task', 'status', undefined, conditions, undefined, undefined);
+      expect(mockAggregate).toHaveBeenCalledWith('task', 'status', undefined, conditions, undefined, undefined, { aggregate: 'count', value_field: null });
     });
   });
 
@@ -167,7 +167,7 @@ describe('DashboardWidget', () => {
     mockAggregate.mockResolvedValue({ ok: true, output: { kind: 'single', data: [] } });
     render(<DashboardWidget widget={{ ...widget, filter_conditions: [] }} />);
     await waitFor(() => {
-      expect(mockAggregate).toHaveBeenCalledWith('task', 'status', undefined, undefined, undefined, undefined);
+      expect(mockAggregate).toHaveBeenCalledWith('task', 'status', undefined, undefined, undefined, undefined, { aggregate: 'count', value_field: null });
     });
   });
 
@@ -179,7 +179,7 @@ describe('DashboardWidget', () => {
       />,
     );
     await waitFor(() => expect(screen.getByText('task grouped by created_at (Timezone:asia_tokyo)')).toBeInTheDocument());
-    expect(mockAggregate).toHaveBeenCalledWith('task', 'created_at', undefined, undefined, 'day', 'asia_tokyo');
+    expect(mockAggregate).toHaveBeenCalledWith('task', 'created_at', undefined, undefined, 'day', 'asia_tokyo', { aggregate: 'count', value_field: null });
   });
 
   it('shows no zone for a UTC widget', async () => {
@@ -187,5 +187,27 @@ describe('DashboardWidget', () => {
     render(<DashboardWidget widget={{ ...widget, timezone: 'utc' }} />);
     await waitFor(() => expect(mockAggregate).toHaveBeenCalled());
     expect(screen.getByText('task grouped by status')).toBeInTheDocument();
+  });
+
+  // Issue #1473: a widget that sums a numeric field.
+  it('passes a sum to the aggregation and names the summed field in the subheader', async () => {
+    mockAggregate.mockResolvedValue({ ok: true, output: { kind: 'single', data: [{ label: 'open', count: 30.5 }], value_field: 'amount' } });
+    render(<DashboardWidget widget={{ ...widget, chart_type: 'column', aggregate: 'sum', value_field: 'amount' }} />);
+    await waitFor(() => expect(screen.getByTestId('dashboard-chart')).toBeInTheDocument());
+    expect(mockAggregate).toHaveBeenCalledWith('task', 'status', undefined, undefined, undefined, undefined, { aggregate: 'sum', value_field: 'amount' });
+    expect(screen.getByText('task: sum of amount, grouped by status')).toBeInTheDocument();
+  });
+
+  it('refuses to draw a negative sum in a pie chart, with the translated problem', async () => {
+    mockAggregate.mockResolvedValue({ ok: true, output: { kind: 'single', data: [{ label: 'open', count: 5 }, { label: 'closed', count: -2 }], value_field: 'amount' } });
+    render(<DashboardWidget widget={{ ...widget, chart_type: 'pie', aggregate: 'sum', value_field: 'amount' }} />);
+    expect(await screen.findByText('DashboardWidgetProblem:negativeValues')).toBeInTheDocument();
+    expect(screen.queryByTestId('dashboard-chart')).not.toBeInTheDocument();
+  });
+
+  it('draws a negative sum in a column chart', async () => {
+    mockAggregate.mockResolvedValue({ ok: true, output: { kind: 'single', data: [{ label: 'closed', count: -2 }], value_field: 'amount' } });
+    render(<DashboardWidget widget={{ ...widget, chart_type: 'column', aggregate: 'sum', value_field: 'amount' }} />);
+    expect(await screen.findByTestId('dashboard-chart')).toHaveAttribute('data-count', '1');
   });
 });

@@ -7,7 +7,13 @@
 // what the entity list can filter, the same way. Issue #907.
 //
 // Pure and free of generated imports: the catalog's filter spec is passed in.
-import { buildFilter, type ColumnFilterKind, type FilterEntry, type FilterValue } from '@/lib/_pagination';
+import {
+  buildFilter,
+  type ColumnFilterKind,
+  type FilterEntry,
+  type FilterValue,
+  type RelationFilterMap,
+} from '@/lib/_pagination';
 
 /** One condition. `value` is a list only for `isAnyOf`. Without `operator`, the kind's default clause applies. */
 export interface FilterCondition {
@@ -40,8 +46,8 @@ export interface DashboardFilterSpec {
   /** The list's filter allow-list (scalar columns). */
   allowed: string[];
   kinds: Record<string, ColumnFilterKind>;
-  /** Relation display name -> the related model's label column. */
-  relations: Record<string, string>;
+  /** Relation display name -> how its label is matched (the list's own RELATION_FILTER_FIELDS entry). */
+  relations: RelationFilterMap;
   enum_members: Record<string, string[]>;
   decimal_scales: Record<string, number>;
 }
@@ -112,12 +118,6 @@ export function conditionValueText(c: FilterCondition): string {
   return (Array.isArray(c.value) ? c.value : [c.value]).map(String).join(', ');
 }
 
-function relationMap(spec: DashboardFilterSpec): Record<string, { field: string }> {
-  const out: Record<string, { field: string }> = {};
-  for (const [name, field] of Object.entries(spec.relations)) out[name] = { field };
-  return out;
-}
-
 // Values travel as text, the way the list's query parameters do, so `buildFilter` converts them as it converts a
 // list filter (a JSON number or boolean is accepted too and read the same way).
 function asEntry(c: FilterCondition): FilterEntry {
@@ -161,7 +161,7 @@ export function checkCondition(spec: DashboardFilterSpec, c: FilterCondition): C
 /** The Prisma `where` clauses of the conditions (ANDed by the caller), built by the entity list's `buildFilter`. */
 export function conditionClauses(spec: DashboardFilterSpec, conditions: FilterCondition[]): Record<string, unknown>[] {
   const allowed = new Set(spec.allowed);
-  const relations = relationMap(spec);
+  const relations = spec.relations;
   // One call per condition: a field may carry several (a date range is an onOrAfter and a before).
   return conditions.flatMap((c) =>
     buildFilter({ [c.field]: asEntry(c) }, allowed, spec.kinds, relations, spec.enum_members, spec.decimal_scales),

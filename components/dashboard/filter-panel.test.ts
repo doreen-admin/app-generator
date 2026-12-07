@@ -13,7 +13,7 @@ const spec: DashboardFilterSpec = {
   ],
   allowed: ['title', 'status', 'points', 'due_on', 'done', 'owner_id'],
   kinds: { title: 'string', status: 'enum', points: 'number', due_on: 'date', done: 'boolean', owner_id: 'string' },
-  relations: { owner: 'name' },
+  relations: { owner: { field: 'name' } },
   enum_members: { status: ['open', 'closed'] },
   decimal_scales: {},
 };

@@ -613,10 +613,24 @@ Current shape (`components/_standard/DateTimeWrapper.tsx`):
   label={label}
   value={date_time ? dayjs(date_time) : null}
   {...(readOnly ? { readOnly: true } : {})}
-  slotProps={{ field: { clearable: true }, textField: { margin: 'normal', required } }}
+  slotProps={{ field: { clearable: true }, textField: { margin: 'normal', required, ...(showError ? { error: true } : {}) } }}
   {...other}
 />
 ```
+
+**Required, empty field (Issue #1487).** A required, editable wrapper renders a transparent stand-in
+`<input required data-testid="datetime-required-proxy">` before the picker. Its value is `''` while the date
+is empty, so the browser's constraint validation blocks the form's submit (the form has no `noValidate`, by
+design: field-level checks the browser can make are left to the browser). The browser anchors its "Please
+fill out this field" bubble to the first invalid control in tree order, which is this stand-in, ahead of the
+picker's own visually hidden input. So the stand-in covers the picker's input box (`top: 16px; bottom: 8px`,
+the `margin="normal"` margins), with `opacity: 0` and `pointer-events: none`: with a zero-height box, as before,
+no bubble appeared and Save seemed to do nothing. Its `onInvalid` also sets the picker's `error` state until the
+next change. A spec checks it through the stand-in: `validationMessage` not empty, the form's first
+`:invalid` control is the stand-in, no save request sent (fixture spec
+`code_generator/tests/fixtures/child_datagrid_e2e_gate/cypress/e2e/required_date_validation.cy.ts`, gate 14a).
+On an edit page, wait for the field to be hydrated (the stand-in and the Clear button carry a `__reactProps$`
+key) before `cy.clearDateTime()`: a click before hydration is lost, the date stays and the stand-in keeps `'set'`.
 
 ~~**(1) `enableAccessibleFieldDOMStructure={false}`**~~
 

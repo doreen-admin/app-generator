@@ -4,8 +4,8 @@ How to put an entity on the dashboard, how users build chart widgets, and how to
 The schema keys are reference material in [schema-yaml-configuration.md](schema-yaml-configuration.md)
 ("Dashboard membership"); this guide is the how-to.
 
-A dashboard is a named page of **widgets**. Each widget is one chart that counts the records of one entity, grouped by
-one field. The dashboard and its widgets are the built-in `dashboard` and `dashboard_widget` entities; the pages live
+A dashboard is a named page of **widgets**. Each widget is one chart that counts the records of one entity, or adds up
+one of its numeric fields (Issue #1473), grouped by one field. The dashboard and its widgets are the built-in `dashboard` and `dashboard_widget` entities; the pages live
 under `/dashboard`.
 
 ## For schema authors
@@ -30,11 +30,21 @@ The generator writes a catalog of the fields of each opted-in entity to `lib/das
 
 | Kind (shown in the editor) | Schema fields |
 |---|---|
-| reference | a `many-to-one` foreign key (values are labelled with the target's `labelField`; a non-string `labelField` falls back to `name`; a dotted `labelField` such as `test_plan.name` is read through the relation) |
+| reference | a `many-to-one` foreign key (values are labelled with the target's `labelField`: one column, a dotted path such as `test_plan.name` read through the relation, or a list of either (Issue #1464), composed as the list shows it; see "Reference labels" below) |
 | choice | an integer or string field with an `enum` (native enums and legacy integer enums) |
 | yes/no | a `boolean` |
 | number | an `integer` or `number` without `enum` |
 | date/time | a string with `format: date` or `format: date-time` |
+
+**Reference labels** (Issue #1450, #1464). The catalog carries a reference's `labelField` as its parts
+(`fk_label_parts`: one `{ path, kind }` per path, `LabelPart` in `lib/_label_parts.ts`; built by
+`helpers/label_field.label_parts`). The aggregate reads the target rows with one nested `select` that merges the parts
+through the same relation (`labelSelect`) and composes each label with `renderLabel`, the rules of the list's own FK
+column: parts joined with one space (an empty part keeps its separator), date / date-time / time parts through
+`formatLabelValue` in the server's time zone, an integer enum part by its (untranslated) label, a string enum part by its
+stored value. A target whose parts are all empty is `(unnamed)`. There is no fallback to `name`: before Issue #1464 a
+list `labelField` was read as `name`, a Prisma error when the target had no `name` column. If two targets compose the
+same label, the widget is not drawn and reports the duplicate (`duplicateLabels`, Issue #1462).
 
 The catalog always adds four fields to every opted-in entity, because the generated models carry them:
 `creator_id` (Creator) and `updater_id` (Updater), both references to `user`, and `created_at` and `updated_at`
@@ -42,7 +52,32 @@ The catalog always adds four fields to every opted-in entity, because the genera
 left out of the catalog for lack of a groupable field.
 
 Free text strings (without `enum` or a date format), decimals and other column types are not in the catalog and cannot be
-used as Group by or Series; they can be filtered.
+used as Group by or Series; they can be filtered. A decimal can be summed (see the next section).
+
+### Which fields can be summed
+
+A widget whose **Aggregate** is `sum` adds up the values of its **Value field** instead of counting records
+(Issue #1473). The catalog lists, per entity, the fields a sum may add up in `value_fields` (`_dashboard_value_kind` in
+`code_generator/generators.py`):
+
+| Kind (shown in the editor) | Schema fields |
+|---|---|
+| number | an `integer` or `number` without `enum` |
+| decimal | a Prisma `Decimal` column (`_prisma_decimal_type`) |
+
+A foreign key, an enum (also an integer enum), text, a date, a boolean and a Json column are never value fields, and the
+audit columns are not added. An entity without a numeric column has an empty list; its widgets can only count.
+
+The sum is exact: a Decimal is added as a decimal, not as a binary floating-point number, so `10.10 + 20.20` is
+`30.3`. Without a time bucket the database adds up (`groupBy` with `_sum`); with a time bucket the rows are read and
+added in `lib/dashboard/value-sum.ts` (scaled BigInts from the value's decimal text). An empty value adds nothing,
+and a group whose values are all empty is `0`. The result reaches the chart as a JavaScript number.
+
+The field name that becomes a Prisma argument key (`_sum: { <field>: true }`, `select`) is the catalog entry's own
+`name` (`resolveSummed` in `lib/dashboard/aggregate-core.ts`), not the request's `value_field` string, even though
+`findWidgetProblems` has already matched the two. A computed key built from the request string is reported by CodeQL
+as `js/remote-property-injection` (PR #1474); group-by and series keys avoid it the same way, through
+`findDashboardField`.
 
 ### What the widget editor offers
 
@@ -56,6 +91,9 @@ Per widget it shows:
 - **Chart type**: Pie, Column, Bar or Line.
 - **Group by**: a list of the data source's catalog fields, each labelled with its kind. A line chart offers date/time
   fields only.
+- **Aggregate**: Count (the default: each record adds 1) or Sum.
+- **Value field**: offered only for Sum; the data source's value fields, each labelled with its kind (number or
+  decimal).
 - **Time bucket**: offered only when Group by is a date/time field (Day, Week, Month, Quarter, Year).
 - **Time zone**: the zone in which date-time bucket boundaries fall. Default UTC.
 - **Series field**: offered for every chart type except Pie; any catalog field other than Group by.
@@ -63,8 +101,8 @@ Per widget it shows:
 - **Filter**: the entity list's own filter panel for the data source (see "Filters" below).
 
 The editor corrects a row when a change makes a setting inapplicable (`components/dashboard/widget-rules.ts`): changing
-the data source clears Group by, Series, Time bucket and Stack mode, and drops the filter conditions the new data source
-cannot filter by; a line chart gets a default time bucket; a Pie
+the data source clears Group by, Series, Time bucket, Stack mode and Value field, and drops the filter conditions the new
+data source cannot filter by; setting Aggregate back to Count clears the Value field; a line chart gets a default time bucket; a Pie
 chart drops its series and stack mode; a Series equal to Group by is cleared; a Bar or Column with a series and no
 time bucket defaults to Grouped. A stored field the data source no longer offers stays visible and flagged until the user
 changes it. Widgets can be reordered and removed.
@@ -90,6 +128,34 @@ the editor.
 | `invalidFilterOperator` | a filter condition's operator does not apply to its field | Filter |
 | `malformedFilter` | `filter_conditions` is not a list of at most 20 conditions | Filter |
 | `seriesSameAsGroup` | Series is the same field as Group by | Series field |
+| `duplicateLabels` | two distinct values of Group by (or Series) have the same label in the data, e.g. two snapshots of one test plan labelled by `test_plan.name`; several ids that all read "(unknown)" or "(unnamed)" count too. Found by the aggregate only, never on save | Group by or Series field |
+| `unknownAggregate` | `aggregate` is not `count` or `sum` (only the REST route can send another value); the params name the allowed ones | Aggregate |
+| `valueFieldRequired` | Aggregate is Sum and no Value field is set | Value field |
+| `unknownField` (Value field) | the Value field is not one of the data source's value fields (text, an enum, a foreign key, or a removed column) | Value field |
+| `valueFieldNeedsSum` | a Value field is set while Aggregate is Count | Value field |
+| `negativeValues` | a sum is negative and the chart is a Pie, or a Column / Bar with Stack mode Normalized: neither a slice nor a share can be negative. Found in the data where the chart is drawn (`findOutputProblems`), never on save or by the REST route, which returns the negative value | Chart type (Pie) or Stack mode |
+
+`duplicateLabels` (Issue #1462) depends on the data, so code generation cannot reject it. `aggregateForWidgetCore`
+compares the labels of the distinct raw values on every path (single, two-field, time-bucketed single and two-field), for
+the categories and for the series, and throws the problem instead of returning a chart whose bars of different values
+would be merged. The params name the field and up to three repeated labels. A null value is one value labelled
+"(unspecified)" on every path (a nullable boolean's null is no longer a second "No"). Raw values are compared by value,
+so equal timestamps (a new `Date` object per row) are one value; a Date is compared by its ISO string, milliseconds
+included. A date-time group-by or series without a time bucket is labelled with `String(date)`, which has no
+milliseconds: showing them would be more detail than a chart label needs. So two instants in the same second are two
+values with one label, and the widget reports `duplicateLabels`; a time bucket groups them instead.
+
+**Chart axes** (`components/_standard/DashboardChart.tsx`, Issues #1461 and #1462). A category axis gets the category
+indices as data and shows the labels through `valueFormatter`: MUI X Charts' band scale merges equal values, so a chart
+must never depend on labels being unique. The horizontal category axis (column X axis, line X axis) has
+`height: 'auto'`: with MUI's default 25px a tick label has about 16px of height, and with a fallback font whose line is
+taller MUI ellipsized every label to an empty string. When a label is longer than 8 characters the tick labels are
+rotated by -45°, and on the tick a label is cut to 16 characters ending in "…"; the tooltip shows the whole label. The
+horizontal bar chart's Y axis keeps the full label (the band height bounds it). No widget setting is involved.
+
+`negativeValues` depends on the data and on the chart type, which the aggregate request does not carry, so the widget
+card checks the result before drawing it (`components/_standard/DashboardWidget.tsx`). A Column, Bar or Line chart, or a
+Grouped or Stacked bar, draws a negative value below the axis.
 
 Two other widget states are not problems with a setting: a filter that matches no rows shows "No data matches this
 chart.", and an unexpected failure shows "The chart could not be loaded. Reload the page; if it keeps failing, contact an
@@ -127,10 +193,11 @@ An entity without a recorded scope entry in `lib/dashboard/access-scope.ts` is n
 2. Choose **Add widget**.
 3. Enter a **Name** and pick the **Data source**: the kind of record you want to count.
 4. Pick a **Chart type** and **Group by**: the field whose values become the bars, slices or points.
-5. Optionally pick a **Series field**, **Time bucket**, **Time zone**, and open **Filter** to narrow the records.
-6. Save. Any setting that cannot work is reported on the widget and rejects the save.
+5. Keep **Aggregate** at Count to count records, or choose Sum and a **Value field** to add up an amount instead.
+6. Optionally pick a **Series field**, **Time bucket**, **Time zone**, and open **Filter** to narrow the records.
+7. Save. Any setting that cannot work is reported on the widget and rejects the save.
 
-Each widget counts records; the chart shows how many records have each value.
+A Count widget shows how many records have each value; a Sum widget shows the total of the Value field for each value.
 
 ### Settings and valid combinations
 
@@ -144,8 +211,11 @@ Each widget counts records; the chart shows how many records have each value.
 | Series field | splits each category into one series per value | Column, Bar and Line; not Pie |
 | Stack mode | Grouped, Stacked or Normalized (shares of the total) | Column and Bar with a Series field |
 | Filter | counts only the records that match every condition | optional |
+| Aggregate | Count (each record adds 1) or Sum (each record adds its Value field) | always; default Count |
+| Value field | the number or decimal field a Sum adds up | Aggregate is Sum (required then) |
 
-Records with no value in the grouped field appear under `(unspecified)`.
+Records with no value in the grouped field appear under `(unspecified)`. In a Sum, a record with no value in the Value
+field adds nothing. A Pie chart, or a Normalized stack, cannot show a negative sum: the widget says so instead of drawing.
 
 ### Labels and language
 
@@ -156,7 +226,11 @@ the chart labels match the entity list and forms:
 - enum categories use the option labels of the field's enum section (the catalog field's `enum_namespace`: the
   Prisma enum name, or `x-enum-namespace` when set); a value without a translation is shown as stored;
 - Yes / No, `(unspecified)`, `(unknown)` and `(unnamed)` use `DashboardView` keys;
-- the CSV export uses the same translated labels and column headings.
+- the CSV export uses the same translated labels and column headings;
+- a Sum widget names its Value field: the card subtitle reads "Order: sum of Amount, grouped by Status"
+  (`DashboardView.subtitleSum` / `subtitleSumWithZone`), and the single-series line legend and the CSV value column read
+  "Sum of Amount" (`DashboardView.sumOf`) instead of "Count". The Aggregate options come from the
+  `DashboardWidgetAggregate` section.
 
 The server action keeps returning the fixed English tokens; `lib/dashboard/localize-output.ts` translates them in the browser.
 Date buckets and the names of records are shown as they are.
@@ -170,6 +244,10 @@ you choose a series on a Column or Bar that has neither.
   Series field Status, Stack mode Stacked.
 - **Items per category**: data source Item, chart type Pie, Group by Category.
 - **Open tickets by priority**: data source Ticket, chart type Bar, Group by Priority, Filter Status = Open.
+- **Sales per month**: data source Order, chart type Column, Group by Ordered At, Time bucket Month, Aggregate Sum,
+  Value field Amount (a Decimal column).
+- **Pre-aggregated counts**: data source Daily Stat (one row per day already holding a `visits` count), chart type
+  Line, Group by Day, Time bucket Week, Aggregate Sum, Value field Visits.
 
 (The entity and field names are placeholders; use the ones your app offers.)
 
@@ -192,9 +270,12 @@ saved.
 **What is offered.** `dashboard_filter_spec()` (`code_generator/generators.py`) writes, per data source, the entity
 list's own filter inputs into the catalog entry's `filter`: the allow-list and column kinds `getters.ts` hands to
 `buildFilter` (`FILTERABLE_FIELDS`, `FIELD_KINDS`, `RELATION_FILTER_FIELDS`, `ENUM_MEMBERS`, `DECIMAL_SCALES`), and the
-panel's fields. The relations are the list's relation display columns plus every `many-to-one` / `one-to-one` foreign key
-with a single-column `labelField` and the `creator` / `updater` relations (by `user.name`). A reference whose `labelField`
-is dotted or composite cannot be filtered by label, as in the list. Record ids, foreign-key columns, internal bridge
+panel's fields. The relations are the list's relation display columns plus every `many-to-one` / `one-to-one` foreign key,
+whatever its `labelField` (one column, a dotted path of to-one relations such as `test_plan.name` (Issue #1459), or a
+list of either (Issue #1464); build_context's `relation_label_parts`), and the `creator` / `updater` relations (by
+`user.name`). Each is the list's own `RELATION_FILTER_FIELDS` entry (`{ field }` or `{ parts }`), so a widget filter on
+a reference matches exactly as the list filter does: a list labelField word by word against its parts
+(`docs/knowledge/list-filter-sort-column-type-dispatch.md` §2). Record ids, foreign-key columns, internal bridge
 columns and `format: time` columns are not offered in the panel (the REST API still accepts a condition on an id or
 foreign-key column, as the list does).
 
@@ -250,9 +331,16 @@ A migrated filter on a field the data source can no longer filter by (for exampl
 filter) is reported as `unknownField` until it is removed. `cypress/e2e/api/dashboard_widget_filter_migration.cy.ts`
 runs the template against PostgreSQL.
 
+### Upgrading: the aggregate and value field columns
+
+Issue #1473 adds two columns to `dashboard_widget`: `aggregate` (native enum `DashboardWidgetAggregate`, `count` or
+`sum`, default `count`) and `value_field` (`String?`). Both have a default, so `prisma migrate dev` writes the migration
+on its own and every existing widget keeps counting. A REST client that saves widgets without these fields stores
+`count`.
+
 ### Export
 
-A widget that shows data has an export button that downloads the displayed counts as a UTF-8 CSV file (with a byte-order
+A widget that shows data has an export button that downloads the displayed counts (or sums) as a UTF-8 CSV file (with a byte-order
 mark, which Excel reads). Only CSV is produced.
 
 ### When a chart is not shown
@@ -279,6 +367,8 @@ applied as described above.
 | `group_by_bucket` | no | `day`, `week`, `month`, `quarter` or `year`; omit or `null` for no bucketing. Any other value, including integers, returns 400 naming the allowed values |
 | `timezone` | no | a `Timezone` enum literal such as `asia_tokyo`; default `utc`. An unknown value returns 400, as does a non-UTC zone on a field that is not a date-time |
 | `filter_conditions` | no | a list of conditions, as stored on a widget (see "Filters"), combined with AND |
+| `aggregate` | no | `count` (default: each record adds 1) or `sum`. Any other value returns 400 `unknownAggregate` naming the allowed values |
+| `value_field` | with `sum` | a value field of the data source (see "Which fields can be summed"). Missing with `sum`, not a value field, or sent with `count`, it returns 400 (`valueFieldRequired`, `unknownField`, `valueFieldNeedsSum`) |
 
 The former `filter` (`{ "field", "value" }`) and `conditions` (`[{ "field", "operator", "values" }]`) fields were replaced
 by `filter_conditions`; a request that still sends either is refused with 400 naming `filter_conditions`.
@@ -290,7 +380,9 @@ by `filter_conditions`; a request that still sends either is refused with 400 na
 { "kind": "multi", "categories": ["2026-01", "2026-02"], "series": [{ "label": "open", "data": [3, 5] }], "timezone": "asia_tokyo" }
 ```
 
-`timezone` is present only when the buckets were computed in a zone other than UTC. Bucket labels are `YYYY-MM-DD`
+`timezone` is present only when the buckets were computed in a zone other than UTC. For a sum, `value_field` names the
+summed field and each `count` (and each number in a series' `data`) is the sum of that field, not a number of records;
+the key keeps its name so the response did not change shape. A negative sum is returned as it is. Bucket labels are `YYYY-MM-DD`
 (day, and the Monday of a week), `YYYY-MM`, `YYYY Qn` and `YYYY`.
 
 **Errors.** A request the data source cannot answer returns HTTP 400 with `{ "error", "code", "setting", "params" }`,
@@ -306,7 +398,12 @@ every record the caller may read and groups them in the application; an unbucket
   `lib/dashboard/aggregate-core-problem.test.ts`: the filter rules (each kind, operators, malformed lists) at view time and
   on save.
 - `lib/dashboard/aggregate.test.ts`: the Prisma clause of each condition kind, AND, and labels through one and two
-  relations (group-by, series, bucketed series, a relation that is not set).
+  relations (group-by, series, bucketed series, a relation that is not set); a sum on each of the four paths, and the
+  refusal of a sum that does not fit before any query.
+- `lib/dashboard/value-sum.test.ts`: exact decimal sums, signs, empty values, exponent notation.
+- `lib/dashboard/widget-problem.test.ts` (aggregate, value field, `findOutputProblems`),
+  `components/dashboard/widget-rules.test.ts`, `components/_standard/DashboardWidget.test.tsx`: the Sum rules in the
+  editor and on the card, including the negative-value refusal.
 - `components/dashboard/filter-panel.test.ts`, `components/dashboard/widgets.test.tsx`,
   `components/_standard/ListQueryPanel.test.tsx`: the panel in the editor, the From / To day range, conditions the panel
   cannot show.
@@ -316,4 +413,6 @@ every record the caller may read and groups them in the application; an unbucket
   `code_generator/tests/fixtures/dashboard_e2e_gate/` (`dg_ticket`, with a column of every filter kind and
   `milestone_id` labelled `project.name`) and runs its API and UI specs: every condition kind through
   `POST /api/dashboard/aggregate`, refusals, permission and organization scope, saving conditions, the editor's panel in the
-  browser, and labels through a relation.
+  browser, and labels through a relation; `dashboard_sum_api.cy.ts` / `dashboard_sum_ui.cy.ts` (Issue #1473) sum
+  `amount` (Decimal) and `points` (Int) on every path, refuse an aggregate or value field that does not fit (aggregate and
+  save), keep to the caller's permission and organization, build a Sum widget in the editor and refuse a negative pie.

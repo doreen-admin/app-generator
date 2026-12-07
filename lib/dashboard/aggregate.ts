@@ -8,6 +8,7 @@ import {
   type FilterCondition,
   type BucketGranularity,
   type AggregateOutput,
+  type WidgetMeasure,
 } from './aggregate-core';
 
 // Re-export types so existing importers (DashboardWidget.tsx etc.) need no changes.
@@ -16,6 +17,7 @@ export type {
   BucketGranularity,
   FilterCondition,
   AggregateOutput,
+  WidgetMeasure,
 } from './aggregate-core';
 
 // What the widget receives. A widget that cannot be drawn comes back as a typed problem, not a thrown error:
@@ -34,10 +36,11 @@ export async function aggregateForWidget(
   filterConditions?: FilterCondition[],
   groupByBucket?: BucketGranularity,
   timezone?: string | null,
+  measure?: WidgetMeasure,
 ): Promise<AggregateResult> {
   const userId = await getSessionUserIdOrThrow();
   try {
-    const output = await aggregateForWidgetCore(userId, entityName, groupByField, seriesField, filterConditions, groupByBucket, timezone);
+    const output = await aggregateForWidgetCore(userId, entityName, groupByField, seriesField, filterConditions, groupByBucket, timezone, measure);
     return { ok: true, output };
   } catch (e) {
     if (e instanceof WidgetProblemError) return { ok: false, problem: e.problem };

@@ -10,7 +10,10 @@
 #                 keys: project_id (labelled by dg_project.name) and milestone_id, whose labelField runs
 #                 through a relation (project.name, Issue #1450).
 #   dg_project    the label source of both foreign keys.
-#   dg_milestone  the intermediate entity of the dotted labelField.
+#   dg_milestone  the intermediate entity of the dotted labelField. Its own list shows release_id, labelled by a
+#                 list labelField of a dotted text part and a number part ([project.name, number], Issue #1464).
+#   dg_release    the target of two list labelFields: dg_ticket.release_id ([name, shipped_at], a text part and a
+#                 date-time part) and dg_milestone.release_id ([project.name, number]).
 #
 # `api: true` lets the specs create records through the REST routes; `test: true` puts the entities in
 # the generated test helpers' permission grant (`db:grantAllPermissions`).
@@ -51,8 +54,40 @@ definitions:
             primary: true
         - project:
             width: 160
+        # Issue #1464: a list labelField (a dotted text part and a number part) is sortable and filterable.
+        - release:
+            width: 160
     properties:
       title: {}
+      project_id:
+        x-relationship:
+          labelField: name
+      release_id:
+        x-relationship:
+          labelField: [project.name, number]
+      organization_id:
+        x-relationship:
+          labelField: name
+
+  dg_release:
+    x-generate:
+      list: true
+      view: true
+      new: true
+      edit: true
+      delete: true
+      invalidate: false
+      api: true
+      test: true
+    x-display:
+      table:
+        - name:
+            primary: true
+    properties:
+      name: {}
+      shipped_at:
+        format: date-time
+      number: {}
       project_id:
         x-relationship:
           labelField: name
@@ -79,6 +114,12 @@ definitions:
             width: 120
         - project:
             width: 160
+        # Issue #1459: a dotted labelField column is sortable and filterable on the list.
+        - milestone:
+            width: 160
+        # Issue #1464: a list labelField (a text part and a date-time part) is sortable and filterable.
+        - release:
+            width: 160
     properties:
       title: {}
       status:
@@ -94,6 +135,9 @@ definitions:
       milestone_id:
         x-relationship:
           labelField: project.name
+      release_id:
+        x-relationship:
+          labelField: [name, shipped_at]
       organization_id:
         x-relationship:
           labelField: name

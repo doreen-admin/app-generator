@@ -25,6 +25,7 @@ describe('POST /api/security/csp-report', () => {
           'document-uri': 'https://app.example.com/en/x?email=a@b.c',
           'violated-directive': 'img-src',
           'blocked-uri': 'https://cdn.example.net/a.png?sig=secret',
+          'source-file': 'https://app.example.com/en/x?email=a@b.c',
           'script-sample': 'secret',
         },
       }),
@@ -35,6 +36,7 @@ describe('POST /api/security/csp-report', () => {
       directive: 'img-src',
       blocked: 'https://cdn.example.net/a.png',
       page: 'https://app.example.com/en/x',
+      source: 'https://app.example.com',
     });
   });
 

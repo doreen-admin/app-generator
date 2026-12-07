@@ -83,6 +83,7 @@
     "action": "Action",
     "actions": "Actions",
     "actorUser": "Actor User",
+    "aggregate": "Aggregate",
     "apiKey": "Api Key",
     "approvalHistory": "Approval History",
     "approvalRequests": "Approval Requests",
@@ -136,6 +137,7 @@
     "title": "Title",
     "update": "Update",
     "users": "Users",
+    "valueField": "Value Field",
     "widgets": "Widgets",
     "withdraw": "Withdraw"
   },
@@ -477,7 +479,8 @@
       "fk": "reference",
       "number": "number",
       "datetime": "date/time",
-      "text": "text"
+      "text": "text",
+      "decimal": "decimal"
     }
   },
   "DashboardWidgetProblem": {
@@ -493,8 +496,13 @@
     "invalidFilterOperator": "{where}The Filter operator “{operator}” does not apply to “{field}” ({kind}). Remove the condition and add it again from the filter panel.",
     "malformedFilter": "{where}The Filter is not a list of conditions. Clear it and set it again from the filter panel.",
     "seriesSameAsGroup": "{where}Series field “{field}” is the same as Group by. Choose a different Series field.",
+    "duplicateLabels": "{where}Several values of “{field}” have the same label ({labels}), so the chart cannot tell them apart. Choose another field, or make the labels of “{field}” unique.",
     "noMatchingData": "No data matches this chart.",
-    "loadFailed": "The chart could not be loaded. Reload the page; if it keeps failing, contact an administrator."
+    "loadFailed": "The chart could not be loaded. Reload the page; if it keeps failing, contact an administrator.",
+    "unknownAggregate": "{where}“{value}” is not a supported Aggregate. Use one of: {allowed}.",
+    "valueFieldRequired": "{where}Sum needs a Value field. Choose the numeric field to add up, or set Aggregate to Count.",
+    "valueFieldNeedsSum": "{where}Value field “{field}” applies only to Sum. Set Aggregate to Sum, or clear Value field.",
+    "negativeValues": "{where}{chart, select, pie {A pie chart cannot show a negative value ({value}). Choose another Chart type, or filter out the records with negative values.} other {A normalized stack cannot show a negative value ({value}). Choose another Stack mode, or filter out the records with negative values.}}"
   },
   "Search": {
     "failed": "Search failed. Please try again.",
@@ -516,7 +524,10 @@
     "count": "Count",
     "csvLabel": "label",
     "csvCount": "count",
-    "csvCategory": "category"
+    "csvCategory": "category",
+    "sumOf": "Sum of {field}",
+    "subtitleSum": "{entity}: sum of {value}, grouped by {field}",
+    "subtitleSumWithZone": "{entity}: sum of {value}, grouped by {field} ({zone})"
   },
   "RegistrationMail": {
     "newSubject": "Finish signing up for {app}",
@@ -535,5 +546,9 @@
     "requestedBody": "Someone asked to change the email address of your account on {app}. The change takes effect only after the link sent to the new address is used; until then this address stays in use.\n\nIf this was not you, cancel the change with this link (valid for 24 hours), then sign in and change your password:\n{link}",
     "completedSubject": "Your email address for {app} was changed",
     "completedBody": "The email address of your account on {app} was changed. This address is no longer used for the account.\n\nIf this was not you, contact your administrator."
+  },
+  "DashboardWidgetAggregate": {
+    "count": "Count",
+    "sum": "Sum"
   }
 }

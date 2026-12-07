@@ -99,7 +99,10 @@ selection (`is`/`not`/`isAnyOf`/`after`/...) — that is app-generator#756's
 DataGridClient-only Server Action path, which `parsePageOpts()` (the REST
 query-string path these parameters document) never receives even once
 #756 merges (`FilterMap`'s bare-scalar REST shape is unchanged by that
-change).
+change). A relation display column's `f.<relation>` describes its label
+(`_relation_filter_description()`): one text column is a substring match; a
+label of several or non-text parts (Issue #1464) lists the parts with their
+kinds and how a word matches each.
 
 A system/server-managed field (the baseline `id`/`created_at`/
 `updated_at`/`creator_id` set, plus anything in `ctx['readonly_fields']` —

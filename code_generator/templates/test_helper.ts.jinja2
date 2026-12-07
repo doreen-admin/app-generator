@@ -1026,13 +1026,21 @@ export async function populate{{ pascal }}{{ child.pascal }}Data(parentId: strin
 {% if child.needs_test_user %}
   const testUser = await getTestUser();
 {% endif %}
+{% if child.bridge_parent_fk %}
+  // x-bridge child: the rows hang off the parent's own bridge row.
+  const parentRow = await prisma.{{ model_name }}.findUniqueOrThrow({ where: { id: parentId }, select: { {{ child.bridge_parent_fk }}: true } });
+{% endif %}
   for (let i = 1; i <= length; i++) {
 {% for fk in child.internal_fk_deps %}
     const {{ fk.var_name }}Item = await prisma.{{ fk.target }}.create({ data: {{ fk.create_data }} });
 {% endfor %}
     const record = await prisma.{{ child.model_name }}.create({
       data: {
+{% if child.bridge_parent_fk %}
+        {{ child.bridge_parent_fk }}: parentRow.{{ child.bridge_parent_fk }},
+{% else %}
         {{ child.parent_fk_prop }}: parentId,
+{% endif %}
 {% if child.has_order %}
         order: i,
 {% endif %}

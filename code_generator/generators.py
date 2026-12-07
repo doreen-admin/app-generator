@@ -32,7 +32,7 @@ from helpers.schema_helpers import (
 )
 from keys import x_approval as approval_key
 from version_of import version_of_for, version_of_identity_for
-from build_context import get_uri_kind, _exclusive_parent_all_columns
+from build_context import get_uri_kind, _exclusive_parent_all_columns, relation_filter_entry
 
 
 def _raw_def(entity_name: str, schema: dict) -> dict:
@@ -53,6 +53,7 @@ from helpers.label_field import (
     build_label_expression,
     first_label_format,
     first_label_path,
+    label_parts,
 )
 
 
@@ -390,6 +391,9 @@ def _readonly_display_field(
 # chart getters / page_chart
 # ---------------------------------------------------------------------------
 
+# The label of the `creator` / `updater` audit relations: `user.name` (prisma-schema-conventions.md).
+_USER_NAME_PART = {'path': 'name', 'kind': 'string'}
+
 _EMPTY_DASHBOARD_FILTER = {
     'fields': [], 'allowed': [], 'kinds': {}, 'relations': {}, 'enum_members': {}, 'decimal_scales': {},
 }
@@ -409,6 +413,10 @@ def build_dashboard_catalog(schema: dict, filter_specs: dict | None = None) -> l
       - a string with format 'date' or 'date-time' (datetime range filter);
       - the audit timestamps `created_at` / `updated_at` (date-time). `id` stays excluded.
 
+    Each entry also lists its **value fields** (`value_fields`, Issue #1473): what a widget with
+    `aggregate: sum` may add up. A value field is an integer or number without enum (kind `number`)
+    or a Decimal column (`_prisma_decimal_type`, kind `decimal`); a foreign key never is.
+
     `filter_specs` maps an entity name to its `dashboard_filter_spec()` (built from the per-entity
     context in generate.py); it becomes the entry's `filter`.
 
@@ -425,22 +433,24 @@ def build_dashboard_catalog(schema: dict, filter_specs: dict | None = None) -> l
         if not (isinstance(xdisplay, dict) and xdisplay.get('dashboard')):
             continue
         groupable = []
+        value_fields = []
         for prop_name, prop in (defn.get('properties') or {}).items():
             if prop_name in ('id', 'created_at', 'updated_at'):
                 continue
             rel = prop.get('x-relationship') or {}
+            value_kind = _dashboard_value_kind(prop)
+            if value_kind and not rel:
+                value_fields.append({'name': prop_name, 'label': to_title_case(prop_name), 'kind': value_kind})
             if rel.get('type') == 'many-to-one' and rel.get('target'):
                 stem = prop_name[:-3] if prop_name.endswith('_id') else prop_name
-                label_field = rel.get('labelField', 'name')
-                # v1 supports string labelField only; fall back to 'name' for list labels
-                if not isinstance(label_field, str):
-                    label_field = 'name'
                 groupable.append({
                     'name': prop_name,
                     'label': to_title_case(stem),
                     'kind': 'fk',
                     'fk_target': rel['target'],
-                    'fk_label_field': label_field,
+                    # One part per labelField path (a dotted path, or a list of paths: Issue #1450, #1464);
+                    # the aggregate composes the category label from them as the list does.
+                    'fk_label_parts': label_parts(rel.get('labelField'), rel['target'], schema),
                 })
                 continue
             actual = _get_actual_type(prop)
@@ -476,8 +486,8 @@ def build_dashboard_catalog(schema: dict, filter_specs: dict | None = None) -> l
         # json_schema.yaml), so they must be appended explicitly for all dashboardable entities.
         # The timestamps are date-time fields: they can be time-bucketed in a selectable time zone.
         groupable.extend([
-            {'name': 'creator_id', 'label': 'Creator', 'kind': 'fk', 'fk_target': 'user', 'fk_label_field': 'name'},
-            {'name': 'updater_id', 'label': 'Updater', 'kind': 'fk', 'fk_target': 'user', 'fk_label_field': 'name'},
+            {'name': 'creator_id', 'label': 'Creator', 'kind': 'fk', 'fk_target': 'user', 'fk_label_parts': [_USER_NAME_PART]},
+            {'name': 'updater_id', 'label': 'Updater', 'kind': 'fk', 'fk_target': 'user', 'fk_label_parts': [_USER_NAME_PART]},
             {'name': 'created_at', 'label': 'Created At', 'kind': 'datetime', 'datetime_format': 'date-time'},
             {'name': 'updated_at', 'label': 'Updated At', 'kind': 'datetime', 'datetime_format': 'date-time'},
         ])
@@ -487,11 +497,32 @@ def build_dashboard_catalog(schema: dict, filter_specs: dict | None = None) -> l
             'name': entity_name,
             'label': to_title_case(entity_name),
             'groupable_fields': groupable,
+            'value_fields': value_fields,
             # What a widget may filter by (dashboard_filter_spec); an entity the per-entity loop did not
             # generate has no list allow-list, so nothing is filterable.
             'filter': (filter_specs or {}).get(entity_name) or _EMPTY_DASHBOARD_FILTER,
         })
     return catalog
+
+
+def _dashboard_value_kind(prop: dict) -> str | None:
+    """The kind of a field a dashboard widget can sum (Issue #1473), or None.
+
+    `decimal` for a Decimal column (a string in the JSON schema, marked `_prisma_decimal_type`),
+    `number` for an integer or number without `enum`. Everything else (text, enums, dates,
+    booleans, Json) cannot be added up.
+    """
+    if prop.get('_prisma_decimal_type'):
+        return 'decimal'
+    if _get_actual_type(prop) in ('integer', 'number') and not isinstance(prop.get('enum'), list):
+        return 'number'
+    return None
+
+
+def _label_paths_of(label_field) -> list[str]:
+    if isinstance(label_field, list):
+        return [str(p) for p in label_field if p] or ['name']
+    return [label_field] if isinstance(label_field, str) and label_field else ['name']
 
 
 def dashboard_filter_spec(ctx: dict) -> dict:
@@ -504,10 +535,13 @@ def dashboard_filter_spec(ctx: dict) -> dict:
     - `fields` (what the widget editor's filter panel offers) includes the date columns, which the
       list panel only sorts by; a widget filters them by a From / To day range. A `format: time`
       column (a time of day) is left out: a day range means nothing for it.
-    - `relations` adds every many-to-one / one-to-one foreign key with a single-column labelField
-      (whether or not `x-display.table` shows it) and the `creator` / `updater` relations (labelled
-      by `user.name`, prisma-schema-conventions.md), so any reference the catalog offers can be
-      filtered by its label. A dotted or composite labelField is not filterable, as in the list.
+    - `relations` adds every many-to-one / one-to-one foreign key, whether or not `x-display.table`
+      shows it, and the `creator` / `updater` relations (labelled by `user.name`,
+      prisma-schema-conventions.md), so any reference the catalog offers can be filtered by its
+      label: one column, a dotted path of to-one relations (`test_plan.name`, Issue #1459) or a list
+      of such paths (Issue #1464). build_context's `relation_label_parts` holds the filterable ones
+      (checked against schema.prisma, `_relation_label_parts`). Each value is the list's own
+      `RelationFilter` entry (`{field}` or `{parts}`, build_context.relation_filter_entry).
     """
     kinds: dict = ctx.get('sort_filter_field_kinds') or {}
     enum_members: dict = ctx.get('sort_filter_enum_members') or {}
@@ -536,13 +570,19 @@ def dashboard_filter_spec(ctx: dict) -> dict:
                 entry['enum_namespace'] = namespace
         fields.append(entry)
 
-    relations: dict[str, str] = {name: label for name, label in (ctx.get('sort_filter_relation_fields') or [])}
-    for r in rels:
-        label = r.get('label_field')
-        if r['prop_name'].endswith('_id') and isinstance(label, str) and '.' not in label:
-            relations.setdefault(r['prop_name'][:-3], label)
-    relations.setdefault('creator', 'name')
-    relations.setdefault('updater', 'name')
+    relation_parts: dict[str, list] = {name: parts for name, parts in (ctx.get('sort_filter_relation_fields') or [])}
+    label_parts_by_rel = ctx.get('relation_label_parts')
+    if label_parts_by_rel is None:
+        # A hand-built context (unit test) without build_context's checked parts.
+        label_parts_by_rel = {
+            r['prop_name'][:-3]: [{'path': p, 'kind': 'string'} for p in _label_paths_of(r.get('label_field'))]
+            for r in rels if r['prop_name'].endswith('_id')
+        }
+    for name, parts in label_parts_by_rel.items():
+        relation_parts.setdefault(name, parts)
+    relation_parts.setdefault('creator', [_USER_NAME_PART])
+    relation_parts.setdefault('updater', [_USER_NAME_PART])
+    relations = {name: relation_filter_entry(parts) for name, parts in relation_parts.items()}
     for name in relations:
         fields.append({'key': name, 'label': to_title_case(name), 'kind': 'text', 'relation': True})
 
@@ -4625,6 +4665,21 @@ def column_def_context(ctx: dict, schema: dict) -> dict:
 # form_view.tsx
 # ---------------------------------------------------------------------------
 
+def child_grid_props_with_custom_view(children: list[dict]) -> set[str]:
+    """Property names of the grid children whose array property declares
+    `x-custom-component` with a `view` target: the parent's view page draws the
+    hand-written components/{entity}/{prop}_view.tsx in place of the read-only grid
+    (Issue #1465). Applies to an embedded one-to-many child and to an x-bridge child
+    (the key sits on the bridge's array property). Independent of the `upsert` target."""
+    return {
+        c['property_name'] for c in children
+        if c.get('output_type') not in ('list', 'comments')
+        and (c.get('relationship') or {}).get('type') != 'many-to-many'
+        and isinstance(c.get('custom_component'), dict)
+        and 'view' in (c['custom_component'].get('target') or [])
+    }
+
+
 def form_view_context(ctx: dict, schema: dict | None = None) -> dict:
     parent        = ctx['parent']
     model         = ctx['model']
@@ -4878,6 +4933,13 @@ def form_view_context(ctx: dict, schema: dict | None = None) -> dict:
     custom_view_imports = '\n'.join(
         f"import {to_pascal_case(p)} from './{p}';" for p in custom_view_props
     )
+    # Grid children drawn on this page by a hand-written view component (Issue #1465).
+    custom_view_grid_props = child_grid_props_with_custom_view(children_raw)
+    _custom_view_grid_imports = [
+        f"import {to_pascal_case(p)}View from './{p}_view';" for p in sorted(custom_view_grid_props)
+    ]
+    if _custom_view_grid_imports:
+        custom_view_imports = '\n'.join(filter(None, [custom_view_imports, *_custom_view_grid_imports]))
 
     # Display order: x-display.form (if declared) takes the declared order;
     # otherwise plain schema declaration order (parent_props already carries
@@ -5128,6 +5190,19 @@ def form_view_context(ctx: dict, schema: dict | None = None) -> dict:
                     f"        />\n"
                     f"      </div>"
                 )
+        elif prop in custom_view_grid_props:
+            # `x-custom-component` with a `view` target on the child array property: the
+            # hand-written components/{entity}/{prop}_view.tsx takes the read-only grid's
+            # place and gets the rows, the grid's column definitions and the title
+            # (Issue #1465). A component that renders nothing hides the child.
+            child_var = safe_var_name(prop)
+            child_view_grids.append(
+                f"      <{to_pascal_case(prop)}View\n"
+                f"        fields={{src.{prop}}}\n"
+                f"        columns={{{child_var}Columns}}\n"
+                f"        title={{tf('{child_camel}')}}\n"
+                f"      />"
+            )
         else:
             child_var = safe_var_name(prop)
             child_view_grids.append(
@@ -5211,6 +5286,8 @@ def form_view_context(ctx: dict, schema: dict | None = None) -> dict:
         'comment_has_mention':    comment_has_mention,
         'has_list_children':      has_list_children or has_flatten_array,
         'has_grid_children':      bool(grid_children),
+        # FieldsViewGrid is imported only when a grid child still draws it.
+        'has_generated_view_grid': any(c['property_name'] not in custom_view_grid_props for c in grid_children),
         'col_fn_names':           col_fn_names,
         'view_enum_ns_hooks':     '\n'.join(enum_ns_hooks),
         'view_enum_opt_setups':   '\n'.join(enum_opt_setups + flatten_enum_opt_setups),
@@ -6650,8 +6727,9 @@ def form_upsert_context(ctx: dict, schema: dict) -> dict:
     for c in non_comment_ch:
         if c.get('output_type') == 'list' or (c.get('relationship') or {}).get('type') == 'many-to-many':
             continue
-        if c['property_name'] in custom_grid_props:
-            continue  # no generated columns, so no relation cell configs
+        # A grid replaced by a hand-written component (custom_grid_props) still gets its
+        # column definitions, built with these configs and handed to the component as
+        # `columns`, so its configs are declared too (Issue #1466).
         cdef = _raw_def(c['name'], schema)
         parent_fk_props_cdef = resolve_parent_fk_props(c, cdef, model) | set(c.get('exclusive_parent_fks') or ())
         child_prop_name = c['property_name']

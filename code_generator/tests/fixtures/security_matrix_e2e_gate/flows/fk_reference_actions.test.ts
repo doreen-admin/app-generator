@@ -61,6 +61,8 @@ const profileActions = await import('@/lib/sx_profile/actions');
 const taskActions = await import('@/lib/sx_task/actions');
 const noteActions = await import('@/lib/sx_note/actions');
 const entryActions = await import('@/lib/sx_entry/actions');
+const orderActions = await import('@/lib/sx_order/actions');
+const splitActions = await import('@/lib/sx_split/actions');
 
 type Row = { id: string } & Record<string, unknown>;
 type Snap = { model: string; where?: Record<string, unknown>; include?: Record<string, unknown> };
@@ -77,7 +79,7 @@ let seq = 0;
 const uniq = (prefix: string) => `${prefix} ${Date.now()}-${++seq}`;
 const audit = (userId = adminId) => ({ creator_id: userId, updater_id: userId });
 
-const WRITER_ENTITIES = ['sx_ticket', 'sx_account', 'sx_tag', 'sx_note', 'sx_profile', 'sx_split', 'sx_task', 'sx_entry'];
+const WRITER_ENTITIES = ['sx_ticket', 'sx_account', 'sx_tag', 'sx_note', 'sx_profile', 'sx_split', 'sx_task', 'sx_entry', 'sx_order'];
 
 beforeAll(async () => {
   await resetTestDatabase();
@@ -113,9 +115,33 @@ async function newAccount(org: string, extra: Record<string, unknown> = {}): Pro
 async function newRow(model: string, org: string, extra: Record<string, unknown> = {}): Promise<Row> {
   if (model === 'sx_account') return newAccount(org, extra);
   if (model === 'sx_split') {
-    // sx_split is an x-bridge parent: every row owns a bridge row (sx_memoable_id is required).
+    // sx_split is an x-bridge parent: every row owns a row of each bridge (sx_memoable_id and
+    // sx_placementable_id are required).
     const bridge = (await seedRow('sx_memoable', {})) as Row;
-    return (await seedRow('sx_split', { title: uniq('split'), organization_id: org, sx_memoable_id: bridge.id, ...audit(), ...extra })) as Row;
+    const placementBridge = (await seedRow('sx_placementable', {})) as Row;
+    return (await seedRow('sx_split', {
+      title: uniq('split'),
+      organization_id: org,
+      sx_memoable_id: bridge.id,
+      sx_placementable_id: placementBridge.id,
+      ...audit(),
+      ...extra,
+    })) as Row;
+  }
+  if (model === 'sx_task') {
+    // sx_task needs an account of its organization and its own approvable / attachable rows.
+    const account = await newAccount(org);
+    const approvable = (await seedRow('approvable', {})) as Row;
+    const attachable = (await seedRow('attachable', {})) as Row;
+    return (await seedRow('sx_task', {
+      title: uniq('task'),
+      organization_id: org,
+      sx_account_id: account.id,
+      approvable_id: approvable.id,
+      attachable_id: attachable.id,
+      ...audit(),
+      ...extra,
+    })) as Row;
   }
   if (model === 'sx_ticket') {
     const account = await newAccount(org);
@@ -607,3 +633,197 @@ describe('sx_ticket Server Actions: references outside the actor\'s Creator / As
     await expectRefused(tcell('action_delete', 'fk_delete_unreachable', 'one_to_many'), () => ticketActions.removeSxTicket([t.id]), [ticketSnap(t.id)], actor);
   });
 });
+
+// --- x-bridge parents: the foreign keys of the bridge children (Issue #1466) ------------------------------------
+//
+// sx_order and sx_split write sx_memo (optional sx_account_id) and sx_placement (required sx_task_id) through
+// their own bridge rows. The upsert / remove actions refuse every reference of those rows to an unreachable row,
+// like an inline child of sx_ticket, and the delete check reads the children through the bridge rows.
+
+type BMemo = { id?: string; body: string; amount: string | null; sx_account_id: string | null };
+type BPlacement = { id?: string; step_no: number; sx_task_id: string };
+type BRefs = { memos: BMemo[]; placements: BPlacement[] };
+type BridgeShape = 'inline_child_required' | 'inline_child_optional';
+
+type BridgeParent = {
+  entity: 'sx_order' | 'sx_split';
+  status: string;
+  upsert: (fd: FormData) => Promise<unknown>;
+  remove: (ids: string[]) => Promise<unknown>;
+  /** Parent columns the form sends besides title, status and organization. */
+  extra: () => Fields;
+};
+
+const BRIDGE_PARENTS: BridgeParent[] = [
+  { entity: 'sx_order', status: 'draft', upsert: orderActions.upsertSxOrder, remove: orderActions.removeSxOrder, extra: () => ({ requester_id: writer }) },
+  { entity: 'sx_split', status: 'pending', upsert: splitActions.upsertSxSplit, remove: splitActions.removeSxSplit, extra: () => ({}) },
+];
+
+const BRIDGE_SHAPES: Record<BridgeShape, { model: string; point(r: BRefs, id: string): BRefs; clear?(r: BRefs): BRefs; drop(r: BRefs): BRefs }> = {
+  inline_child_required: {
+    model: 'sx_task',
+    point: (r, id) => ({ ...r, placements: [{ ...r.placements[0], sx_task_id: id }, r.placements[1]] }),
+    drop: (r) => ({ ...r, placements: [r.placements[1]] }),
+  },
+  inline_child_optional: {
+    model: 'sx_account',
+    point: (r, id) => ({ ...r, memos: [{ ...r.memos[0], sx_account_id: id }, r.memos[1]] }),
+    clear: (r) => ({ ...r, memos: [{ ...r.memos[0], sx_account_id: null }, r.memos[1]] }),
+    drop: (r) => ({ ...r, memos: [r.memos[1]] }),
+  },
+};
+
+function bridgeFields(p: BridgeParent, title: string, r: BRefs, id?: string): Fields {
+  return {
+    ...(id ? { id } : {}),
+    title,
+    status: p.status,
+    organization_id: orgA,
+    ...p.extra(),
+    'sx_memo[]': r.memos.map((m) => JSON.stringify(m)),
+    'sx_placement[]': r.placements.map((pl) => JSON.stringify(pl)),
+  };
+}
+
+const bridgeSnap = (entity: string, id: string): Snap => ({
+  model: entity,
+  where: { id },
+  include: {
+    sx_memoable: { include: { sx_memos: { orderBy: { body: 'asc' } } } },
+    sx_placementable: { include: { sx_placements: { orderBy: { step_no: 'asc' } } } },
+  },
+});
+
+async function bridgeBaseRefs(): Promise<BRefs> {
+  const account = (await newAccount(orgA)).id;
+  const task = (await newRow('sx_task', orgA)).id;
+  return {
+    memos: [
+      { body: 'M0', amount: null, sx_account_id: account },
+      { body: 'M1', amount: null, sx_account_id: null },
+    ],
+    placements: [
+      { step_no: 1, sx_task_id: task },
+      { step_no: 2, sx_task_id: task },
+    ],
+  };
+}
+
+type BridgeRow = Row & { sx_memoable: { sx_memos: Row[] }; sx_placementable: { sx_placements: Row[] } };
+
+async function createBridgeParent(p: BridgeParent, refs: BRefs): Promise<{ id: string; refs: BRefs }> {
+  const title = uniq(p.entity);
+  await expectSaved(() => p.upsert(formData(bridgeFields(p, title, refs))));
+  const found = (await db[p.entity].findFirst({ where: { title } }))!;
+  const [row] = (await db[p.entity].findMany({ where: { id: found.id }, include: bridgeSnap(p.entity, found.id).include })) as BridgeRow[];
+  return {
+    id: row.id,
+    refs: {
+      memos: refs.memos.map((m) => ({ ...m, id: row.sx_memoable.sx_memos.find((x) => x.body === m.body)?.id as string })),
+      placements: refs.placements.map((pl) => ({ ...pl, id: row.sx_placementable.sx_placements.find((x) => x.step_no === pl.step_no)?.id as string })),
+    },
+  };
+}
+
+async function bridgeParentHoldingUnreachable(p: BridgeParent, shape: BridgeShape): Promise<{ id: string; refs: BRefs; held: string }> {
+  const spec = BRIDGE_SHAPES[shape];
+  const base = await bridgeBaseRefs();
+  const held = (await newRow(spec.model, orgA)).id;
+  const t = await createBridgeParent(p, spec.point(base, held));
+  await updateRow(spec.model, held, { organization_id: orgB });
+  return { ...t, held };
+}
+
+// security-cell: entity=sx_order operation=action_add case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=action_add case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=action_update case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=action_update case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=action_update case=fk_away_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=action_update case=fk_away_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=action_update case=fk_null_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=action_update case=fk_drop_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=action_update case=fk_drop_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=action_delete case=fk_delete_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=action_delete case=fk_delete_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=action_add case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=action_add case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=action_update case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=action_update case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=action_update case=fk_away_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=action_update case=fk_away_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=action_update case=fk_null_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=action_update case=fk_drop_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=action_update case=fk_drop_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=action_delete case=fk_delete_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=action_delete case=fk_delete_unreachable fk_shape=inline_child_optional
+for (const p of BRIDGE_PARENTS) {
+  describe(`${p.entity} Server Actions: references held by its x-bridge children`, () => {
+    for (const shape of Object.keys(BRIDGE_SHAPES) as BridgeShape[]) {
+      const spec = BRIDGE_SHAPES[shape];
+      const bcell = (operation: string, kase: string): Cell => ({ entity: p.entity, operation, case: kase, fk_shape: shape });
+
+      it(`add with a ${shape} reference to a foreign row is refused (NOT_FOUND) and creates nothing`, async () => {
+        const base = await bridgeBaseRefs();
+        const foreign = await newRow(spec.model, orgB);
+        const fd = formData(bridgeFields(p, uniq('refused'), spec.point(base, foreign.id)));
+        await expectRefused(bcell('action_add', 'fk_to_unreachable'), () => p.upsert(fd), [
+          { model: p.entity },
+          { model: 'sx_memo' },
+          { model: 'sx_placement' },
+          { model: spec.model, where: { id: foreign.id } },
+        ]);
+      });
+
+      it(`update pointing ${shape} at a foreign row is refused (NOT_FOUND) and writes nothing`, async () => {
+        const t = await createBridgeParent(p, await bridgeBaseRefs());
+        const foreign = await newRow(spec.model, orgB);
+        const fd = formData(bridgeFields(p, 'changed', spec.point(t.refs, foreign.id), t.id));
+        await expectRefused(bcell('action_update', 'fk_to_unreachable'), () => p.upsert(fd), [
+          bridgeSnap(p.entity, t.id),
+          { model: spec.model, where: { id: foreign.id } },
+        ]);
+      });
+
+      it(`update re-pointing ${shape} away from a foreign row is refused (PERMISSION_DENIED)`, async () => {
+        const t = await bridgeParentHoldingUnreachable(p, shape);
+        const reachable = await newRow(spec.model, orgA);
+        const fd = formData(bridgeFields(p, 'changed', spec.point(t.refs, reachable.id), t.id));
+        await expectRefused(bcell('action_update', 'fk_away_unreachable'), () => p.upsert(fd), [bridgeSnap(p.entity, t.id)]);
+      });
+
+      if (spec.clear) {
+        it(`update clearing ${shape} that holds a foreign row is refused (PERMISSION_DENIED)`, async () => {
+          const t = await bridgeParentHoldingUnreachable(p, shape);
+          const fd = formData(bridgeFields(p, 'changed', spec.clear!(t.refs), t.id));
+          await expectRefused(bcell('action_update', 'fk_null_unreachable'), () => p.upsert(fd), [bridgeSnap(p.entity, t.id)]);
+        });
+      }
+
+      it(`update dropping the ${shape} row that holds a foreign row is refused (PERMISSION_DENIED)`, async () => {
+        const t = await bridgeParentHoldingUnreachable(p, shape);
+        const fd = formData(bridgeFields(p, 'changed', spec.drop(t.refs), t.id));
+        await expectRefused(bcell('action_update', 'fk_drop_unreachable'), () => p.upsert(fd), [
+          bridgeSnap(p.entity, t.id),
+          { model: spec.model, where: { id: t.held } },
+        ]);
+      });
+
+      it(`delete of a ${p.entity} whose ${shape} holds a foreign row is refused (PERMISSION_DENIED) and keeps it`, async () => {
+        const t = await bridgeParentHoldingUnreachable(p, shape);
+        await expectRefused(bcell('action_delete', 'fk_delete_unreachable'), () => p.remove([t.id]), [
+          bridgeSnap(p.entity, t.id),
+          { model: spec.model, where: { id: t.held } },
+        ]);
+      });
+
+      it(`update that keeps the ${shape} foreign row unchanged is saved`, async () => {
+        const t = await bridgeParentHoldingUnreachable(p, shape);
+        const title = uniq('kept');
+        await expectSaved(() => p.upsert(formData(bridgeFields(p, title, t.refs, t.id))));
+        const [row] = (await db[p.entity].findMany({ where: { id: t.id }, include: bridgeSnap(p.entity, t.id).include })) as BridgeRow[];
+        expect(row.title).toBe(title);
+        expect(JSON.stringify(row)).toContain(t.held);
+      });
+    }
+  });
+}

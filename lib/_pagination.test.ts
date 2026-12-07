@@ -7,6 +7,7 @@ import {
   buildOrderBy,
   clampPage,
   parsePageOpts,
+  type RelationFilterMap,
 } from './_pagination';
 
 /**
@@ -265,6 +266,27 @@ describe('buildFilter', () => {
       ).toEqual([{ assignee: { name: { contains: 'Ann', mode: 'insensitive' } } }]);
     });
 
+    it('filters a dotted labelField (2 and 3 hops) via nested contains clauses (#1459)', () => {
+      const relations = {
+        progress_snapshot: { field: 'test_plan.name' },
+        test_case_run: { field: 'test_plan_case.test_case_version.title' },
+      };
+      expect(buildFilter({ progress_snapshot: 'Plan' }, new Set([]), {}, relations)).toEqual([
+        { progress_snapshot: { test_plan: { name: { contains: 'Plan', mode: 'insensitive' } } } },
+      ]);
+      expect(buildFilter({ test_case_run: { operator: 'equals', value: 'Login' } }, new Set([]), {}, relations)).toEqual([
+        { test_case_run: { test_plan_case: { test_case_version: { title: { contains: 'Login', mode: 'insensitive' } } } } },
+      ]);
+    });
+
+    it('filters creator / updater by the user name', () => {
+      const relations = { creator: { field: 'name' }, updater: { field: 'name' } };
+      expect(buildFilter({ creator: 'ann', updater: 'bob' }, new Set([]), {}, relations)).toEqual([
+        { creator: { name: { contains: 'ann', mode: 'insensitive' } } },
+        { updater: { name: { contains: 'bob', mode: 'insensitive' } } },
+      ]);
+    });
+
     it('drops a field named after an inherited Object.prototype member (not an own relation key)', () => {
       const relations = { assignee: { field: 'name' } };
       for (const field of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
@@ -272,6 +294,72 @@ describe('buildFilter', () => {
         Object.defineProperty(filter, field, { value: 'x', enumerable: true });
         expect(buildFilter(filter, new Set(['name']), {}, relations)).toEqual([]);
       }
+    });
+
+    // Issue #1464: a label of several parts (a list labelField) or of a non-text column.
+    describe('relation with label parts (#1464)', () => {
+      const relations: RelationFilterMap = {
+        snapshot: {
+          parts: [
+            { path: 'test_plan.name', kind: 'string' },
+            { path: 'test_plan.code', kind: 'string' },
+            { path: 'seq', kind: 'integer' },
+          ],
+        },
+        run: { parts: [{ path: 'state', kind: 'enum', members: ['draft', 'final'] }, { path: 'done', kind: 'boolean' }] },
+        dated: { parts: [{ path: 'on', kind: 'date' }] },
+      };
+
+      it('puts every token under one relation filter, the parts of one hop side by side', () => {
+        expect(buildFilter({ snapshot: 'Smoke 12' }, new Set([]), {}, relations)).toEqual([
+          {
+            snapshot: {
+              AND: [
+                {
+                  OR: [
+                    { test_plan: { name: { contains: 'Smoke', mode: 'insensitive' } } },
+                    { test_plan: { code: { contains: 'Smoke', mode: 'insensitive' } } },
+                  ],
+                },
+                {
+                  OR: [
+                    { test_plan: { name: { contains: '12', mode: 'insensitive' } } },
+                    { test_plan: { code: { contains: '12', mode: 'insensitive' } } },
+                    { seq: { equals: 12 } },
+                  ],
+                },
+              ],
+            },
+          },
+        ]);
+      });
+
+      it('matches typed parts by value and ignores the operator', () => {
+        expect(buildFilter({ run: { operator: 'equals', value: 'FIN true' } }, new Set([]), {}, relations)).toEqual([
+          { run: { AND: [{ state: { in: ['final'] } }, { done: { equals: true } }] } },
+        ]);
+      });
+
+      it('a label of one non-text part takes the whole value as one token', () => {
+        expect(buildFilter({ dated: '2026-11' }, new Set([]), {}, relations)).toEqual([
+          { dated: { on: { gte: new Date('2026-11-01T00:00:00Z'), lt: new Date('2026-12-01T00:00:00Z') } } },
+        ]);
+      });
+
+      it('matches no row when a token can match no part (not a crash, not dropped)', () => {
+        expect(buildFilter({ run: 'nothing' }, new Set([]), {}, relations)).toEqual([{ id: { in: [] } }]);
+        expect(buildFilter({ dated: 'Nov' }, new Set([]), {}, relations)).toEqual([{ id: { in: [] } }]);
+      });
+
+      it('drops a blank value', () => {
+        expect(buildFilter({ snapshot: '   ' }, new Set([]), {}, relations)).toEqual([]);
+      });
+
+      it('still refuses an inherited Object.prototype member as a relation name', () => {
+        const filter: Record<string, string> = {};
+        Object.defineProperty(filter, 'constructor', { value: 'x', enumerable: true });
+        expect(buildFilter(filter, new Set([]), {}, relations)).toEqual([]);
+      });
     });
 
     it('returns an empty array when filter is undefined', () => {
@@ -302,6 +390,46 @@ describe('buildOrderBy', () => {
     const relations = { assignee: { field: 'name' } };
     expect(buildOrderBy([{ field: 'assignee', dir: 'asc' }], new Set([]), relations)).toEqual([
       { assignee: { name: 'asc' } },
+    ]);
+  });
+
+  it('sorts a dotted labelField (2 and 3 hops) via a nested orderBy (#1459)', () => {
+    const relations = {
+      progress_snapshot: { field: 'test_plan.name' },
+      test_case_run: { field: 'test_plan_case.test_case_version.title' },
+    };
+    expect(
+      buildOrderBy(
+        [
+          { field: 'progress_snapshot', dir: 'desc' },
+          { field: 'test_case_run', dir: 'asc' },
+        ],
+        new Set([]),
+        relations,
+      ),
+    ).toEqual([
+      { progress_snapshot: { test_plan: { name: 'desc' } } },
+      { test_case_run: { test_plan_case: { test_case_version: { title: 'asc' } } } },
+    ]);
+  });
+
+  it('sorts creator / updater by the user name', () => {
+    const relations = { creator: { field: 'name' }, updater: { field: 'name' } };
+    expect(buildOrderBy([{ field: 'updater', dir: 'desc' }], new Set([]), relations)).toEqual([
+      { updater: { name: 'desc' } },
+    ]);
+  });
+
+  it('sorts a label of several parts by each part in labelField order (#1464)', () => {
+    const relations: RelationFilterMap = {
+      snapshot: { parts: [{ path: 'test_plan.name', kind: 'string' }, { path: 'captured_at', kind: 'date-time' }] },
+    };
+    expect(
+      buildOrderBy([{ field: 'snapshot', dir: 'desc' }, { field: 'name', dir: 'asc' }], new Set(['name']), relations),
+    ).toEqual([
+      { snapshot: { test_plan: { name: 'desc' } } },
+      { snapshot: { captured_at: 'desc' } },
+      { name: 'asc' },
     ]);
   });
 

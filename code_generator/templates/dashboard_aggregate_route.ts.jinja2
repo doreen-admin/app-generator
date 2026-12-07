@@ -9,7 +9,7 @@ import { WidgetProblemError } from '@/lib/dashboard/widget-problem';
 import { resolveBucketGranularity } from '@/lib/dashboard/time-bucket';
 
 // POST /api/dashboard/aggregate
-// Body: { entity_name, group_by_field, filter_conditions?, series_field?, group_by_bucket?, timezone? }
+// Body: { entity_name, group_by_field, filter_conditions?, series_field?, group_by_bucket?, timezone?, aggregate?, value_field? }
 // filter_conditions is a list of { field, operator?, value }, ANDed, checked and converted by the entity
 // list's own buildFilter (lib/dashboard/filter-conditions.ts). The former `filter` and `conditions`
 // fields are refused with 400, naming filter_conditions (Issue #907).
@@ -17,6 +17,9 @@ import { resolveBucketGranularity } from '@/lib/dashboard/time-bucket';
 // (including the former integer form) returns 400, naming the allowed values.
 // timezone is the Timezone enum's string literal (e.g. 'asia_tokyo'); optional, defaults to 'utc'.
 // An unknown value returns 400, as does a non-utc zone on a field that is not a date-time.
+// aggregate is the DashboardWidgetAggregate enum's string literal: count (default, one per record) or sum (the
+// values of value_field, a numeric field of the data source, added up; Issue #1473). An unknown aggregate, a sum
+// without a value field, a value field the data source cannot sum, or a value field with count returns 400.
 // Returns AggregateOutput (single-series or multi-series).
 // Enforces API-key auth and read permission on the target entity; the core also applies the
 // entity's row-level read scope.
@@ -32,8 +35,10 @@ export async function POST(request: NextRequest) {
       series_field?: string;
       group_by_bucket?: string | null;
       timezone?: string | null;
+      aggregate?: string | null;
+      value_field?: string | null;
     };
-    const { entity_name, group_by_field, filter_conditions, series_field, group_by_bucket, timezone } = body;
+    const { entity_name, group_by_field, filter_conditions, series_field, group_by_bucket, timezone, aggregate, value_field } = body;
     if (!entity_name || !group_by_field) {
       return NextResponse.json(
         { error: 'entity_name and group_by_field are required' },
@@ -57,6 +62,7 @@ export async function POST(request: NextRequest) {
       filter_conditions,
       resolveBucketGranularity(group_by_bucket),
       timezone,
+      { aggregate, value_field },
     );
     return NextResponse.json(result);
   } catch (error) {

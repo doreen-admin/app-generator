@@ -1,12 +1,16 @@
 /**
  * Reduce a browser Content Security Policy violation report to the fields that identify the
- * violation. Everything else is dropped: `referrer`, `source-file`, `line-number`, `script-sample`
- * and the original policy can carry query strings, inline script text or other request data.
+ * violation. Of `source-file` only the origin is kept, which tells whether the page itself, a
+ * third-party host or a browser extension caused the violation. Everything else is dropped:
+ * `referrer`, the path of `source-file`, `line-number`, `script-sample` and the original policy
+ * can carry query strings, inline script text or other request data.
  */
 export interface CspViolation {
   directive: string;
   blocked: string;
   page: string;
+  /** Origin (scheme, host, port) of the code that caused the violation; omitted when the report has none. */
+  source?: string;
   disposition?: string;
 }
 
@@ -25,6 +29,20 @@ export function stripUrl(value: unknown): string {
   }
 }
 
+/**
+ * Keep only the scheme, host and port of a URL (`https://<host>:<port>`, `chrome-extension://<id>`).
+ * A URL without a host (`blob:...`, `about:blank`) keeps its scheme only.
+ */
+export function urlOrigin(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  try {
+    const url = new URL(value);
+    return `${url.protocol}${url.host ? `//${url.host}` : ''}`.slice(0, MAX_FIELD_LENGTH);
+  } catch {
+    return /^[a-z-]{1,32}$/i.test(value) ? value : '';
+  }
+}
+
 function word(value: unknown): string {
   return typeof value === 'string' && /^[a-z0-9-]{1,64}$/i.test(value) ? value : '';
 }
@@ -37,6 +55,8 @@ function fromRecord(record: Record<string, unknown>): CspViolation | null {
     blocked: stripUrl(record['blocked-uri'] ?? record.blockedURL ?? record.blockedUri),
     page: stripUrl(record['document-uri'] ?? record.documentURL ?? record.documentUri),
   };
+  const source = urlOrigin(record['source-file'] ?? record.sourceFile);
+  if (source) violation.source = source;
   const disposition = word(record.disposition);
   if (disposition) violation.disposition = disposition;
   return violation;

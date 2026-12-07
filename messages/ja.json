@@ -83,6 +83,7 @@
     "action": "アクション",
     "actions": "アクション",
     "actorUser": "ユーザ",
+    "aggregate": "集計方法",
     "apiKey": "APIキー",
     "approvalHistory": "承認履歴",
     "approvalRequests": "承認申請",
@@ -136,6 +137,7 @@
     "title": "タイトル",
     "update": "更新",
     "users": "ユーザ",
+    "valueField": "合計する項目",
     "widgets": "ウィジェット",
     "withdraw": "取り下げ"
   },
@@ -477,7 +479,8 @@
       "fk": "参照",
       "number": "数値",
       "datetime": "日付/日時",
-      "text": "テキスト"
+      "text": "テキスト",
+      "decimal": "小数"
     }
   },
   "DashboardWidgetProblem": {
@@ -493,8 +496,13 @@
     "invalidFilterOperator": "{where}絞り込みの演算子「{operator}」は「{field}」（{kind}）には使えません。条件を削除し、絞り込みパネルから設定し直してください。",
     "malformedFilter": "{where}絞り込みが条件の一覧になっていません。絞り込みを解除し、絞り込みパネルから設定し直してください。",
     "seriesSameAsGroup": "{where}系列フィールド「{field}」が集計軸と同じです。別の系列フィールドを選んでください。",
+    "duplicateLabels": "{where}「{field}」の異なる値に同じラベル（{labels}）が付いているため、グラフで区別できません。別のフィールドを選ぶか、「{field}」のラベルが重複しないようにしてください。",
     "noMatchingData": "このグラフに該当するデータはありません。",
-    "loadFailed": "グラフを読み込めませんでした。ページを再読み込みし、改善しない場合は管理者に連絡してください。"
+    "loadFailed": "グラフを読み込めませんでした。ページを再読み込みし、改善しない場合は管理者に連絡してください。",
+    "unknownAggregate": "{where}集計方法「{value}」は使えません。次のいずれかを使ってください: {allowed}。",
+    "valueFieldRequired": "{where}合計には合計する項目が必要です。足し合わせる数値の項目を選ぶか、集計方法を件数にしてください。",
+    "valueFieldNeedsSum": "{where}合計する項目「{field}」は集計方法が合計のときだけ使えます。集計方法を合計にするか、合計する項目を解除してください。",
+    "negativeValues": "{where}{chart, select, pie {円グラフは負の値（{value}）を表示できません。別のグラフの種類を選ぶか、負の値のレコードを絞り込みで除いてください。} other {正規化した積み上げは負の値（{value}）を表示できません。別の積み上げ方法を選ぶか、負の値のレコードを絞り込みで除いてください。}}"
   },
   "Search": {
     "failed": "検索に失敗しました。もう一度お試しください。",
@@ -516,7 +524,10 @@
     "count": "件数",
     "csvLabel": "ラベル",
     "csvCount": "件数",
-    "csvCategory": "カテゴリ"
+    "csvCategory": "カテゴリ",
+    "sumOf": "{field}の合計",
+    "subtitleSum": "{entity}の{value}の合計を{field}で集計",
+    "subtitleSumWithZone": "{entity}の{value}の合計を{field}で集計（{zone}）"
   },
   "RegistrationMail": {
     "newSubject": "{app} の登録を完了してください",
@@ -535,5 +546,9 @@
     "requestedBody": "{app} のアカウントのメールアドレスを変更する依頼がありました。新しいアドレスに送ったリンクが使われるまで変更は反映されず、このアドレスが引き続き使われます。\n\n心当たりがない場合は、次のリンク（24 時間有効）から変更を取り消し、サインインしてパスワードを変更してください。\n{link}",
     "completedSubject": "{app} のメールアドレスが変更されました",
     "completedBody": "{app} のアカウントのメールアドレスが変更されました。このアドレスは今後このアカウントでは使われません。\n\n心当たりがない場合は、管理者に連絡してください。"
+  },
+  "DashboardWidgetAggregate": {
+    "count": "件数",
+    "sum": "合計"
   }
 }

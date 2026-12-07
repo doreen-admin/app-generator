@@ -239,7 +239,11 @@ target model, the labelField column of:
 
 Only a single, undotted labelField counts (`name`, not `approver_role.name`
 or `[entity_name, approver_role.name]`); a relation without `labelField`
-means `name`. The column is skipped when it is `id`, enum- or boolean-typed on
+means `name`. A dotted or list labelField is still sortable and filterable
+(Issue #1459, #1464), but its columns are not required to have an index:
+decided for Issue #1464, since a text part is a substring match no B-tree
+index serves and a dotted part sits two or more joins away (a schema author
+may still index a part column; it serves a number / date part and the sort). The column is skipped when it is `id`, enum- or boolean-typed on
 the target, or not a column of the target model (a virtual label). Like the
 Issue #726 rule, it reads the expanded intermediate schema. A missing index
 fails `generate-code` with a message naming Issue #900;

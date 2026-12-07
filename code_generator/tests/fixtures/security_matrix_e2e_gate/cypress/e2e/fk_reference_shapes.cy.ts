@@ -33,7 +33,7 @@ let adminId = '';
 // sx_note). A fresh one per test keeps each actor far below the per-actor `api:write` rate limit.
 let writer: SecurityActor;
 const WRITER_GRANTS: ScopedGrant[] = [
-  ...['sx_ticket', 'sx_account', 'sx_tag', 'sx_note', 'sx_profile', 'sx_split', 'sx_task', 'sx_entry'].map((entity): ScopedGrant => ({
+  ...['sx_ticket', 'sx_account', 'sx_tag', 'sx_note', 'sx_profile', 'sx_split', 'sx_task', 'sx_entry', 'sx_order'].map((entity): ScopedGrant => ({
     entity,
     scope: 'general',
     flags: { create: true, read: true, update: true, delete: true, import: true },
@@ -84,9 +84,37 @@ function newAccount(org: string, extra: Record<string, unknown> = {}): Cypress.C
 function newRow(model: string, org: string, extra: Record<string, unknown> = {}): Cypress.Chainable<Row> {
   if (model === 'sx_account') return newAccount(org, extra);
   if (model === 'sx_split') {
-    // sx_split is an x-bridge parent: every row owns a bridge row (sx_memoable_id is required).
+    // sx_split is an x-bridge parent: every row owns a row of each bridge (sx_memoable_id and
+    // sx_placementable_id are required).
     return seedRow<Row>('sx_memoable', {}).then((b) =>
-      seedRow<Row>('sx_split', { title: uniq('split'), organization_id: org, sx_memoable_id: b.id, ...audit(), ...extra }),
+      seedRow<Row>('sx_placementable', {}).then((pb) =>
+        seedRow<Row>('sx_split', {
+          title: uniq('split'),
+          organization_id: org,
+          sx_memoable_id: b.id,
+          sx_placementable_id: pb.id,
+          ...audit(),
+          ...extra,
+        }),
+      ),
+    );
+  }
+  if (model === 'sx_task') {
+    // sx_task needs an account of its organization and its own approvable / attachable rows.
+    return newAccount(org).then((a) =>
+      seedRow<Row>('approvable', {}).then((ap) =>
+        seedRow<Row>('attachable', {}).then((at) =>
+          seedRow<Row>('sx_task', {
+            title: uniq('task'),
+            organization_id: org,
+            sx_account_id: a.id,
+            approvable_id: ap.id,
+            attachable_id: at.id,
+            ...audit(),
+            ...extra,
+          }),
+        ),
+      ),
     );
   }
   return seedRow<Row>(model, { name: uniq(model), organization_id: org, ...audit(), ...extra });
@@ -1205,6 +1233,284 @@ describe('sx_entry: references to a row of another organization (REST and CSV im
       newAccount(orgA, { assignee_id: scoped.userId }).then((a) => {
         importCsv(scoped, csvOf(a.name as string, '')).then((body) => {
           expect(body.summary.succeeded, JSON.stringify(body)).to.eq(1);
+        });
+      });
+    });
+  });
+});
+
+// --- x-bridge parents: the foreign keys of the bridge children (Issue #1466) ------------------------------------
+//
+// sx_order and sx_split reach their children only through their bridge rows: sx_memo (sx_memoable) carries the
+// optional sx_account_id and sx_placement (sx_placementable, drawn by hand-written components) the required
+// sx_task_id. These are the parents' inline-child reference shapes. Every write the parent's REST routes accept
+// for the children is checked like an inline child of sx_ticket, and the delete check reads the children
+// through the bridge rows.
+
+type BMemo = { id?: string; body: string; amount: string | null; sx_account_id: string | null };
+type BPlacement = { id?: string; step_no: number; sx_task_id: string };
+type BRefs = { memos: BMemo[]; placements: BPlacement[] };
+type BridgeShape = 'inline_child_required' | 'inline_child_optional';
+
+const BRIDGE_PARENTS = [
+  { entity: 'sx_order', api: '/api/sx_order', status: 'draft' },
+  { entity: 'sx_split', api: '/api/sx_split', status: 'pending' },
+];
+
+const BRIDGE_SHAPES: Record<BridgeShape, { model: string; point(r: BRefs, id: string): BRefs; clear?(r: BRefs): BRefs; drop(r: BRefs): BRefs }> = {
+  inline_child_required: {
+    model: 'sx_task',
+    point: (r, id) => ({ ...r, placements: [{ ...r.placements[0], sx_task_id: id }, r.placements[1]] }),
+    drop: (r) => ({ ...r, placements: [r.placements[1]] }),
+  },
+  inline_child_optional: {
+    model: 'sx_account',
+    point: (r, id) => ({ ...r, memos: [{ ...r.memos[0], sx_account_id: id }, r.memos[1]] }),
+    clear: (r) => ({ ...r, memos: [{ ...r.memos[0], sx_account_id: null }, r.memos[1]] }),
+    drop: (r) => ({ ...r, memos: [r.memos[1]] }),
+  },
+};
+
+function bridgeBody(status: string, title: string, r: BRefs) {
+  return { title, status, organization_id: orgA, sx_memos: r.memos, sx_placements: r.placements };
+}
+
+/** The parent with its bridge rows and both children, so a refused write can be shown to change none of them. */
+const bridgeSnap = (entity: string, id: string): Snap => ({
+  model: entity,
+  where: { id },
+  include: {
+    sx_memoable: { include: { sx_memos: { orderBy: { body: 'asc' } } } },
+    sx_placementable: { include: { sx_placements: { orderBy: { step_no: 'asc' } } } },
+  },
+});
+
+/** Fresh reachable rows (organization A); M0 and P0 carry the references the shapes move. */
+function bridgeBaseRefs(): Cypress.Chainable<BRefs> {
+  return newAccount(orgA).then((account) =>
+    newRow('sx_task', orgA).then((task): BRefs => ({
+      memos: [
+        { body: 'M0', amount: null, sx_account_id: account.id },
+        { body: 'M1', amount: null, sx_account_id: null },
+      ],
+      placements: [
+        { step_no: 1, sx_task_id: task.id },
+        { step_no: 2, sx_task_id: task.id },
+      ],
+    })),
+  );
+}
+
+/** Creates the parent as the writer and returns it with the ids of its child rows filled in. */
+function createBridgeParent(p: (typeof BRIDGE_PARENTS)[number], refs: BRefs): Cypress.Chainable<{ id: string; refs: BRefs }> {
+  return expectAccepted('POST', p.api, bridgeBody(p.status, uniq(p.entity), refs)).then((res) => {
+    const id = res.body.id as string;
+    return cy.task<Row[]>('security:snapshot', bridgeSnap(p.entity, id)).then(([row]): { id: string; refs: BRefs } => {
+      const memos = (row.sx_memoable as { sx_memos: Row[] }).sx_memos;
+      const placements = (row.sx_placementable as { sx_placements: Row[] }).sx_placements;
+      return {
+        id,
+        refs: {
+          memos: refs.memos.map((m) => ({ ...m, id: memos.find((x) => x.body === m.body)?.id })),
+          placements: refs.placements.map((pl) => ({ ...pl, id: placements.find((x) => x.step_no === pl.step_no)?.id })),
+        },
+      };
+    });
+  });
+}
+
+/** A parent whose `shape` holds a row that is moved to organization B after the parent was saved. */
+function bridgeParentHoldingUnreachable(
+  p: (typeof BRIDGE_PARENTS)[number],
+  shape: BridgeShape,
+): Cypress.Chainable<{ id: string; refs: BRefs; held: Row }> {
+  const spec = BRIDGE_SHAPES[shape];
+  return bridgeBaseRefs().then((base) =>
+    newRow(spec.model, orgA).then((held) =>
+      createBridgeParent(p, spec.point(base, held.id)).then((t) =>
+        updateRow(spec.model, held.id, { organization_id: orgB }).then(() => ({ ...t, held })),
+      ),
+    ),
+  );
+}
+
+// security-cell: entity=sx_order operation=create case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=create case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=bulk_create case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=bulk_create case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=update case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=update case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=bulk_update case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=bulk_update case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=update case=fk_away_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=update case=fk_away_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=bulk_update case=fk_away_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=bulk_update case=fk_away_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=update case=fk_null_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=bulk_update case=fk_null_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=update case=fk_drop_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=update case=fk_drop_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=bulk_update case=fk_drop_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=bulk_update case=fk_drop_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=delete case=fk_delete_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=delete case=fk_delete_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_order operation=bulk_delete case=fk_delete_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_order operation=bulk_delete case=fk_delete_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=create case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=create case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=bulk_create case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=bulk_create case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=update case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=update case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=bulk_update case=fk_to_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=bulk_update case=fk_to_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=update case=fk_away_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=update case=fk_away_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=bulk_update case=fk_away_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=bulk_update case=fk_away_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=update case=fk_null_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=bulk_update case=fk_null_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=update case=fk_drop_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=update case=fk_drop_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=bulk_update case=fk_drop_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=bulk_update case=fk_drop_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=delete case=fk_delete_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=delete case=fk_delete_unreachable fk_shape=inline_child_optional
+// security-cell: entity=sx_split operation=bulk_delete case=fk_delete_unreachable fk_shape=inline_child_required
+// security-cell: entity=sx_split operation=bulk_delete case=fk_delete_unreachable fk_shape=inline_child_optional
+BRIDGE_PARENTS.forEach((p) => {
+  describe(`${p.entity}: references held by its x-bridge children, to a row of another organization`, () => {
+    before(() => seedWorld());
+    beforeEach(() => freshWriter());
+
+    (Object.keys(BRIDGE_SHAPES) as BridgeShape[]).forEach((shape) => {
+      const spec = BRIDGE_SHAPES[shape];
+      const ALL: Snap = { model: p.entity };
+
+      [false, true].forEach((bulk) => {
+        it(`${bulk ? 'bulk ' : ''}create with a ${shape} reference to a foreign row is refused (404) and creates nothing`, () => {
+          bridgeBaseRefs().then((base) => {
+            newRow(spec.model, orgB).then((foreign) => {
+              const body = bridgeBody(p.status, uniq('refused'), spec.point(base, foreign.id));
+              expectRefused({
+                cell: cell(p.entity, bulk ? 'bulk_create' : 'create', 'fk_to_unreachable', shape),
+                status: 404,
+                bulk,
+                method: 'POST',
+                url: bulk ? `${p.api}/bulk` : p.api,
+                body: bulk ? [body] : body,
+                keep: [ALL, { model: 'sx_memo' }, { model: 'sx_placement' }, { model: spec.model, where: { id: foreign.id } }],
+              });
+            });
+          });
+        });
+
+        it(`${bulk ? 'bulk ' : ''}update pointing ${shape} at a foreign row is refused (404) and writes nothing`, () => {
+          bridgeBaseRefs().then((base) => {
+            createBridgeParent(p, base).then((t) => {
+              newRow(spec.model, orgB).then((foreign) => {
+                const body = bridgeBody(p.status, 'changed', spec.point(t.refs, foreign.id));
+                expectRefused({
+                  cell: cell(p.entity, bulk ? 'bulk_update' : 'update', 'fk_to_unreachable', shape),
+                  status: 404,
+                  bulk,
+                  method: 'PUT',
+                  url: bulk ? `${p.api}/bulk` : `${p.api}/${t.id}`,
+                  body: bulk ? [{ id: t.id, ...body }] : body,
+                  keep: [bridgeSnap(p.entity, t.id), { model: spec.model, where: { id: foreign.id } }],
+                });
+              });
+            });
+          });
+        });
+
+        it(`${bulk ? 'bulk ' : ''}update re-pointing ${shape} away from a foreign row is refused (403) and writes nothing`, () => {
+          bridgeParentHoldingUnreachable(p, shape).then((t) => {
+            newRow(spec.model, orgA).then((reachable) => {
+              const body = bridgeBody(p.status, 'changed', spec.point(t.refs, reachable.id));
+              expectRefused({
+                cell: cell(p.entity, bulk ? 'bulk_update' : 'update', 'fk_away_unreachable', shape),
+                status: 403,
+                bulk,
+                method: 'PUT',
+                url: bulk ? `${p.api}/bulk` : `${p.api}/${t.id}`,
+                body: bulk ? [{ id: t.id, ...body }] : body,
+                keep: [bridgeSnap(p.entity, t.id), { model: spec.model, where: { id: t.held.id } }],
+              });
+            });
+          });
+        });
+
+        if (spec.clear) {
+          it(`${bulk ? 'bulk ' : ''}update clearing ${shape} that holds a foreign row is refused (403) and writes nothing`, () => {
+            bridgeParentHoldingUnreachable(p, shape).then((t) => {
+              const body = bridgeBody(p.status, 'changed', spec.clear!(t.refs));
+              expectRefused({
+                cell: cell(p.entity, bulk ? 'bulk_update' : 'update', 'fk_null_unreachable', shape),
+                status: 403,
+                bulk,
+                method: 'PUT',
+                url: bulk ? `${p.api}/bulk` : `${p.api}/${t.id}`,
+                body: bulk ? [{ id: t.id, ...body }] : body,
+                keep: [bridgeSnap(p.entity, t.id)],
+              });
+            });
+          });
+        }
+
+        it(`${bulk ? 'bulk ' : ''}update dropping the ${shape} row that holds a foreign row is refused (403) and writes nothing`, () => {
+          bridgeParentHoldingUnreachable(p, shape).then((t) => {
+            const body = bridgeBody(p.status, 'changed', spec.drop(t.refs));
+            expectRefused({
+              cell: cell(p.entity, bulk ? 'bulk_update' : 'update', 'fk_drop_unreachable', shape),
+              status: 403,
+              bulk,
+              method: 'PUT',
+              url: bulk ? `${p.api}/bulk` : `${p.api}/${t.id}`,
+              body: bulk ? [{ id: t.id, ...body }] : body,
+              keep: [bridgeSnap(p.entity, t.id), { model: spec.model, where: { id: t.held.id } }],
+            });
+          });
+        });
+
+        // The delete check reads the children through the bridge row (Issue #1466, defect 3).
+        it(`${bulk ? 'bulk ' : ''}delete of a ${p.entity} whose ${shape} holds a foreign row is refused (403) and keeps it`, () => {
+          bridgeParentHoldingUnreachable(p, shape).then((t) => {
+            expectRefused({
+              cell: cell(p.entity, bulk ? 'bulk_delete' : 'delete', 'fk_delete_unreachable', shape),
+              status: 403,
+              bulk,
+              method: 'DELETE',
+              url: bulk ? `${p.api}/bulk` : `${p.api}/${t.id}`,
+              body: bulk ? [{ id: t.id }] : undefined,
+              keep: [bridgeSnap(p.entity, t.id), { model: spec.model, where: { id: t.held.id } }],
+            });
+          });
+        });
+      });
+
+      it(`update that keeps the ${shape} foreign row unchanged succeeds and keeps the reference`, () => {
+        bridgeParentHoldingUnreachable(p, shape).then((t) => {
+          const title = uniq('kept');
+          expectAccepted('PUT', `${p.api}/${t.id}`, bridgeBody(p.status, title, t.refs));
+          cy.task<Row[]>('security:snapshot', bridgeSnap(p.entity, t.id)).then(([row]) => {
+            expect(row.title).to.eq(title);
+            expect(JSON.stringify(row)).to.contain(t.held.id);
+          });
+        });
+      });
+    });
+
+    it('delete of a record whose children reference only reachable rows succeeds and removes them', () => {
+      bridgeBaseRefs().then((base) => {
+        createBridgeParent(p, base).then((t) => {
+          cy.request({ method: 'DELETE', url: `${p.api}/${t.id}`, headers: { 'X-API-Key': writer.apiKey }, failOnStatusCode: false }).then((res) => {
+            expect(res.status, JSON.stringify(res.body)).to.be.oneOf([200, 204]);
+          });
+          cy.task<Row[]>('security:snapshot', { model: p.entity, where: { id: t.id } }).then((rows) => expect(rows).to.have.length(0));
+          cy.task<Row[]>('security:snapshot', { model: 'sx_placement', where: { id: { in: t.refs.placements.map((x) => x.id) } } }).then((rows) =>
+            expect(rows).to.have.length(0),
+          );
         });
       });
     });

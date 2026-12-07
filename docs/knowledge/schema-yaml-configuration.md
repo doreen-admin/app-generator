@@ -267,10 +267,29 @@ name is, never by the shape of the entry (`type:` / `$ref:`) or by its target:
 Entries are written columns first, then relations; the order of the scalar entries is the column
 order of the generated form and list, so it is preserved exactly. The top-level `required:` list
 applies to the relation/array entries only, on every entity (paired with a view-level key or standalone alike), and
-it is merged with the required list derived from Prisma, so `id` and every non-nullable column stay required. Naming a
-column or an unknown name in it is a build error. A column is required when Prisma makes it non-nullable without a
-default, or when its entry under `properties:` sets `_required: true` (the way to require a column that has a default or
-is nullable).
+it is merged with the required list derived from Prisma, so `id` and every non-nullable column without a default stay
+required. Naming a column or an unknown name in it is a build error. A column is required when Prisma makes it
+non-nullable without a default, or when its entry under `properties:` sets `_required: true` (the way to require a column
+that has a default or is nullable).
+
+**Required (input) is not the same as non-nullable (database)** (Issue #1463). `required` says the create form and the
+create API must supply the field. Non-nullable says every stored row holds a value. A NOT NULL column with a Prisma
+`@default(...)` is non-nullable but not required, because the default supplies the value. The derived property shows
+which one applies:
+
+| Prisma column | In `required` | Derived property |
+|---|---|---|
+| `T` (no default) | yes | `type: T` |
+| `T @default(<literal>)` | no | `type: T`, `default: <literal>` |
+| `T @default(now())` / `cuid()` / `uuid()` / `autoincrement()` | no | `type: T`, internal `_prisma_dynamic_default: true` |
+| `T?` (with or without a default) | no | `type: [T, 'null']` (or `nullable: true`) |
+
+Checks about input (create form and API validation) use `required`. Checks that need "every row has a value" use
+`field_always_has_value()` in `validate.py`, which is true for a non-nullable column with or without a default and false
+for a nullable one. These are: the list primary field (scalar, and the `{primary}_id` FK of an FK primary), every final
+field of the primary FK's `labelField` path (string and list forms), and the `x-payment` Price column. So
+`labelField: [test_plan.name, captured_at]` with `captured_at DateTime @default(now())` is accepted without
+`_required: true` (which would also make the field mandatory on create), and a `DateTime?` column is still rejected.
 
 A to-one relation (many-to-one or one-to-one) named in `required:` is checked against its foreign key column in Prisma,
 because the column's nullability already decides whether the relation is required. If the foreign key is nullable, or the
@@ -968,6 +987,13 @@ Not every `labelField` qualifies:
 There is no UI affordance today for telling a user which part of a composite/mixed label is
 actually searchable — schema authors should keep this table in mind when choosing `labelField`
 for a relation likely to be searched by autocomplete.
+
+The table above is the **autocomplete** search. A list's **filter and sort on the relation
+column** (and a dashboard widget's filter and its reference labels) read every `labelField`
+shape: one column of any kind, a dotted path, or a list, each part by its own kind (a word is
+matched against the label's parts; an enum or number part by value, a date part by a day /
+month / year). A `Json` part fails generation. See
+`docs/knowledge/list-filter-sort-column-type-dispatch.md` §2 (Issue #1464).
 
 ### `x-create-inline` — create the referenced record in place
 
@@ -1699,13 +1725,43 @@ model memo {
   (an x-bridge `<bridge>_id`, `commentable_id`, `attachable_id`), like `approvable`. The parent's children,
   comments and attachments stay with the parent; parts start with none. An app that needs to copy or move
   them does it in its own hand-written code.
+- **Cypress populate helper** (`populate<Parent><Child>Data(parentId, length)` in
+  `cypress/support/<parent>/helper.ts`, for a child drawn in the generated grid): it reads the parent's own
+  `<bridge>_id` (`findUniqueOrThrow(... select: { <bridge>_id: true })`) and writes each row with that value. It
+  writes no `<parent>_id` (the child has none) and creates no bridge row of its own, unlike a one-off backing
+  row such as `comment.commentable_id` on a top-level fixture (Issue #1469). A child whose grid is replaced by
+  `x-custom-component` with `upsert` gets no such helper.
 
 The embedded grid shows the child's columns the same way as any DataGrid child: the bridge column, `id`,
 timestamps and creator/updater are not shown. `x-display.table` on the child is not used (it has no list
 page; declaring one asks for list indexes it does not need). For another presentation, put
-`x-custom-component: {target: [upsert]}` on the bridge's array property (`memoable.memos`): every parent's
-edit form then draws the hand-written `components/<parent>/<prop>.tsx` instead of the grid, with the grid's
-contract (`code-generation-custom-extensions.md`, "On a child array property").
+`x-custom-component` on the bridge's array property (`memoable.memos`): with `target: [upsert]` every parent's
+edit form draws the hand-written `components/<parent>/<prop>.tsx` instead of the grid, with the grid's
+contract; with `view` every parent's view page draws `components/<parent>/<prop>_view.tsx` instead of the
+read-only grid (`code-generation-custom-extensions.md`, "On a child array property").
+
+A foreign key of the child's own (besides the bridge column) is declared as on any entity: the column
+with `x-relationship`, optionally with the relation entry beside it (Issue #1466):
+
+```yaml
+step_placement:
+  x-bridge: { name: step_placementable, parents: [test_case_version, step_version] }
+  properties:
+    step_placementable_id: {}
+    placed_step_version_id:
+      x-relationship: { labelField: name }
+    placed_step_version:
+      $ref: "#/definitions/step_version"
+  required: [placed_step_version]
+```
+
+The grid shows it as an autocomplete column labelled by `labelField`. Each parent's create and update check
+that the referenced row is reachable by the actor, and its delete is refused (403) while a child row
+references a row the actor cannot reach (the delete check reads the children through the bridge row).
+`build_user_schema.py` drops the relation entry (`placed_step_version`) of a standalone entity, an embedded
+or x-bridge child, whose many-to-one foreign key column carries `x-relationship`, with its name in `required`: the
+foreign key already gives the relation, and the entry would otherwise be read as a second, untyped column
+of the child.
 
 ### Earlier forms
 
@@ -2116,6 +2172,16 @@ is not `false` and it either has no `x-display` or declares an `x-display.table`
 child-only entities are not asked for a primary column. There is no exception by entity name or
 role: `role`, `organization` and `permission` declare theirs like any other entity.
 
+The primary column must always have a value: a scalar primary, the `{primary}_id` FK of an FK primary, and every final
+field of that FK's `labelField` path must be non-nullable in Prisma. A NOT NULL column with a `@default(...)` counts,
+although it is not in `required` (see "Required (input) is not the same as non-nullable (database)" above).
+
+A scalar primary may not be a `format: date`, `date-time` or `time` column (a Prisma `DateTime` is derived as
+`format: date-time`); `validate.py` rejects it, naming the entity and the column (Issues #1484, #1485). The list
+link cell (`DataGridClient`) shows the primary value unformatted and the generated specs expect a text value, so a
+date primary cannot be shown or asserted consistently. Mark a text, number or enum column, or a relation, as the
+primary and list the date as an ordinary column; ordinary columns are formatted (`YYYY-MM-DD`).
+
 The shared list components (`DataGridClient`, `CardListClient`, `ResponsiveListClient`) have no
 default for `primaryField`: a generated list page passes the declared primary column explicitly.
 A caller that omits it gets no link column in the table and the record id as the card title.
@@ -2206,7 +2272,9 @@ render, and corrects the row when a change makes a setting inapplicable (rules i
 - a pie chart has no series and no stack mode;
 - `stack_mode` is offered for bar / column once a series is chosen; picking a series on a bar / column without a bucket
   sets `grouped`, and clearing the series clears the stack mode;
-- the series cannot be the group-by field itself.
+- the series cannot be the group-by field itself;
+- `value_field` is offered only when `aggregate` is `sum` (Issue #1473), as a dropdown of the data source's value
+  fields; setting `aggregate` back to `count`, or changing the data source, clears it.
 
 A stored field the data source no longer offers stays visible, flagged, until the user changes it; an unchanged widget is
 saved as it was.
@@ -2232,6 +2300,11 @@ everywhere. Each case has its own message:
 | `invalidFilterOperator`: a filter condition's operator that does not apply to its field | Filter | remove the condition and set it again |
 | `malformedFilter`: `filter_conditions` is not a list of conditions | Filter | clear it and set it again |
 | `seriesSameAsGroup`: the series is the group-by field | Series field | choose another |
+| `duplicateLabels`: distinct group-by or series values have the same label in the data (found by the aggregate only) | Group by or Series field | choose another field, or make the label unique |
+| `unknownAggregate`: `aggregate` is not `count` or `sum` | Aggregate | use one of the allowed values |
+| `valueFieldRequired`: `aggregate: sum` without a value field | Value field | choose one, or count |
+| `valueFieldNeedsSum`: a value field with `aggregate: count` | Value field | set Sum, or clear it |
+| `negativeValues`: a negative sum in a Pie chart or a Normalized stack (found where the chart is drawn) | Chart type or Stack mode | choose another, or filter the negative records out |
 
 A filter that matches no rows is not a problem: the widget says "No data matches this chart."
 
@@ -2257,6 +2330,11 @@ when it is one of:
 - a `boolean` (Yes / No);
 - an `integer` or `number` without `enum` (kind `number`);
 - a string with `format: date` or `format: date-time` (kind `datetime`).
+
+Each entry also lists its **value fields** (`value_fields`, Issue #1473): what a widget with `aggregate: sum` adds up
+instead of counting records. A value field is an `integer` or `number` without `enum` (kind `number`) or a Prisma
+`Decimal` column (kind `decimal`, which is not groupable); a foreign key never is. Decimal sums are exact. See
+[dashboard-guide.md](dashboard-guide.md) "Which fields can be summed".
 
 Every dashboardable entity also gets `creator_id` and `updater_id` (FKs to `user`) and
 `created_at` / `updated_at` (date-time) appended, so the catalog is never empty for an
@@ -2319,6 +2397,15 @@ properties:
 
 The generator emits no default input for this field in the targeted form. You implement the
 custom component in the extension point file `components/{entity}/{FieldName}.tsx`.
+
+On an **array property that points at a child entity** (an embedded one-to-many child, §7.1, or the
+bridge's array property of an x-bridge child, §7.6) the key replaces the child's generated grid
+instead: `upsert` swaps the editable grid on the edit form for `components/{entity}/{prop}.tsx`
+(which keeps the grid's `getFields()` contract), and `view` swaps the read-only grid on the view
+page for `components/{entity}/{prop}_view.tsx` (props `fields`, `columns`, `title`). Each target
+works alone. `validate.py` refuses the key on a list, comment or many-to-many child (it has no
+grid) and any target other than `upsert` / `view`. Details:
+`code-generation-custom-extensions.md`, "On a child array property".
 
 ### On the entity (add custom components) — `x-custom-components`
 

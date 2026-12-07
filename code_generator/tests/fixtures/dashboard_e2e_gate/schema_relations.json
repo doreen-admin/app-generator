@@ -4,12 +4,15 @@
     "updated_dg_projects dg_project[] @relation(\"DgProjectUpdater\")",
     "created_dg_milestones dg_milestone[] @relation(\"DgMilestoneCreator\")",
     "updated_dg_milestones dg_milestone[] @relation(\"DgMilestoneUpdater\")",
+    "created_dg_releases dg_release[] @relation(\"DgReleaseCreator\")",
+    "updated_dg_releases dg_release[] @relation(\"DgReleaseUpdater\")",
     "created_dg_tickets dg_ticket[] @relation(\"DgTicketCreator\")",
     "updated_dg_tickets dg_ticket[] @relation(\"DgTicketUpdater\")"
   ],
   "organization": [
     "dg_projects dg_project[]",
     "dg_milestones dg_milestone[]",
+    "dg_releases dg_release[]",
     "dg_tickets dg_ticket[]"
   ]
 }
