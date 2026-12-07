@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CSP_NONCE_HEADER,
   CSP_REPORT_PATH,
   buildCspReportOnly,
   cspReportOnlyFromEnv,
   generateNonce,
   parseSourceList,
+  setCspRequestHeaders,
 } from './csp';
 
 describe('generateNonce', () => {
@@ -80,5 +82,18 @@ describe('cspReportOnlyFromEnv', () => {
     expect(value).toContain('https://js.example.com');
     expect(value).toContain('https://storage.googleapis.com');
     expect(value).not.toContain('unsafe-eval');
+  });
+});
+
+describe('setCspRequestHeaders', () => {
+  it('sets the nonce and the policy under both policy header names, keeping other request headers', () => {
+    const headers = new Headers({ cookie: 'a=1' });
+    const policy = buildCspReportOnly({ nonce: 'abc123' });
+    setCspRequestHeaders(headers, 'abc123', policy);
+    expect(headers.get(CSP_NONCE_HEADER)).toBe('abc123');
+    // Next.js reads `content-security-policy` first; on Vercel the report-only request header is lost.
+    expect(headers.get('content-security-policy')).toBe(policy);
+    expect(headers.get('content-security-policy-report-only')).toBe(policy);
+    expect(headers.get('cookie')).toBe('a=1');
   });
 });

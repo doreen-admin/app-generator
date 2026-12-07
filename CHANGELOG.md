@@ -27,6 +27,10 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   `source-file`; scheme, host and port only), so violations from the Vercel Toolbar or a browser extension can be told
   apart from the app's own. See `docs/knowledge/content-security-policy.md` "Violation reports".
 
+- **A `[csp:violation]` log line names the origin of the code that caused the violation** (`source`, from the report's
+  `source-file`; scheme, host and port only), so violations from the Vercel Toolbar or a browser extension can be told
+  apart from the app's own. See `docs/knowledge/content-security-policy.md` "Violation reports".
+
 ### Changed
 - **`generate-code` checks more of the schema.** **Action:** fix any of these it now reports:
   - a dotted `labelField` with a segment missing from `schema.prisma`, a to-many hop, or a relation as the last segment
@@ -38,6 +42,10 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   of drawing their bars on top of each other. See `docs/knowledge/dashboard-guide.md` ("Problem messages").
 
 ### Fixed
+- **Next.js stamps its own inline scripts with the CSP nonce on Vercel.** The proxy also sets the policy as a
+  `Content-Security-Policy` request header (the report-only request header does not reach the page render on Vercel),
+  so pages no longer report `script-src-elem` / `inline`. The response headers are unchanged. See
+  `docs/knowledge/content-security-policy.md`.
 - **A NOT NULL column with a Prisma `@default` counts as always having a value** (Issue #1463), so it can end a list
   primary field's `labelField` path without `_required: true`. See `docs/knowledge/schema-yaml-configuration.md`
   ("Required (input) is not the same as non-nullable (database)").
