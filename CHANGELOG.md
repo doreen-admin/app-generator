@@ -63,6 +63,15 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   `.env.development.local` / `.env.test.local`, `docker:up:*` needs a `COMPOSE_PROJECT_NAME`, the UI suite needs
   `MOCK_GOOGLE_OAUTH_TEST=true`, the test ports come from `.env.test`, and the minimum Node / npm / Python versions
   match `package.json` and CI.
+- **Scheduled-task and audit-log operations docs corrected** (Issue #1490). `roles/storage.objectUser` is not enough
+  for the audit-log bucket (no `storage.objects.setRetention`); the docs now give a custom role with the four
+  permissions, granted with `gcloud` because `TASK_RUNNER_BUCKET_ROLES` takes only `roles/...`, or
+  `roles/storage.objectAdmin`. `vercel.json`'s `crons` are written into the submodule's working tree only, so a
+  Git-provider deploy registers no cron jobs; such a consumer needs another caller, such as the GCP task-runner. With
+  the tasks on the task-runner, rerun by starting the Job, not with the admin screen's `Rerun`. New: how to recover
+  when the default `audit_log` partition already holds a month's rows. **Action:** an operator who granted the
+  audit-log bucket with `objectUser` changes the grant. See `docs/knowledge/scheduled-task-operations.md`,
+  `docs/knowledge/gcp-task-runner-operations.md` and `docs/knowledge/audit-log-append-only.md`.
 
 ### Security
 - WebSocket and XML parsing packages are updated to resolve security alerts (#1468).

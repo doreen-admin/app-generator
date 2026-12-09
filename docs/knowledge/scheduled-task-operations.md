@@ -343,6 +343,15 @@ Nothing is offered for a `succeeded` or a fresh `running` record. Mark resolved
 and skip both make the record `succeeded`; they differ in that skip also
 covers a task with no record, and requires a reason.
 
+**Rerun runs in the app, with the app's environment.** When the tasks
+normally run somewhere else — the app on Vercel and the tasks on the GCP
+task-runner Job — a Rerun from this page has only the app's environment
+variables and the app's credentials, not the Job's. A task that needs values
+only the Job holds (for example `AUDIT_LOG_GCS_*` and the bucket grant of the
+Job's service account) fails again the same way. In that layout, rerun by
+starting the Job and use Mark resolved / Skip here for the old record; see
+"Rerunning a failed task" in `gcp-task-runner-operations.md`.
+
 **REST routes.** A native client reads the same overview and runs the same
 actions over HTTP. The routes are thin: the overview comes from the page's own
 loader (`loadAdminOverview`) and every action goes through
@@ -503,7 +512,7 @@ deploy target.
 
 ## Vercel path (default)
 
-### The generator writes `vercel.json`'s `crons` for you
+### `generate-code` writes `vercel.json`'s `crons` — into its own working tree
 
 `generate.py` writes one `crons` entry per `x-scheduled-task` entity into
 `vercel.json`:
@@ -513,11 +522,10 @@ deploy target.
 ```
 
 `vercel.json` at the app-generator submodule root is the file Vercel
-actually reads: consumer Vercel projects have their **Root Directory**
-project setting pointed at `app-generator/` (`scripts/vercel-setup.sh`'s
-Root Directory step sets this — confirmed against the live script, not
-assumed), so Vercel resolves `vercel.json` relative to that submodule, not
-the consumer repo's own root.
+reads: consumer Vercel projects have their **Root Directory** project
+setting pointed at `app-generator/` (`scripts/vercel-setup.sh`'s Root
+Directory step sets this), so Vercel resolves `vercel.json` relative to
+that submodule, not the consumer repo's own root.
 
 Only the `crons` key is generator-owned. `framework`/`buildCommand`/
 `regions` (and anything else a human adds) are read back verbatim and left
@@ -525,6 +533,31 @@ untouched on every run — `crons` is fully replaced, not merged, so removing
 an `x-scheduled-task` declaration from the schema also removes its cron
 entry, the same "no orphaned entries" contract `lib/scheduled-tasks/
 registry.ts` already has.
+
+**The write lands in the local working tree of the submodule, not in a
+commit.** app-generator's committed `vercel.json` has no `crons` key, and a
+consumer does not commit changes into the submodule. Whether the crons
+reach Vercel therefore depends on how the deployment is made (Issue #1490):
+
+| Deploy path | `vercel.json` Vercel receives | Crons registered |
+|---|---|---|
+| Vercel CLI upload (`scripts/vercel-deploy.sh`, `vercel deploy`) from a working tree where `generate-code` has run | The uploaded working-tree file, with `crons` | Expected: the CLI uploads the submodule's files as they are on disk. Not confirmed here; check the dashboard after the first such deploy. |
+| Git-provider deploy (push to the connected repository) | The committed submodule file, without `crons` | **No.** Observed on a consumer: the dashboard listed no scheduled jobs and no task ever ran, although `vercel-build` runs `generate-code` and rewrites the file during the build. Do not rely on that build-time rewrite. |
+
+A consumer deployed from the Git provider needs another caller for its
+tasks: the GCP task-runner (`scripts/gcp-task-runner.sh`, "Nightly trigger:
+Cloud Scheduler + a minimal Cloud Run Job" below) is the documented one.
+Check after any change of deploy path: Vercel dashboard → project → Cron
+Jobs (or Schedules) must list one entry per task. An empty list means
+nothing runs the tasks — and on an app with `audit_log`, that
+`audit_log_ensure_partitions` never runs, so next month's rows pile up in the
+default partition (see "Recovering when the default partition already holds
+a month's rows" in `audit-log-append-only.md`).
+
+Vercel now also offers **Schedules**, which replace Cron Jobs for new
+scheduled work (static entries under `schedules` in `vercel.json`, or created
+at runtime with `@vercel/schedules`; existing `crons` keep working). The
+generator writes `crons` only; it does not write `schedules`.
 
 **Do not** place a copy of `vercel.json` under `prj/`. An earlier convention
 told consumers to copy the recommended cron entry into `prj/vercel.json` by
@@ -743,10 +776,10 @@ project` prints), not the name of a Vercel project.
 schema declares a scheduled task, so a Vercel-hosted app has both without
 `x-cloud`. Run `generate-code` first. Docker must be available on the machine
 that runs the script (unless `SKIP_BUILD=true`), because Step 5 runs
-`docker build` and `docker push` locally. The build installs dependencies and
-compiles the app, so the first one takes a long time; Vercel does not build
-this image. A lighter image that skips the app build is tracked separately in
-Issue #1036.
+`docker build` and `docker push` locally. It builds the `task-runner` stage
+described above, which installs dependencies and runs `generate-code` but skips
+`next build`; the first build still takes a while because of `npm install`.
+Vercel does not build this image.
 
 **Create the bucket before Step 4b; the script does not.** The script only
 grants the runtime service account access to buckets that already exist
@@ -758,8 +791,40 @@ gcloud storage buckets create gs://<bucket> --project=<project> \
   --location=<region> --enable-per-object-retention
 ```
 
-Then grant it with `TASK_RUNNER_BUCKET_ROLES="<bucket>=roles/storage.objectUser"`
-in `.env.production.local`, and put the three values
+Then grant the Job's runtime service account (`task-runner-sa`) a role on the
+bucket that carries `storage.objects.setRetention`: the GCS adapter writes every
+object with its own retention setting. **`roles/storage.objectUser` is not
+enough** — it has no `setRetention`, and the first nightly run then fails in
+`audit_log_digest_close` and `audit_log_export_for_retirement` with
+`... does not have storage.objects.setRetention access to the Google Cloud
+Storage object` (Issue #1490). Two ways that work:
+
+- **A custom role with the four permissions the adapter needs** (recommended;
+  see "GCS: retention and permissions" in `audit-log-append-only.md`).
+  `TASK_RUNNER_BUCKET_ROLES` accepts only predefined `roles/...` names (the
+  pattern check in Step 4b), so grant the custom role yourself, after the
+  script has created the service account, and leave this bucket out of
+  `TASK_RUNNER_BUCKET_ROLES`:
+
+  ```sh
+  gcloud iam roles create auditLogDigestWriter --project=<project> \
+    --title="Audit log digest writer" \
+    --permissions=storage.objects.get,storage.objects.create,storage.objects.setRetention,storage.objects.update
+  gcloud storage buckets add-iam-policy-binding gs://<bucket> \
+    --member="serviceAccount:task-runner-sa@<project>.iam.gserviceaccount.com" \
+    --role="projects/<project>/roles/auditLogDigestWriter"
+  ```
+
+  Use the `TASK_RUNNER_SA_NAME` value instead of `task-runner-sa` if you set
+  one. The four permissions are taken from the IAM reference and the
+  adapter's calls; check the role once against a real bucket.
+- **`TASK_RUNNER_BUCKET_ROLES="<bucket>=roles/storage.objectAdmin"`**, the
+  smallest predefined role that carries `setRetention` (Cloud Storage IAM
+  roles reference). It is broader than needed: it also grants `delete`,
+  `list` and `storage.objects.overrideUnlockedRetention`, which can shorten
+  or remove an `unlocked` retention.
+
+Put the three values
 `AUDIT_LOG_GCS_BUCKET`, `AUDIT_LOG_GCS_RETENTION_DAYS` and
 `AUDIT_LOG_GCS_RETENTION_MODE` in `.env.task-runner.production.local` so the
 Job receives them (see `audit-log-append-only.md`). A test bucket uses
@@ -806,7 +871,11 @@ a bucket-scoped role as well. Set `TASK_RUNNER_BUCKET_ROLES` to space-separated
 `TASK_RUNNER_BUCKET_ROLES="my-archive=roles/storage.objectUser"`; the script
 adds one `gcloud storage buckets add-iam-policy-binding` per pair (idempotent,
 shown under `DRY_RUN`, never project-wide). Choose the role your handler
-needs; the script does not pick one. Unset, nothing changes.
+needs; the script does not pick one. Unset, nothing changes. Only predefined
+`roles/...` names are accepted; grant a custom role
+(`projects/<project>/roles/<id>`) with `gcloud` yourself. `objectUser` covers
+plain reads and writes, not the audit-log bucket, which needs
+`storage.objects.setRetention` (see "Create the bucket before Step 4b" above).
 
 **Non-secret values.** Every key in the secrets file reaches the Job as a
 Secret Manager secret, bucket names and other plain settings included. Put them
@@ -1106,3 +1175,10 @@ build arg, not yet wired).
 - https://vercel.com/docs/cron-jobs/manage-cron-jobs (`CRON_SECRET`
   mechanism, error handling, idempotency, deployments/rollbacks) — page
   `last_updated` 2026-07-15, fetched 2026-08-22.
+- https://vercel.com/docs/schedules (Schedules replacing Cron Jobs for new
+  work; `schedules` in `vercel.json`, `@vercel/schedules`) — not fetched for
+  this document; the statement above is from Vercel's product notes as of
+  2026-12-09. Check the page before relying on details.
+- https://docs.cloud.google.com/storage/docs/access-control/iam-roles (which
+  predefined roles carry `storage.objects.setRetention`: `objectAdmin` and
+  `admin` do, `objectUser` does not) — fetched 2026-12-09.
