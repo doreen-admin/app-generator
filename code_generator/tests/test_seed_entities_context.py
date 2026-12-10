@@ -28,6 +28,20 @@ prove the real, unmodified schema does not leak it.
 from generators import seed_entities_context
 
 
+def _split_pair(name: str, properties: dict, x_generate: dict, **view_keys) -> dict:
+    """A raw/view split pair as build_user_schema.py emits it for an entity
+    with x-generate: '__{name}' holds the properties, '{name}' the
+    x-generate block (plus any other view-level keys) and an allOf to it."""
+    return {
+        f'__{name}': {'type': 'object', 'properties': properties},
+        name: {
+            'x-generate': x_generate,
+            **view_keys,
+            'allOf': [{'$ref': f'#/definitions/__{name}'}],
+        },
+    }
+
+
 def _minimal_schema(extra_defs: dict | None = None) -> dict:
     """A minimal but structurally realistic schema: one raw/view split pair
     (user), one internal-only marker entity (approvable, all x-generate
@@ -100,16 +114,14 @@ def test_deviation_injection_audit_log_leaks_if_added_to_definitions() -> None:
     membership) is the only defense against; the explicit
     belt-and-suspenders ALWAYS_EXCLUDED list lives one layer further out,
     in scripts/grant-all-permissions.ts."""
-    schema = _minimal_schema({
-        'audit_log': {
-            'type': 'object',
-            'properties': {'id': {'type': 'string'}},
-            'x-generate': {
-                'list': True, 'view': True, 'new': False, 'edit': False,
-                'delete': False, 'api': True, 'test': False,
-            },
+    schema = _minimal_schema(_split_pair(
+        'audit_log',
+        {'id': {'type': 'string'}},
+        {
+            'list': True, 'view': True, 'new': False, 'edit': False,
+            'delete': False, 'api': True, 'test': False,
         },
-    })
+    ))
     ctx = seed_entities_context(schema)
     assert 'audit_log' in ctx['seed_entity_names'], (
         'deviation injection failed to leak — the test fixture is not '
@@ -148,12 +160,41 @@ def test_internal_only_generalization_covers_unnamed_markers() -> None:
     assert 'widgetable' not in ctx['seed_entity_names']
 
 
-def test_split_pair_and_unsplit_child_both_included() -> None:
-    """user (raw/view split, id via __user) and comment (unsplit, own id)
-    both qualify as independent entities."""
+def test_embedded_entity_without_screens_gets_no_grant() -> None:
+    """user (raw/view split with x-generate) qualifies; comment (an
+    embedded entity with its own id but no x-generate, so no pages and no
+    route) does not: nothing reads a permission named 'comment', and the
+    Permissions screen does not offer it either (entity-select-options.md)."""
     schema = _minimal_schema()
     ctx = seed_entities_context(schema)
-    assert ctx['seed_entity_names'] == ['comment', 'user']
+    assert ctx['seed_entity_names'] == ['user']
+
+
+def test_child_only_entity_with_x_generate_gets_no_grant() -> None:
+    """A child entity embedded in its parent's screens, whose raw entity
+    carries x-generate but which has no view of its own and is in no
+    many-to-many pair, gets no pages (extract_entities drops it), so it
+    gets no grant either."""
+    schema = _minimal_schema({
+        '__order': {'type': 'object', 'properties': {'id': {'type': 'string'}}},
+        'order': {
+            'x-generate': {'list': True, 'view': True, 'new': True, 'edit': True, 'delete': True},
+            'allOf': [
+                {'$ref': '#/definitions/__order'},
+                {'type': 'object', 'properties': {
+                    'lines': {'type': 'array', 'items': {'$ref': '#/definitions/order_line'}},
+                }},
+            ],
+        },
+        '__order_line': {
+            'type': 'object',
+            'properties': {'id': {'type': 'string'}, 'qty': {'type': 'integer'}},
+            'x-generate': {'list': True, 'view': True, 'new': True, 'edit': True, 'delete': True},
+        },
+    })
+    ctx = seed_entities_context(schema)
+    assert 'order' in ctx['seed_entity_names']
+    assert 'order_line' not in ctx['seed_entity_names']
 
 
 def test_self_only_admin_bypass_proxy_view_excluded() -> None:
@@ -236,13 +277,15 @@ def test_grant_flags_reflect_x_generate_new_and_delete_false() -> None:
 
 
 def test_grant_flags_default_true_when_x_generate_omits_a_key() -> None:
-    """'comment' has no x-generate block at all -- every operation defaults
-    to grantable (list/view/new/edit/delete default True per
+    """An x-generate block that omits a key: every omitted operation
+    defaults to grantable (list/view/new/edit/delete default True per
     generate_types.py's own `.get(key, True) is not False` formula), since
-    the generator itself would generate every page/route by default."""
-    schema = _minimal_schema()
+    the generator itself generates that page/route by default."""
+    schema = _minimal_schema(_split_pair(
+        'widget', {'id': {'type': 'string'}}, {'api': True},
+    ))
     ctx = seed_entities_context(schema)
-    assert ctx['seed_entity_grants']['comment'] == {
+    assert ctx['seed_entity_grants']['widget'] == {
         'create': True,
         'read': True,
         'update': True,
@@ -255,16 +298,14 @@ def test_grant_flags_read_true_when_only_list_or_only_view_enabled() -> None:
     """A single Permission.read column backs both the list-page GET and the
     detail-page GET -- granting it is correct as long as EITHER page/route
     exists, not only when both do."""
-    schema = _minimal_schema({
-        'list_only_entity': {
-            'type': 'object',
-            'properties': {'id': {'type': 'string'}},
-            'x-generate': {
-                'list': True, 'view': False, 'new': False, 'edit': False,
-                'delete': False, 'api': False, 'test': False,
-            },
+    schema = _minimal_schema(_split_pair(
+        'list_only_entity',
+        {'id': {'type': 'string'}},
+        {
+            'list': True, 'view': False, 'new': False, 'edit': False,
+            'delete': False, 'api': False, 'test': False,
         },
-    })
+    ))
     ctx = seed_entities_context(schema)
     assert ctx['seed_entity_grants']['list_only_entity']['read'] is True
 
@@ -274,17 +315,15 @@ def test_grant_flags_import_requires_import_key_and_create_or_update() -> None:
     primary entity, x-import-key present, x-generate.import not explicitly
     False, and (can_create or can_update). Missing x-import-key alone must
     keep import withheld even though new/edit are both enabled."""
-    schema = _minimal_schema({
-        'importable_widget': {
-            'type': 'object',
-            'properties': {'id': {'type': 'string'}, 'code': {'type': 'string'}},
-            'x-import-key': 'code',
-            'x-generate': {
-                'list': True, 'view': True, 'new': True, 'edit': True,
-                'delete': True, 'api': True, 'test': False,
-            },
+    schema = _minimal_schema(_split_pair(
+        'importable_widget',
+        {'id': {'type': 'string'}, 'code': {'type': 'string'}},
+        {
+            'list': True, 'view': True, 'new': True, 'edit': True,
+            'delete': True, 'api': True, 'test': False,
         },
-    })
+        **{'x-import-key': 'code'},
+    ))
     ctx = seed_entities_context(schema)
     assert ctx['seed_entity_grants']['importable_widget']['import'] is True
 
@@ -294,17 +333,15 @@ def test_grant_flags_import_withheld_when_new_and_edit_both_false() -> None:
     neither create nor update is possible (build_context.py's Tier1
     `(can_create or can_update)` clause) -- an import route that could only
     ever reject every row is not something to grant."""
-    schema = _minimal_schema({
-        'readonly_importable': {
-            'type': 'object',
-            'properties': {'id': {'type': 'string'}, 'code': {'type': 'string'}},
-            'x-import-key': 'code',
-            'x-generate': {
-                'list': True, 'view': True, 'new': False, 'edit': False,
-                'delete': False, 'api': True, 'test': False,
-            },
+    schema = _minimal_schema(_split_pair(
+        'readonly_importable',
+        {'id': {'type': 'string'}, 'code': {'type': 'string'}},
+        {
+            'list': True, 'view': True, 'new': False, 'edit': False,
+            'delete': False, 'api': True, 'test': False,
         },
-    })
+        **{'x-import-key': 'code'},
+    ))
     ctx = seed_entities_context(schema)
     assert ctx['seed_entity_grants']['readonly_importable']['import'] is False
 

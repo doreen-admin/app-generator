@@ -125,6 +125,9 @@ export async function createKeyedUser(
   return { ...user, api_key: apiKey };
 }
 
+// Entities the test Administrator gets a permission row on: every entity with generated specs, every
+// entity with a REST API (also one whose specs are hand-written, x-generate.test: false), and every
+// entity a labelField reaches (db_helpers_context() in code_generator/generators_test.py).
 export const ALL_ENTITIES = [
 {% for entity in test_entity_names %}
   '{{ entity }}',

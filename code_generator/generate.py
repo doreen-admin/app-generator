@@ -3757,18 +3757,19 @@ def generate(schema_path: str, output_dir: str) -> None:
     # --- Cypress test generation ---
     test_entities = [e for e in entities if e['generate_config'].get('test')]
     # db_ctx's test_entity_names (ALL_ENTITIES) is the actual set granted permissions
-    # by grantAllEntityPermissions() at runtime — it's wider than test_entities alone
-    # (e.g. an entity with x-generate.test: false but reached via another entity's
-    # labelField still needs — and gets — a permission row). The permission entity's
-    # own spec asserts an exact seed-only row count, so it must count this same set,
-    # not just the raw test-spec entity list, or the two silently drift apart.
+    # by grantAllEntityPermissions() at runtime — it's wider than test_entities alone:
+    # every entity with a REST API (Issue #1491: `api: true, test: false`, whose specs
+    # are hand-written) and every entity reached via another entity's labelField also
+    # get a permission row. The permission entity's own spec asserts an exact seed-only
+    # row count, so it must count this same set, not just the raw test-spec entity
+    # list, or the two silently drift apart.
     _test_entity_names = sorted(e['parent'] for e in test_entities)
     # `_prisma_models` (parsed above for Prisma uniqueness facts) is reused here
     # so resetTestDatabase()'s deletion order also covers hand-written base
     # Prisma models invisible to `schema['definitions']` (Issue #614)
     # — see db_helpers_context's own docstring/comments for the full design.
     db_ctx = db_helpers_context(schema, test_entity_names=_test_entity_names, prisma_models=_prisma_models)
-    # Permission rows db:grantAllPermissions seeds: one per test entity, plus the
+    # Permission rows db:grantAllPermissions seeds: one per granted entity, plus the
     # Administrator's audit_log read row (Issue #1124: audit_log access comes
     # from a permission row, test_db_helpers.ts.jinja2 grantAllEntityPermissions).
     _test_entity_count = len(db_ctx['test_entity_names']) + (

@@ -199,6 +199,39 @@ def _readonly_field_names(model_def: dict, view_def: dict | None = None) -> set[
     return ro
 
 
+def _custom_component_ui_skip_names(model_def: dict) -> set[str]:
+    """Optional top-level properties a hand-written component draws on the form (Issue #1492).
+
+    A property whose `x-custom-component.target` includes `upsert` gets no generated input
+    (build_context.py puts it in `custom_upsert`); the component may draw a canvas, a board or a
+    picker with no input carrying the field's label. The generated UI spec therefore neither fills,
+    clears nor checks such a property when it is optional, and the test helper leaves it out of
+    its populated rows, so the column keeps its database default (a sample string may not be a
+    value the component can display). The API spec is unchanged: it sends the value in the body.
+
+    Not skipped:
+    - a required property: the create tests must submit a value through the form, so it is
+      still filled, cleared and checked by its label. The component must draw a labelled input
+      for it (docs/knowledge/code-generation-custom-extensions.md);
+    - the primary display field: the list and edit tests read it back by its value;
+    - an array property (a child grid replaced by a component): it is never a scalar field here,
+      see get_child_render_type()'s 'custom-component'.
+    """
+    required = set(model_def.get('required') or [])
+    primary = _get_primary_display_field_name(model_def)
+    names: set[str] = set()
+    for name, prop in (model_def.get('properties') or {}).items():
+        if not isinstance(prop, dict) or prop.get('type') == 'array':
+            continue
+        xc = prop.get('x-custom-component')
+        if not (isinstance(xc, dict) and isinstance(xc.get('target'), list) and 'upsert' in xc['target']):
+            continue
+        if name in required or name == primary:
+            continue
+        names.add(name)
+    return names
+
+
 def _safe_entity_opts(opts: list, schema: dict) -> list:
     """Return entity options filtered to prefer non-test entities.
 
@@ -2678,6 +2711,12 @@ def helper_context(
     direct_attachment_prop_names = {d['prop_name'] for d in get_direct_attachment_fk_props(parent_def)}
     fields = [f for f in fields if f['prop_name'] not in direct_attachment_prop_names]
 
+    # An optional field drawn by a hand-written component (x-custom-component, target upsert) keeps its
+    # database default in the populated rows: a sample string may not be a value the component can
+    # display, and the UI spec never fills or checks it (Issue #1492, _custom_component_ui_skip_names).
+    _custom_skip_names = _custom_component_ui_skip_names(parent_def)
+    fields = [f for f in fields if f['prop_name'] not in _custom_skip_names]
+
     # cmd_421 Domain 4 (M1): mention field name resolution. Only
     # the commentable-bridge shape is supported here (comment_children direct-FK
     # shape has no populate helper of its own yet — see build_context.py's
@@ -4118,6 +4157,10 @@ def spec_context(
     _readonly_props = _readonly_field_names(
         parent_def, schema.get('definitions', {}).get(definition_key, {})
     )
+    # An optional field drawn by a hand-written component (x-custom-component, target upsert) has no
+    # labelled input to fill, clear or check: it rides the same skip (Issue #1492,
+    # _custom_component_ui_skip_names). The helper leaves it out of the populated rows.
+    _readonly_props |= _custom_component_ui_skip_names(parent_def)
     for _f in fields:
         _f['readonly'] = _f['prop_name'] in _readonly_props
     deps = resolve_dependencies(model_name, schema)
@@ -6156,6 +6199,14 @@ def db_helpers_context(
     spec of their own (x-generate.test: false) but still require read permission at
     runtime for autocomplete label lookups.
 
+    The grant set is also widened with every entity that has a generated REST
+    API (`x-generate.api: true`, the entity tags of docs/generated/openapi.json),
+    less the `x-self-only: {admin_bypass: true}` ones an Administrator reaches
+    without a row (Issue #1491): an entity whose specs are hand-written
+    (`api: true, test: false`) still needs its row, or the test Administrator
+    lacks a permission a real one holds, and openapi_permission_filter.cy.ts's
+    "full document" test sees its schemas filtered out.
+
     prisma_models: {model_name: PrismaModel} as returned by
     schema_deriver.parse_prisma_schema() against the FINAL output
     prisma/schema.prisma (base hand-written models + generated entity
@@ -6338,7 +6389,16 @@ def db_helpers_context(
     # comment) have no route to call and so need no permission grant.
     labelfield_entities = {e for e in labelfield_entities if e in base_entities and _has_api(e)}
 
-    all_permission_entities = set(test_entity_names or []) | labelfield_entities
+    # Every entity with a generated REST API (Issue #1491), see the docstring.
+    from generate_types import extract_entities
+    from generators import _seed_entity_is_self_only_admin_bypass
+    api_entities = {
+        e['parent'] for e in extract_entities(schema)
+        if e['generate_config'].get('api')
+        and not _seed_entity_is_self_only_admin_bypass(e['parent'], defs)
+    }
+
+    all_permission_entities = set(test_entity_names or []) | api_entities | labelfield_entities
 
     return {
         'deletion_levels': levels,

@@ -151,9 +151,12 @@ async function main() {
   // grants them via the Permissions UI. This is a deliberate design
   // boundary, not a bug — see docs/knowledge/seed-baseline-credential-hardening.md
   // §"Fixed permission enumeration".
+  // Only entities whose own routes check a permission named after them: an embedded entity
+  // (approval_request, comment, attachment, dashboard_widget) is checked through its owner
+  // or its own rules, so a row for it would be inert.
   const entities = [
     'user', 'role', 'organization', 'permission', 'setting',
-    'approval_request', 'approval_flow',
+    'approval_flow',
     'dashboard',
   ];
   await Promise.all(entities.map(entity =>

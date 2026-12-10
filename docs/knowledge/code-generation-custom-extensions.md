@@ -114,6 +114,24 @@ Prisma omits an `undefined` column). The REST update routes
 the body leaves out, instead of the `?? null` used for other nullable fields,
 so a request that only changes `name` no longer clears `password`. Create still passes `null`.
 
+### Generated Cypress tests
+
+The form has no generated input for a property with an `upsert` target, and the component may draw anything (a
+canvas, a board, a picker), so the generated tests cannot count on an input carrying the field's label (Issue #1492,
+`_custom_component_ui_skip_names()` in `code_generator/generators_test.py`):
+
+- **Optional property**: the generated UI spec (`cypress/e2e/<entity>.cy.ts`) neither fills, clears nor checks it
+  (no fill in 2.2 / 3.1 / 3.3, no clear in 3.2, no check on the view page), and the test helper leaves it out of
+  `populate<Entity>Data()` / `populate<Entity>FullData()`, so the column keeps its database default (a sample
+  string may not be a value the component can display). The rest of the spec stays generated. Test the
+  component's own behaviour in a hand-written spec next to the generated one.
+- **Required property**, or the entity's primary display field: still filled, cleared and checked by its label,
+  because the create tests must submit a value through the form. The component must draw a labelled input for it
+  (an MUI field whose label is the property's title, e.g. `Password`). No test value or selector goes into the
+  schema.
+- The API spec (`cypress/e2e/api/<entity>.cy.ts`) is unchanged: it sends the value in the request body.
+- The mobile UI spec does not fill forms, so it is unaffected.
+
 ### On a child array property: replacing the generated grid
 
 `x-custom-component` with an `upsert` target can also sit on an **array property that points at a child entity**
