@@ -6293,7 +6293,9 @@ def db_helpers_context(
     any entity that is only ever reached as an x-relationship labelField hop (e.g.
     `location` via `inventory`'s `location.name` label) — such entities have no test
     spec of their own (x-generate.test: false) but still require read permission at
-    runtime for autocomplete label lookups.
+    runtime for autocomplete label lookups. Such a target counts when it has an API
+    route or screens of its own (its picker's search{Target}Options() Server Action
+    checks read on it even without an API); an internal entity does not.
 
     The grant set is also widened with every entity that has a generated REST
     API (`x-generate.api: true`, the entity tags of docs/generated/openapi.json),
@@ -6479,15 +6481,20 @@ def db_helpers_context(
                 continue
             if rel_target and rel_target in base_entities and rel.get('labelField'):
                 labelfield_entities |= relation_chain_targets(rel['labelField'], rel_target, schema)
-    # Only entities with a live generated API route are ever subject to a
-    # requireRecordPermission() check — entities with x-generate.api: false (e.g.
-    # approvable, commentable) or no x-generate at all (internal-only, e.g.
-    # comment) have no route to call and so need no permission grant.
-    labelfield_entities = {e for e in labelfield_entities if e in base_entities and _has_api(e)}
-
-    # Every entity with a generated REST API (Issue #1491), see the docstring.
+    # Granted when something checks a permission on it: its generated API route, or
+    # its search{Target}Options() Server Action, which a form's picker calls and which
+    # checks read on the target whether or not the target has an API (a picker target
+    # with `api: false` left the form refusing to render). Internal entities (e.g.
+    # approvable, commentable, comment) have neither and need no grant.
     from generate_types import extract_entities
     from generators import _seed_entity_is_self_only_admin_bypass
+    _screen_entities = {e['parent'] for e in extract_entities(schema)}
+    labelfield_entities = {
+        e for e in labelfield_entities
+        if e in base_entities and (_has_api(e) or e in _screen_entities)
+    }
+
+    # Every entity with a generated REST API (Issue #1491), see the docstring.
     api_entities = {
         e['parent'] for e in extract_entities(schema)
         if e['generate_config'].get('api')

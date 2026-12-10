@@ -82,6 +82,20 @@ The stub returns `{}`. The same function serves the web picker and the REST rout
 identical on both. The list API has its own, separate `list_filter.ts`; see
 [relation-picker-rest-route.md](relation-picker-rest-route.md#why-not-the-list-api) for how the two differ.
 
+## The save does not check the context
+
+The key narrows the picker only. `search{Target}Options()` runs the filter; the save path (Server Action,
+REST create and update, CSV import) does not, so a request can still write a value the picker would not
+offer, and so can the form: the form keeps a picked value when a context field changes, and only the
+candidate list is refetched. A consumer whose rule needs the context to hold on save writes that check in
+`lib/{entity}/service_validation_custom.ts` (`validateCustomRules()`; throw
+`new AppError('VALIDATION', message, '<fk field>')` for a 422 with the field named).
+
+The generator does not add the check by running the target's filter on save, because a filter often
+expresses preference, not validity: "only active parties", "only approved versions" would then refuse
+every unrelated edit of a record whose stored reference has since become inactive. The fixture's
+`custom_validation/ac_run.ts` is an example of the hand-written check.
+
 ## The generated UI spec
 
 The generated create, edit and required-field tests (`cypress/e2e/{entity}.cy.ts`) follow the key
@@ -156,6 +170,24 @@ Adding `x-splittable: {quantityField: quantity, perPartRequired: [assignee_id]}`
 - `code_generator/tests/test_autocomplete_context_ui_spec.py`: the generated spec's fill order (chain
   declared in reverse, optional context field of a required picker, cycle) and the `cy.pickRelation` /
   `cy.checkRelationField` commands.
+- The child-datagrid-e2e-gate (`npm run test:child-datagrid-e2e-gate`) builds the fixture entity `ac_run`
+  (`code_generator/tests/fixtures/child_datagrid_e2e_gate/`): a chain `ac_plan_id` -> `ac_version_id` ->
+  `ac_param_id` declared in reverse order, hand-written filters (`custom_autocomplete_filter/`) that offer
+  nothing without a context value, and a hand-written save rule (`custom_validation/ac_run.ts`). Its specs
+  (Issue #1493):
+  - `autocomplete_context.cy.ts`: no candidates before the context is chosen; every candidate of the chosen
+    plan and none of another, in the initial list; the list replaced when the plan changes and emptied when
+    it is cleared; the second link of the chain; text narrowing that never brings back an excluded item;
+    the first 50 shown and the rest reached by text; a chosen value listed once, two records sharing a label
+    both listed; one search request, carrying the plan, after typing stops; a version left over from the
+    previous plan refused on save with a field error and nothing written; a consistent record saved.
+  - `api/autocomplete_context_rest.cy.ts`: REST create and update refuse a version of another plan and a
+    parameter set not linked to the version with 422, and write nothing.
+  - the generated `ac_run.cy.ts` and `api/ac_run.cy.ts`, which pass only with the fill order, the context
+    sent by the form and the link the fixture's `afterDependencies()` adds.
+
+  Returning `{}` from the fixture's filters makes the narrowing examples fail; removing `formValues` from the
+  generated search call makes them and the debounce example fail.
 - The validation rejections above have no dedicated test.
 
 ## See also

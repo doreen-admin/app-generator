@@ -19,6 +19,10 @@
 # place, at desktop and phone width, including a save for another organisation refused with the request altered.
 # Also runs the generated specs of excl_owned (the generated test helper writes exactly one owner)
 # and hook_slot (the hand-written helper_custom.ts dependency values, fixture dir custom_helper/).
+# Also covers x-autocomplete-context (ac_run, a chain plan -> version -> parameter set): the
+# narrowing of the web picker by hand-written filters (custom_autocomplete_filter/), the save rule
+# behind it, and the generated specs of ac_run, which fill the context first and pick from what the
+# picker shows (Issue #1494) with rows linked by a hand-written afterDependencies() (Issue #1495).
 #
 # Isolation (the repository's own schema, generated output, database and other
 # fixtures are never touched):
@@ -170,9 +174,10 @@ for pair in "excl_alpha:excl_beta_id" "excl_beta:excl_alpha_id"; do
 done
 
 # The fixture's own specs, plus the GENERATED specs of the two fixture entities that exist to
-# prove the generated test helper: excl_owned (exactly one owner under x-exclusive-parents) and
-# hook_slot (hand-written dependency values).
-DEFAULT_SPECS="cypress/e2e/child_datagrid_e2e_gate/**/*.cy.ts,cypress/e2e/excl_owned.cy.ts,cypress/e2e/api/excl_owned.cy.ts,cypress/e2e/hook_slot.cy.ts,cypress/e2e/api/hook_slot.cy.ts"
+# prove the generated test helper and spec: excl_owned (exactly one owner under x-exclusive-parents),
+# hook_slot (hand-written dependency values) and ac_run (x-autocomplete-context chain declared in
+# reverse order, rows linked by afterDependencies()).
+DEFAULT_SPECS="cypress/e2e/child_datagrid_e2e_gate/**/*.cy.ts,cypress/e2e/excl_owned.cy.ts,cypress/e2e/api/excl_owned.cy.ts,cypress/e2e/hook_slot.cy.ts,cypress/e2e/api/hook_slot.cy.ts,cypress/e2e/ac_run.cy.ts,cypress/e2e/api/ac_run.cy.ts"
 echo "-- cypress: fixture specs --"
 set +e
 NODE_ENV=test PAYMENT_FAKE_STRIPE=1 node scripts/run-e2e.js test:e2e:start \

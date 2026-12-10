@@ -92,3 +92,22 @@ def test_rendered_all_entities_lists_the_api_entity() -> None:
     block = block[:block.index('];')]
     assert "'user_draft'," in block
     assert "'widget'," in block
+
+
+
+def test_picker_target_without_api_but_with_screens_is_granted():
+    """A form's picker calls search<Target>Options(), which checks read on the target even when the
+    target has no REST API; without the grant the form refuses to render. An internal target
+    (no screens, no API) still gets no row."""
+    defs: dict = {}
+    defs.update(_split_pair('run', {**_FULL, 'api': False, 'test': True}))
+    defs.update(_split_pair('plan', {'list': True, 'view': True, 'api': False, 'test': False}))
+    defs['__run']['properties']['plan_id'] = {
+        'type': 'string', 'x-relationship': {'type': 'many-to-one', 'target': 'plan', 'labelField': 'name'},
+    }
+    defs['__run']['properties']['note_id'] = {
+        'type': 'string', 'x-relationship': {'type': 'many-to-one', 'target': 'note', 'labelField': 'id'},
+    }
+    defs['note'] = {'type': 'object', 'properties': {'id': {'type': 'string'}}}
+    names = db_helpers_context({'definitions': defs}, test_entity_names=['run'])['test_entity_names']
+    assert names == ['plan', 'run'], names

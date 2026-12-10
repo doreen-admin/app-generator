@@ -27,6 +27,17 @@
 #   inline_topic       organisation-scoped (required organization FK): the target of
 #                      inline_note.inline_topic_id (x-create-inline), so its form opens in a dialog
 #   inline_note        declares x-create-inline on its required FK to inline_topic
+#   ac_plan / ac_version / ac_param
+#                      picker targets of ac_run: a version belongs to a plan; a parameter set is
+#                      linked to versions by a Prisma-only many-to-many (ac_version.ac_params).
+#                      Hand-written autocomplete_filter.ts (custom_autocomplete_filter/) narrow
+#                      them by ac_run's form values; with no context value they offer nothing
+#   ac_run             x-autocomplete-context chain ac_plan_id -> ac_version_id -> ac_param_id,
+#                      declared in reverse order (the generated spec must fill the context
+#                      first, Issue #1494); a hand-written save rule (custom_validation/ac_run.ts)
+#                      refuses a value the picker would not offer (Issue #1493); its generated
+#                      helper creates a parameter set without the link, which the hand-written
+#                      afterDependencies() adds (custom_helper/ac_run.ts, Issue #1495)
 definitions:
   parent1_child1:
     x-generate:
@@ -417,3 +428,94 @@ definitions:
         x-relationship:
           labelField: name
         x-create-inline: true
+
+  ac_plan:
+    x-generate:
+      list: true
+      view: true
+      new: false
+      edit: false
+      delete: false
+      invalidate: false
+      api: false
+      test: false
+    x-display:
+      table:
+        - name:
+            primary: true
+    properties:
+      name:
+        minLength: 1
+
+  ac_version:
+    x-generate:
+      list: true
+      view: true
+      new: false
+      edit: false
+      delete: false
+      invalidate: false
+      api: false
+      test: false
+    x-display:
+      table:
+        - name:
+            primary: true
+    properties:
+      name:
+        minLength: 1
+      ac_plan_id:
+        pattern: "^c[a-z0-9]{24,}$"
+        x-relationship:
+          labelField: name
+
+  ac_param:
+    x-generate:
+      list: true
+      view: true
+      new: false
+      edit: false
+      delete: false
+      invalidate: false
+      api: false
+      test: false
+    x-display:
+      table:
+        - name:
+            primary: true
+    properties:
+      name:
+        minLength: 1
+
+  ac_run:
+    x-generate:
+      list: true
+      view: true
+      new: true
+      edit: true
+      delete: true
+      invalidate: false
+      api: true
+      test: true
+    x-display:
+      table:
+        - name:
+            primary: true
+    properties:
+      name:
+        minLength: 1
+      # Declared before the fields it depends on, on purpose (Issue #1494).
+      ac_param_id:
+        pattern: "^c[a-z0-9]{24,}$"
+        x-relationship:
+          labelField: name
+        x-autocomplete-context: [ac_version_id]
+      ac_version_id:
+        pattern: "^c[a-z0-9]{24,}$"
+        x-relationship:
+          labelField: name
+        x-autocomplete-context: [ac_plan_id]
+      ac_plan_id:
+        pattern: "^c[a-z0-9]{24,}$"
+        x-relationship:
+          labelField: name

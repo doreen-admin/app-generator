@@ -336,3 +336,82 @@ model inline_note {
   @@index([updater_id])
 }
 
+// x-autocomplete-context chain (ac_run): a plan has versions; a parameter set is linked to the
+// versions it may be used with (an implicit many-to-many the JSON schema does not declare).
+model ac_plan {
+  id          String       @id @default(cuid())
+  name        String
+  created_at  DateTime     @default(now()) @db.Timestamptz(0)
+  updated_at  DateTime     @updatedAt @db.Timestamptz(0)
+  creator_id  String
+  creator     user         @relation("AcPlanCreator", fields: [creator_id], references: [id])
+  updater_id  String
+  updater     user         @relation("AcPlanUpdater", fields: [updater_id], references: [id])
+  ac_versions ac_version[]
+  ac_runs     ac_run[]
+
+  @@index([name])
+  @@index([creator_id])
+  @@index([updater_id])
+}
+
+model ac_version {
+  id         String     @id @default(cuid())
+  name       String
+  ac_plan_id String
+  ac_plan    ac_plan    @relation(fields: [ac_plan_id], references: [id])
+  created_at DateTime   @default(now()) @db.Timestamptz(0)
+  updated_at DateTime   @updatedAt @db.Timestamptz(0)
+  creator_id String
+  creator    user       @relation("AcVersionCreator", fields: [creator_id], references: [id])
+  updater_id String
+  updater    user       @relation("AcVersionUpdater", fields: [updater_id], references: [id])
+  ac_params  ac_param[] @relation("AcVersionParams")
+  ac_runs    ac_run[]
+
+  @@index([name])
+  @@index([ac_plan_id])
+  @@index([creator_id])
+  @@index([updater_id])
+}
+
+model ac_param {
+  id          String       @id @default(cuid())
+  name        String
+  created_at  DateTime     @default(now()) @db.Timestamptz(0)
+  updated_at  DateTime     @updatedAt @db.Timestamptz(0)
+  creator_id  String
+  creator     user         @relation("AcParamCreator", fields: [creator_id], references: [id])
+  updater_id  String
+  updater     user         @relation("AcParamUpdater", fields: [updater_id], references: [id])
+  ac_versions ac_version[] @relation("AcVersionParams")
+  ac_runs     ac_run[]
+
+  @@index([name])
+  @@index([creator_id])
+  @@index([updater_id])
+}
+
+model ac_run {
+  id            String     @id @default(cuid())
+  name          String
+  ac_param_id   String?
+  ac_param      ac_param?  @relation(fields: [ac_param_id], references: [id])
+  ac_version_id String
+  ac_version    ac_version @relation(fields: [ac_version_id], references: [id])
+  ac_plan_id    String
+  ac_plan       ac_plan    @relation(fields: [ac_plan_id], references: [id])
+  created_at    DateTime   @default(now()) @db.Timestamptz(0)
+  updated_at    DateTime   @updatedAt @db.Timestamptz(0)
+  creator_id    String
+  creator       user       @relation("AcRunCreator", fields: [creator_id], references: [id])
+  updater_id    String
+  updater       user       @relation("AcRunUpdater", fields: [updater_id], references: [id])
+
+  @@index([name])
+  @@index([ac_param_id])
+  @@index([ac_version_id])
+  @@index([ac_plan_id])
+  @@index([creator_id])
+  @@index([updater_id])
+}

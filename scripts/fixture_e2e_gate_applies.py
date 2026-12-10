@@ -63,6 +63,14 @@ GATES: dict[str, list[str]] = {
         'components/_standard/OrderedFieldsDataGrid.tsx',
         'components/_standard/InlineCreate.tsx',
         'lib/_datagrid_date.ts',
+        # x-autocomplete-context pickers, the generated spec's relation picking and the test-helper
+        # hooks (ac_run, hook_slot; Issues #1493-#1495).
+        'cypress/support/commands.ts',
+        'cypress/support/dependency-values.ts',
+        'code_generator/templates/test_helper.ts.jinja2',
+        'code_generator/templates/helper_custom_stub.ts.jinja2',
+        'code_generator/templates/autocomplete_filter_stub.ts.jinja2',
+        'components/_standard/EntityAutocomplete.tsx',
     ],
     # 14b: a child embedded with x-outputType: list, association add / remove from the parent screen.
     'test:list-child-e2e-gate': [

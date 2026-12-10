@@ -527,7 +527,9 @@ export async function afterDependencies(_scope: 'dependencies' | 'record', rows:
 }
 ```
 
-`test/cypress-support/dependency-values.test.ts` covers the checks.
+The fixture entity `ac_run` in `code_generator/tests/fixtures/child_datagrid_e2e_gate/` exercises this
+(`custom_helper/ac_run.ts`, spec `api/helper_after_dependencies.cy.ts`, and the generated `ac_run` specs, which
+cannot save a record without the link). `test/cypress-support/dependency-values.test.ts` covers the checks.
 
 ### Entities with `x-exclusive-parents`
 

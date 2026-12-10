@@ -128,7 +128,9 @@ derives as the union of (a) entities with `x-generate.test: true` (the ones that
 Cypress spec at all), (b) entities with `x-generate.api: true` (Issue #1491: an entity whose specs
 are hand-written still needs its row, or `openapi_permission_filter.cy.ts`'s full-document test
 sees its schemas filtered out) and (c) any entity referenced as a labelField target elsewhere in the
-schema — sorted and deduplicated. An `x-self-only: {admin_bypass: true}` entity is left out of (b):
+schema that has an API route or screens of its own (a form's picker calls the target's
+`search{Target}Options()`, which checks read on it even when the target has `api: false`; internal
+entities are left out) — sorted and deduplicated. An `x-self-only: {admin_bypass: true}` entity is left out of (b):
 the Administrator reaches it without a row. On the current default schema that union has **7**
 members (`app_setting, approval_flow, dashboard, organization, permission, role, user`) — the other
 default entities (`setting`, `approval_request`, `comment`, `reaction`, `attachment`,
