@@ -4024,6 +4024,31 @@ def helper_context(
         _hook_pairs += [(n['target'], n['dep_var_name']) for n in primary_fk_dep.get('nested_fk_deps') or []]
     _hook_pairs += [(o['target'], o['var_name']) for o in extra_oto_fk_deps]
     dependency_hook_keys = sorted({f'{t}.{v}' for t, v in _hook_pairs})
+    # afterDependencies() (helper_custom.ts, Issue #1495): the rows the hook receives, by the
+    # name the specs use, and the model of each, so the runtime can re-read them and refuse a
+    # changed foreign-key or system column.
+    _row_models: dict[str, str] = {}
+    for d in enriched_deps:
+        _row_models[d['var_name']] = d['target']
+        if d.get('needs_second'):
+            _row_models[f"{d['var_name']}2"] = d['target']
+    for _part in deps_return_parts:
+        if ':' in _part:
+            _alias, _var = (x.strip() for x in _part.split(':', 1))
+            if _var in _row_models:
+                _row_models.setdefault(_alias, _row_models[_var])
+    if primary_fk_dep and not primary_fk_dep.get('is_user_account'):
+        _row_models.setdefault(primary_fk_dep['var_name'], primary_fk_dep['target'])
+        for _n in primary_fk_dep.get('nested_fk_deps') or []:
+            _row_models.setdefault(_n['dep_var_name'], _n['target'])
+    for _o in extra_oto_fk_deps:
+        _row_models.setdefault(_o['var_name'], _o['target'])
+    for _src in fresh_source_deps:
+        _row_models.setdefault(_src['var_name'], _src['target'])
+    _row_names = sorted(_row_models)
+    # A user row is never re-read: the helper reuses the test user or makes one without the hook.
+    _row_models = {k: v for k, v in sorted(_row_models.items()) if v != 'user'}
+    _hook_pairs += [(t, '') for t in _row_models.values()]
     dependency_hook_columns = [
         _dependency_columns(t, schema) for t in sorted({t for t, _ in _hook_pairs})
     ]
@@ -4042,6 +4067,8 @@ def helper_context(
         'has_parent_deps': bool(entity_fk_deps) or bool(ua_dep_fields),
         'dependency_hook_keys_ts': ' | '.join(f"'{k}'" for k in dependency_hook_keys) or 'never',
         'dependency_hook_columns': dependency_hook_columns,
+        'dependency_row_names_ts': ' | '.join(f"'{k}'" for k in _row_names) or 'never',
+        'dependency_row_models_ts': json.dumps(_row_models),
         'needs_deps_in_populate': needs_deps_in_populate,
         'needs_deps_in_populate_full': needs_deps_in_populate_full,
         'ua_dep_fields': ua_dep_fields,

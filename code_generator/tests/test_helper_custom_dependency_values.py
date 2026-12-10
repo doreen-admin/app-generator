@@ -5,6 +5,11 @@ helper.ts passes the values of every dependency row it creates, and the
 `where` of every find-or-create lookup, through the entity's write-once
 `helper_custom.ts` `dependencyValues(key, defaults)`. The runtime that checks
 the result is `cypress/support/dependency-values.ts`.
+
+It also calls the optional `afterDependencies(scope, rows, db)` with the rows it
+made, so a consumer can add relations among them (Issue #1495); the runtime
+re-reads the rows and refuses a changed foreign-key or system column
+(test/cypress-support/dependency-values.test.ts).
 """
 import re
 import shutil
@@ -60,9 +65,20 @@ def test_stub_has_no_auto_generated_marker():
 
 def test_stub_returns_defaults_and_imports_the_key_type_from_the_helper():
     stub = _stub()
-    assert "import type { DependencyKey } from './helper';" in stub
+    assert "import type { DependencyKey, DependencyRows } from './helper';" in stub
     assert 'export function dependencyValues(' in stub
     assert 'return defaults;' in stub
+
+
+def test_stub_after_dependencies_does_nothing():
+    stub = _stub()
+    assert "import type { prisma } from '../db-helpers';" in stub
+    body = stub[stub.index('export async function afterDependencies('):]
+    assert "_scope: 'dependencies' | 'record'" in body
+    assert '_rows: DependencyRows' in body
+    assert '_db: typeof prisma' in body
+    # no statement: the generated rows are used as they are
+    assert 'await' not in body and 'return' not in body, body
 
 
 def test_stub_names_the_consumer_location():
@@ -94,7 +110,64 @@ def test_stub_is_wired_into_generate_code_next_to_helper_ts():
 def test_helper_imports_the_hook_and_the_runtime(models):
     text = _helper(_schema(models))
     assert "from '../dependency-values';" in text
-    assert "import { dependencyValues } from './helper_custom';" in text
+    # A namespace import: a helper_custom.ts written before afterDependencies() existed has no such
+    # export, and a named import of it would not compile.
+    assert "import * as _helperCustom from './helper_custom';" in text
+    assert '_helperCustom.dependencyValues' in text
+    assert "Reflect.get(_helperCustom, 'afterDependencies')" in text
+
+
+# --- afterDependencies() (Issue #1495) ---------------------------------------
+
+def _function(text: str, name: str) -> str:
+    body = text[text.index(f'export async function {name}('):]
+    return body[:body.index('\n}\n') + 3]
+
+
+def test_dependencies_end_with_the_after_dependencies_hook(models):
+    text = _helper(_schema(models))
+    deps_fn = _function(text, 'populatePlacementDependencies')
+    m = re.search(r"const _rows = \{ (.+) \};\n  await _afterDeps\('dependencies', _rows\);\n  return _rows;", deps_fn)
+    assert m, deps_fn
+    assert 'alpha' in m.group(1) and 'beta' in m.group(1), m.group(1)
+
+
+def test_helper_exports_the_row_names_and_maps_each_to_its_model(models):
+    text = _helper(_schema(models))
+    names = re.search(r'export type DependencyRowName = (.+);', text)
+    assert names and "'alpha'" in names.group(1) and "'beta'" in names.group(1), text
+    assert 'export type DependencyRows = Partial<Record<DependencyRowName, DependencyRow>>;' in text
+    models_map = re.search(r'const _DEP_ROW_MODELS: Record<string, string> = (\{.*\});', text)
+    assert models_map, text
+    import json
+    mapping = json.loads(models_map.group(1))
+    assert mapping['alpha'] == 'alpha' and mapping['beta'] == 'beta', mapping
+    # every mapped model has its column set, so the runtime knows the protected columns
+    for model in set(mapping.values()):
+        assert re.search(rf'\n  {model}: \{{ scalars:', text), model
+
+
+def test_helper_without_dependencies_never_calls_the_hook(models):
+    text = _helper(_schema(models), 'alpha')
+    assert "_afterDeps('dependencies'" not in text
+    assert "_afterDeps('record'" not in text
+    assert 'export type DependencyRowName = never;' in text
+
+
+def test_record_hook_runs_only_with_rows_made_for_the_record(models):
+    """populate<Entity>Data calls the hook per record only when it makes rows for that record;
+    the shared rows already went through it in populate<Entity>Dependencies()."""
+    text = _helper(_schema(models))
+    data_fn = _function(text, 'populatePlacementData')
+    calls = re.findall(r"await _afterDeps\('record', \{ (.+) \}\);", data_fn)
+    item_vars = re.findall(r'const (\w+)Item = await prisma\.(?!placement)\w+\.create', data_fn)
+    if item_vars:
+        assert calls, data_fn
+        for var in item_vars:
+            assert f'{var}: {var}Item' in calls[0], (calls, item_vars)
+        assert data_fn.index("_afterDeps('record'") < data_fn.index('prisma.placement.create(')
+    else:
+        assert not calls, data_fn
 
 
 def test_helper_exports_the_key_type_listing_every_dependency(models):

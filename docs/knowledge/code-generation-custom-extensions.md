@@ -40,7 +40,7 @@ interfaces above (`record` is the Web `src`, `permissions`, plus `reload`; a fie
 | Entity-level custom component | `components/{entity}/{ComponentName}.tsx` | Add a custom widget to the list, view, or edit page |
 | Native mobile counterpart | `mobile/components/{entity}/custom/...` | Draw the same component or field natively in the Expo app (stub renders nothing) |
 | Server-side service validation | `lib/{entity}/service_validation_custom.ts` | Pre-write validation inside DB transactions |
-| Test-helper dependency values | `cypress/support/{entity}/helper_custom.ts` | Hand-written column values for the dependency rows a generated test helper creates |
+| Test-helper dependency values | `cypress/support/{entity}/helper_custom.ts` | Hand-written column values for the dependency rows a generated test helper creates, and relations among them (`afterDependencies()`) |
 
 `components/{entity}/form_validation.ts` is generated output, not an extension point: see section 3.
 
@@ -479,6 +479,55 @@ export function dependencyValues(
 ```
 
 The fixture entity `hook_slot` in `code_generator/tests/fixtures/child_datagrid_e2e_gate/` exercises this (`custom_helper/hook_slot.ts`, spec `helper_custom_dependency_values.cy.ts`).
+
+### Relations among the dependency rows: `afterDependencies()`
+
+`dependencyValues()` sets plain columns only. A rule that depends on how the test rows relate to each
+other (a many-to-many link between two dependency rows, or an extra row they need) is written in the
+second hook of the same file (Issue #1495):
+
+```ts
+import type { prisma } from '../db-helpers';
+import type { DependencyRows } from './helper';
+
+export async function afterDependencies(
+  scope: 'dependencies' | 'record',
+  rows: DependencyRows,
+  db: typeof prisma,
+): Promise<void>;
+```
+
+- `helper.ts` calls it with `scope: 'dependencies'` at the end of `populate<Entity>Dependencies()`, with every
+  row it returns, keyed by the name the specs use (`deps.<name>`: `acPlan`, `acVersion`, the second instance
+  `acVersion2`, an alias such as `role`). `DependencyRows` is `Partial<Record<DependencyRowName, ...>>`, and
+  `helper.ts` exports the union of the names, so a mistyped name fails the type check.
+- In `populate<Entity>Data()` / `populate<Entity>FullData()` it calls the hook with `scope: 'record'` before each
+  record is written, when the helper makes rows for that record (a fresh row of the primary foreign key, a
+  one-to-one target, a source-side row): `rows` holds those rows and the shared `deps`. An entity whose records
+  only reuse the shared rows gets no `'record'` call; they already went through the `'dependencies'` call.
+- The hook may create rows and connect many-to-many relations (`db.<model>.update({ data: { <relation>: { connect: [...] } } })`).
+  The same row can arrive in more than one call, so make it idempotent (`connect` is).
+- It may not change the foreign-key or system columns of the rows it is given: the specs keep using them as
+  returned. `cypress/support/dependency-values.ts` (`afterDependencyRows`) reads each row before and after the
+  hook and throws, naming the row and the column, when one of those columns changed or the row was deleted.
+  `updated_at` is not compared, because connecting a relation through an update moves it. A user row is not
+  re-read.
+- The stub does nothing. A `helper_custom.ts` written before the hook existed does not export it: `helper.ts`
+  imports the file as a namespace and reads the export with `Reflect.get`, so such a file keeps compiling and
+  the generated behavior is unchanged.
+
+```ts
+// prj/cypress/support/ac_run/helper_custom.ts: the parameter set must be linked to the version
+export async function afterDependencies(_scope: 'dependencies' | 'record', rows: DependencyRows, db: typeof prisma) {
+  if (!rows.acParam || !rows.acVersion) return;
+  await db.ac_param.update({
+    where: { id: rows.acParam.id },
+    data: { ac_versions: { connect: [{ id: rows.acVersion.id }] } },
+  });
+}
+```
+
+`test/cypress-support/dependency-values.test.ts` covers the checks.
 
 ### Entities with `x-exclusive-parents`
 

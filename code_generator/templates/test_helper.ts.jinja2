@@ -1,3 +1,25 @@
+{% macro record_rows_hook(with_deps) %}
+{% set _row_entries = [] %}
+{% if primary_fk_dep and not primary_fk_dep.is_user_account %}
+{% set _ = _row_entries.append(primary_fk_dep.var_name ~ ': ' ~ primary_fk_dep.var_name ~ 'Item') %}
+{% for nested in primary_fk_dep.nested_fk_deps %}
+{% set _ = _row_entries.append(nested.dep_var_name ~ ': ' ~ nested.dep_var_name ~ 'Fresh') %}
+{% endfor %}
+{% endif %}
+{% for oto in extra_oto_fk_deps %}
+{% set _ = _row_entries.append(oto.var_name ~ ': ' ~ oto.var_name ~ 'Item') %}
+{% endfor %}
+{% for src in fresh_source_deps %}
+{% set _ = _row_entries.append(src.var_name ~ ': ' ~ src.var_name ~ 'Fresh') %}
+{% endfor %}
+{% if _row_entries %}
+    // Hand-written relations among the rows this record uses (helper_custom.ts afterDependencies()).
+{% if with_deps %}
+    // The shared rows in `deps` already went through it in populate{{ pascal }}Dependencies().
+{% endif %}
+    await _afterDeps('record', { {% if with_deps %}...deps{% if _row_entries %}, {% endif %}{% endif %}{{ _row_entries | join(', ') }} });
+{% endif %}
+{% endmacro %}
 {% macro fresh_source_rows(sources) %}
 {% for src in sources %}
     // {{ src.target }} ({{ src.var_name }}) shares its target with another foreign key: create it
@@ -31,8 +53,14 @@
 // AUTO-GENERATED - DO NOT EDIT
 import { prisma{% if has_approvable %}, ALL_ENTITIES, createKeyedUser{% endif %} } from '../db-helpers';
 import { TEST_CREDENTIALS } from '../test-credentials';
-import { dependencyData, dependencyLookup } from '../dependency-values';
-import { dependencyValues } from './helper_custom';
+import {
+  afterDependencyRows,
+  dependencyData,
+  dependencyLookup,
+  type AfterDependenciesHook,
+  type DependencyRow,
+} from '../dependency-values';
+import * as _helperCustom from './helper_custom';
 {% if needs_format_label_value %}
 import { formatLabelValue } from '@/lib/_format';
 {% endif %}
@@ -52,9 +80,17 @@ const _DEP_COLUMNS = {
 {% endfor %}
 };
 const _dep = (key: DependencyKey, model: string, defaults: Record<string, unknown>) =>
-  dependencyData(dependencyValues, _DEP_COLUMNS, key, model, defaults) as any;
+  dependencyData(_helperCustom.dependencyValues, _DEP_COLUMNS, key, model, defaults) as any;
 const _depWhere = (key: DependencyKey, model: string, where: Record<string, unknown>) =>
-  dependencyLookup(dependencyValues, _DEP_COLUMNS, key, model, where) as any;
+  dependencyLookup(_helperCustom.dependencyValues, _DEP_COLUMNS, key, model, where) as any;
+// The rows afterDependencies() receives, by the name the specs use (deps.<name>), and their models.
+export type DependencyRowName = {{ dependency_row_names_ts }};
+export type DependencyRows = Partial<Record<DependencyRowName, DependencyRow>>;
+const _DEP_ROW_MODELS: Record<string, string> = {{ dependency_row_models_ts }};
+// Optional: a helper_custom.ts generated before afterDependencies() existed does not export it.
+const _afterDependencies = Reflect.get(_helperCustom, 'afterDependencies') as AfterDependenciesHook | undefined;
+const _afterDeps = (scope: 'dependencies' | 'record', rows: Record<string, unknown>) =>
+  afterDependencyRows(_afterDependencies, prisma, _DEP_COLUMNS, _DEP_ROW_MODELS, scope, rows);
 
 async function getTestUser() {
   const testUser = await prisma.user.findUnique({
@@ -355,7 +391,9 @@ export async function populate{{ pascal }}Dependencies() {
   const {{ dep.var_name }} = {{ dep.var_name }}Record;
 {% endif %}
 {% endfor %}
-  return JSON.parse(JSON.stringify({ ...baseDeps, {{ self_ref_deps | map(attribute='var_name') | join(', ') }} }));
+  const _rows = { ...baseDeps, {{ self_ref_deps | map(attribute='var_name') | join(', ') }} };
+  await _afterDeps('dependencies', _rows);
+  return JSON.parse(JSON.stringify(_rows));
 }
 {% else %}
 export async function populate{{ pascal }}Dependencies() {
@@ -591,7 +629,9 @@ export async function populate{{ pascal }}Dependencies() {
   });
 {% endif %}
 {% endif %}
-  return { {{ deps_return }} };
+  const _rows = { {{ deps_return }} };
+  await _afterDeps('dependencies', _rows);
+  return _rows;
 {% endif %}
 }
 {% endif %}
@@ -710,7 +750,7 @@ export async function populate{{ pascal }}Data(length: number) {
 {{ fresh_source_rows(fresh_source_deps) }}{% for fk in internal_fk_deps %}
     const {{ fk.var_name }}Item = await prisma.{{ fk.target }}.create({ data: {{ fk.create_data }} });
 {% endfor %}
-    const record = await prisma.{{ model_name }}.create({
+{{ record_rows_hook(needs_deps_in_populate) }}    const record = await prisma.{{ model_name }}.create({
       data: {
 {% for fk in internal_fk_deps %}
         {{ fk.prop_name }}: {{ fk.var_name }}Item.id,
@@ -947,7 +987,7 @@ export async function populate{{ pascal }}FullData(length: number) {
 {{ fresh_source_rows(fresh_source_deps) }}{% for fk in internal_fk_deps %}
     const {{ fk.var_name }}Item = await prisma.{{ fk.target }}.create({ data: {{ fk.create_data }} });
 {% endfor %}
-    const record = await prisma.{{ model_name }}.create({
+{{ record_rows_hook(needs_deps_in_populate_full) }}    const record = await prisma.{{ model_name }}.create({
       data: {
 {% for fk in internal_fk_deps %}
         {{ fk.prop_name }}: {{ fk.var_name }}Item.id,

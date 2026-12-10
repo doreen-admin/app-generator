@@ -5,6 +5,12 @@ and this project adheres to Semantic Versioning (https://semver.org/).
 
 ## [Unreleased]
 ### Added
+- **`helper_custom.ts` can add relations among the generated test rows** (Issue #1495): a new optional
+  `afterDependencies(scope, rows, db)` export is called with the dependency rows a generated test helper made
+  (`populate<Entity>Dependencies()`, and per record in `populate<Entity>Data()` / `FullData()`), so a consumer
+  can connect a many-to-many link or create a row its rules need. A changed foreign-key or system column of a
+  given row fails the helper. Existing `helper_custom.ts` files without the export keep working. See
+  `docs/knowledge/code-generation-custom-extensions.md` §5.
 - **A list sorts and filters a relation column labelled by a dotted path** (`labelField: test_plan.name`, Issue #1459)
   or by several parts matched word by word (`[test_plan.name, captured_at]`, Issue #1464), in the list panel, the REST
   list API and the dashboard widget filters. See `docs/knowledge/list-search-panel.md` and
