@@ -185,8 +185,8 @@ def test_spec_expects_the_label_of_the_row_the_helper_made(models):
     text = _spec(_schema(models))
     # The view-page check reads the label of the row the helper created (Issue #1486),
     # so each foreign key expects its own dependency row.
-    assert "cy.checkField('Placement', deps.placement.name);" in text
-    assert "cy.checkField('Source Placement', deps.sourcePlacement.name);" in text
+    assert "cy.checkRelationField('Placement', deps.placement.name);" in text
+    assert "cy.checkRelationField('Source Placement', deps.sourcePlacement.name);" in text
 
 
 def test_edit_step_selects_the_row_created_for_the_record(models):
@@ -198,7 +198,7 @@ def test_edit_step_selects_the_row_created_for_the_record(models):
 def test_spec_without_a_pair_is_unchanged(models):
     text = _spec(_schema(models, with_pair=False))
     assert 'sourceDeps' not in text
-    assert "cy.checkField('Placement', deps.placement.name);" in text
+    assert "cy.checkRelationField('Placement', deps.placement.name);" in text
 
 
 class TestVarySiblingKey:
@@ -282,8 +282,8 @@ def test_string_key_sibling_fk_expects_the_suffixed_label_of_its_row(string_key_
     helper_args = _args_for(string_key_schema, 'agent_link')
     helper = _env().get_template('test_helper.ts.jinja2').render(**helper_context(*helper_args))
     assert "agent_code: 'Test Agent Code A 2'" in helper
-    assert "cy.checkField('Parent Agent', deps.parentAgent.name);" in spec
-    assert "cy.checkField('Agent', deps.agent.name);" in spec
+    assert "cy.checkRelationField('Parent Agent', deps.parentAgent.name);" in spec
+    assert "cy.checkRelationField('Agent', deps.agent.name);" in spec
 
 
 def _args_for(schema: dict, entity: str):

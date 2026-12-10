@@ -127,7 +127,7 @@ def _has(text: str, column: str) -> bool:
 
 
 def _label(text: str, label: str) -> bool:
-    return f"selectAutocomplete('{label}'" in text
+    return f"pickRelation('{label}'" in text
 
 
 def _api_ctx(schema):

@@ -11,6 +11,12 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   can connect a many-to-many link or create a row its rules need. A changed foreign-key or system column of a
   given row fails the helper. Existing `helper_custom.ts` files without the export keep working. See
   `docs/knowledge/code-generation-custom-extensions.md` §5.
+- **The generated UI spec fills `x-autocomplete-context` fields first and picks from what a picker shows**
+  (Issue #1494): every foreign-key picker of a form is filled with the new `cy.pickRelation`, which chooses the
+  prepared row when it is offered and otherwise an option the picker shows (narrowed by the target's
+  `autocomplete_filter.ts`); the view page checks the chosen label (`cy.checkRelationField`). Fields named by a
+  picker's `x-autocomplete-context` are filled before it. See `docs/knowledge/x-autocomplete-context.md`
+  ("The generated UI spec").
 - **A list sorts and filters a relation column labelled by a dotted path** (`labelField: test_plan.name`, Issue #1459)
   or by several parts matched word by word (`[test_plan.name, captured_at]`, Issue #1464), in the list panel, the REST
   list API and the dashboard widget filters. See `docs/knowledge/list-search-panel.md` and

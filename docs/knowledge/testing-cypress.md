@@ -244,6 +244,23 @@ export function getDataGridRowCount() {
 Cypress retries the entire chain automatically. Pairing with `.should('eq', N)` is
 correct — Cypress will retry until the count matches or the assertion times out.
 
+### `pickRelation`, `checkRelationField`, `pickedRelationLabel`
+
+The generated UI spec fills every foreign-key picker of a form with `cy.pickRelation(label, searchText,
+optionText?)` and checks it on the view page with `cy.checkRelationField(label, expected)` (Issue #1494):
+
+- `pickRelation` types `searchText` and clicks `optionText` (default `searchText`, exact match after
+  collapsing whitespace) when the picker offers it, like `cy.selectAutocomplete`. When the list has settled
+  without it (at least 1.5 s after typing, no `CircularProgress` in the field, the same options on two polls
+  250 ms apart; at most the command timeout), it clears the text and clicks the first option shown for an
+  empty query, and logs that it did. No option at all fails with a message naming the field, the
+  target's `autocomplete_filter.ts`, the context fields and the populate helper.
+- The chosen label is kept per test (cleared in a global `beforeEach` in `cypress/support/commands.ts`).
+  `checkRelationField` expects it, or `expected` when the test did not pick the field (a value the populate
+  helper wrote). `pickedRelationLabel(label, fallback)` yields the same value for a hand-written assertion.
+- `cy.selectAutocomplete` is unchanged and still used for enums and for the fields whose label is asserted
+  elsewhere at a fixed value (see [x-autocomplete-context.md](x-autocomplete-context.md#the-generated-ui-spec)).
+
 ### `fillDateTime`, `fillDate`, `fillTime`
 
 **Corrected 2026-09-12 (`components/_standard/DateTimeWrapper.tsx` and `cypress/support/commands.ts`,

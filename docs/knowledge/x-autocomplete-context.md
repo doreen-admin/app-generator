@@ -82,6 +82,37 @@ The stub returns `{}`. The same function serves the web picker and the REST rout
 identical on both. The list API has its own, separate `list_filter.ts`; see
 [relation-picker-rest-route.md](relation-picker-rest-route.md#why-not-the-list-api) for how the two differ.
 
+## The generated UI spec
+
+The generated create, edit and required-field tests (`cypress/e2e/{entity}.cy.ts`) follow the key
+(Issue #1494):
+
+- **Fill order.** A form fill puts every field a picker's key names before that picker, transitively
+  (plan, then version, then parameter set), whatever the declaration order; fields the key does not
+  involve keep the form order. In a cycle (A names B, B names A) the member met first in form order is
+  filled last. The minimal create (2.1) and the required-field tests (5.x) also fill an *optional* field
+  a required picker names, so the picker searches with its context; 5.1 never refills the field it leaves
+  out on purpose. The view-page checks still cover the required fields only.
+- **Choose from what the picker shows.** Every foreign-key picker of the form (with or without the key:
+  any target's `autocomplete_filter.ts` can narrow its picker) is filled with `cy.pickRelation(label,
+  searchText, optionText)`. It types the prepared row's label and chooses it when the picker offers it,
+  exactly as before. When the list has settled without it (at least 1.5 s after typing, no search
+  running, the same options on two polls; at most the command timeout), it clears the text and chooses
+  the first option the picker shows for an empty query; it fails with `pickRelation: no option offered for "<label>"` naming the
+  filter, the context fields and the populate helper when there is none. The chosen label is remembered
+  for the test, and the view-page check `cy.checkRelationField(label, expected)` expects it. The spec
+  therefore no longer fails when the prepared label is not what the picker draws (the Cypress log
+  names the fallback); the view-page check still compares the picker's label with the view's.
+- The populate helper must create context and dependent rows that belong together (the version of the
+  plan it created). It does so when the rows share a foreign key; a relation it cannot create (a
+  many-to-many link) is added in `helper_custom.ts` `afterDependencies()`
+  ([code-generation-custom-extensions.md](code-generation-custom-extensions.md#relations-among-the-dependency-rows-afterdependencies)).
+
+Not covered yet (the label fixed at generation time is still expected; tracked in Issue #1496):
+the list-row lookups and the 3.3 edit of an entity whose *primary display field* is a foreign key, the
+foreign-key cells of an embedded child DataGrid, and the add dialogs of list children. The mobile UI
+spec fills no form.
+
 ## Validation
 
 `validate.py` checks the key on every FK property whose `x-relationship` type is `many-to-one`,
@@ -122,6 +153,9 @@ Adding `x-splittable: {quantityField: quantity, perPartRequired: [assignee_id]}`
   `TestContextFilteredAutocompleteInitialOptions`): a narrowed field refetches through its own search
   action on mount and when the context changes, still seeds from the page-load fetch, sets
   `uses_use_effect` only when a context field exists, and leaves an unfiltered relation unchanged.
+- `code_generator/tests/test_autocomplete_context_ui_spec.py`: the generated spec's fill order (chain
+  declared in reverse, optional context field of a required picker, cycle) and the `cy.pickRelation` /
+  `cy.checkRelationField` commands.
 - The validation rejections above have no dedicated test.
 
 ## See also
