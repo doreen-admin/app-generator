@@ -1070,6 +1070,36 @@ exclusion list, the `?redirect=` return-to-original-page mechanism, and
 its open-redirect defense — see
 `docs/knowledge/unauthenticated-page-redirect.md`.
 
+### The client session (`useSession()`) starts from the server
+
+Every `auth()` resolution, including `GET /api/auth/session`, runs the
+`jwt()` callback's user and `web_session` lookup (one DB round trip). A
+`SessionProvider` given no `session` prop fetches that endpoint on every page
+load and again whenever the tab becomes visible. To avoid both:
+
+- The root layout (`app/[locale]/layout.tsx`) reads the session with
+  `getSessionForClientProvider()` (`lib/authz.ts`), which shares the
+  request's `auth()` call with `getSessionUserId()`, and passes it to
+  `Providers` (`app/[locale]/providers.tsx`), which hands it to
+  `<SessionProvider session={...}>`. The object is the one
+  `/api/auth/session` already returns to the browser, so nothing new is
+  disclosed. `session` is a required prop of `Providers`, so a caller cannot
+  silently fall back to fetching.
+- `refetchOnWindowFocus={false}`. Sign-in and sign-out in another tab still
+  reach the tab through next-auth's broadcast channel, and `signIn()` /
+  `update()` refresh the client session themselves. A session that expires
+  or is revoked while the tab is hidden stays shown as signed in until the
+  next navigation, which `proxy.ts` then redirects to `/login`. The client
+  session only drives display (header, sidebar); access is decided on the
+  server on every request.
+
+`SessionProvider` reads the `session` prop only on mount, and the layout does
+not re-render on client navigation, so flows that change the session use a
+full navigation (`window.location`, the login and MFA challenge pages) or
+next-auth's `signIn()` / `update()`, which refetch. Keep it that way for a
+new flow. `app/[locale]/providers.test.tsx` checks that neither page load
+nor focus requests `/api/auth/session`.
+
 ---
 
 ## Why `user.password` is nullable

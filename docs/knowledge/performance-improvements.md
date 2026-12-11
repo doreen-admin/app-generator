@@ -547,3 +547,4 @@ option must never appear without a relation to fold.
 | Remove `revalidatePath` from upsert (kept on delete — same-route redirect) | `actions.ts` | Eliminates double `getAllEntities` on save |
 | Remove `router.refresh()` from `handleBack` | `FormUpsert.tsx` | Eliminates extra `getDetail` on back navigation |
 | `findMany`+`count` via `Promise.all` (not `$transaction`) | `getters.ts` (list pagination) | Avoids batch-transaction `maxWait` P2028 under concurrent load |
+| Server session passed to `SessionProvider`, no focus refetch | `app/[locale]/layout.tsx`, `providers.tsx` | No `/api/auth/session` request (and its `jwt()` DB lookup) per page load or tab focus; see `authentication.md` "The client session" |

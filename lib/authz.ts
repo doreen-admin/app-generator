@@ -29,6 +29,20 @@ const getCookieSessionUserId = cache(async function getCookieSessionUserId(): Pr
 });
 
 /**
+ * The cookie session as Auth.js resolves it, for the root layout to hand to the
+ * client `SessionProvider` (app/[locale]/providers.tsx). It is the same object
+ * `GET /api/auth/session` returns to the browser, so passing it discloses
+ * nothing new; passing it means the browser does not request that endpoint on
+ * every page load, each of which runs the jwt() callback's user/session lookup
+ * (auth.ts). Shares this request's `auth()` call with getSessionUserId(). Not
+ * for authorization: use getSessionUserId(), which also honours required MFA
+ * enrolment (Issue #1281) and `runAsActor()`.
+ */
+export async function getSessionForClientProvider() {
+  return getCookieSession();
+}
+
+/**
  * The session user for the MFA settings page and its Server Actions only. Unlike
  * getSessionUserId(), it also answers for a session restricted by required MFA
  * enrolment (Issue #1281), so that user can enrol. Never use it elsewhere.

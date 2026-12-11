@@ -23,7 +23,7 @@ function renderFilter(locale: string, kind: 'date' | 'dateTime', applyValue = vi
     kind,
   } as unknown as GridFilterInputValueProps & { kind: 'date' | 'dateTime' };
   render(
-    <Providers>
+    <Providers session={null}>
       <DataGridDateFilterInput {...props} />
     </Providers>,
   );
