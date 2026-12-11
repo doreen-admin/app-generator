@@ -227,6 +227,159 @@ Cypress.Commands.add('selectAutocomplete', (label: string, searchText: string, o
   });
 });
 
+// ---------------------------------------------------------------------------
+// Relation pickers: choose from what the picker shows (Issue #1494)
+// ---------------------------------------------------------------------------
+
+/**
+ * Labels chosen by cy.pickRelation in the current test, keyed by the field's
+ * normalized label. cy.checkRelationField reads it, so a view-page check
+ * expects the option that was actually chosen. Cleared before every test
+ * (beforeEach below), so a test that checks a field it never picked expects
+ * the value its populate helper wrote.
+ */
+const pickedRelationLabels = new Map<string, string>();
+
+beforeEach(() => {
+  pickedRelationLabels.clear();
+});
+
+const RELATION_OPTION_SELECTOR = '[role="listbox"] [role="option"], .MuiAutocomplete-popper li';
+const collapseOptionText = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+function shownRelationOptions(doc: Document): string[] {
+  return Cypress.$(doc.body)
+    .find(RELATION_OPTION_SELECTOR)
+    .toArray()
+    .map((el) => collapseOptionText(el.textContent ?? ''))
+    .filter((text) => text !== '');
+}
+
+function relationPickerLoading(label: string, doc: Document): boolean {
+  // EntityAutocomplete draws a CircularProgress in the input while a search runs.
+  const normalizedTarget = normalizeLabelText(label);
+  return Cypress.$(doc.body)
+    .find('label')
+    .toArray()
+    .filter((el) => !!el.closest('form') && normalizeLabelText(el.textContent ?? '') === normalizedTarget)
+    .some((el) => {
+      const root = el.closest('.MuiAutocomplete-root');
+      return !!root && root.querySelector('.MuiCircularProgress-root') !== null;
+    });
+}
+
+/**
+ * Wait until the open picker shows `wanted` (resolves true) or its list has
+ * settled without it (resolves false): at least `settleMs` since typing, no
+ * search running, and the same options on two polls in a row. Never waits
+ * longer than the command timeout, so a picker that offers the option behaves
+ * as cy.selectAutocomplete did.
+ */
+function waitForRelationOption(
+  label: string,
+  wanted: string | null,
+  settleMs: number,
+): Cypress.Chainable<boolean> {
+  // The clock starts at the first poll, which runs after the commands queued before it.
+  let started: number | null = null;
+  const timeout = Cypress.config('defaultCommandTimeout');
+  let previous: string | null = null;
+  const poll = (): Cypress.Chainable<boolean> =>
+    cy.document({ log: false }).then((doc) => {
+      if (started === null) started = Date.now();
+      const shown = shownRelationOptions(doc);
+      if (wanted !== null && shown.includes(wanted)) return cy.wrap(true, { log: false });
+      const elapsed = Date.now() - started;
+      const snapshot = JSON.stringify(shown);
+      const settled = elapsed >= settleMs && !relationPickerLoading(label, doc) && snapshot === previous;
+      if (settled || elapsed >= timeout) return cy.wrap(false, { log: false });
+      previous = snapshot;
+      return cy.wait(250, { log: false }).then(poll);
+    });
+  return poll();
+}
+
+function clickRelationOption(text: string) {
+  cy.document({ log: false }).then((doc) => {
+    cy.wrap(doc.body)
+      .find(RELATION_OPTION_SELECTOR)
+      .filter((_, el) => collapseOptionText(el.textContent ?? '') === text)
+      .first()
+      .click();
+  });
+}
+
+/**
+ * Choose a foreign-key value from the options the picker shows.
+ *
+ * Types `searchText` and chooses `optionText` (default `searchText`) when the
+ * picker offers it, exactly like cy.selectAutocomplete: this is the record the
+ * generated test prepared for this field. When the picker does not offer it,
+ * because the target's autocomplete_filter.ts narrowed it away (for example by
+ * an x-autocomplete-context field), the command clears the text and chooses the
+ * first option the picker shows for an empty query. It fails with a message
+ * naming the field when the picker offers nothing.
+ *
+ * The chosen label is remembered for the rest of the test; cy.checkRelationField
+ * expects it.
+ */
+Cypress.Commands.add('pickRelation', (label: string, searchText: string, optionText?: string) => {
+  const preferred = collapseOptionText(optionText ?? searchText);
+  getAutocompleteInput(label).then(($input) => {
+    cy.wrap($input).click({ force: true });
+  });
+  getAutocompleteInput(label).then(($input) => {
+    cy.wrap($input).type('{selectall}' + searchText, { force: true });
+  });
+  // EntityAutocomplete searches 250 ms after the last keystroke; give the search time to start.
+  waitForRelationOption(label, preferred, 1500).then((found) => {
+    if (found) {
+      clickRelationOption(preferred);
+      pickedRelationLabels.set(normalizeLabelText(label), preferred);
+      return;
+    }
+    Cypress.log({
+      name: 'pickRelation',
+      message: `"${preferred}" is not offered for ${label}; choosing from the options shown`,
+    });
+    getAutocompleteInput(label).then(($input) => {
+      cy.wrap($input).type('{selectall}{backspace}', { force: true });
+    });
+    waitForRelationOption(label, null, 750).then(() => {
+      cy.document({ log: false }).then((doc) => {
+        const shown = shownRelationOptions(doc);
+        if (shown.length === 0) {
+          throw new Error(
+            `pickRelation: no option offered for "${label}" (wanted "${preferred}"). ` +
+              "Check the target's autocomplete_filter.ts, the x-autocomplete-context fields filled before it, " +
+              "and the rows the populate helper (helper_custom.ts) creates.",
+          );
+        }
+        clickRelationOption(shown[0]);
+        pickedRelationLabels.set(normalizeLabelText(label), shown[0]);
+      });
+    });
+  });
+});
+
+/**
+ * Like cy.checkField, for a foreign-key field: expects the label cy.pickRelation
+ * chose for this field in the current test, or `expectedValue` when the test did
+ * not pick it.
+ */
+Cypress.Commands.add('checkRelationField', (label: string, expectedValue: string) => {
+  const expected = pickedRelationLabels.get(normalizeLabelText(label)) ?? expectedValue;
+  cy.checkField(label, expected);
+});
+
+/**
+ * The label cy.pickRelation chose for `label` in the current test, or `fallback`
+ * when the test did not pick it.
+ */
+Cypress.Commands.add('pickedRelationLabel', (label: string, fallback: string) => {
+  return cy.wrap(pickedRelationLabels.get(normalizeLabelText(label)) ?? fallback, { log: false });
+});
+
 /**
  * Clear MUI Autocomplete selection
  */
@@ -426,6 +579,9 @@ declare global {
       clearAndFillField(label: string, value: string): Chainable<void>;
       clearField(label: string): Chainable<void>;
       selectAutocomplete(label: string, searchText: string, optionText?: string): Chainable<void>;
+      pickRelation(label: string, searchText: string, optionText?: string): Chainable<void>;
+      checkRelationField(label: string, expectedValue: string): Chainable<void>;
+      pickedRelationLabel(label: string, fallback: string): Chainable<string>;
       clearAutocomplete(label: string): Chainable<void>;
       setCheckbox(label: string, checked: boolean): Chainable<void>;
       fillDateTime(label: string, dateString: string): Chainable<void>;

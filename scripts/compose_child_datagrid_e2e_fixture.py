@@ -16,6 +16,8 @@ copy it is pointed at and never on the repository's own schema files:
     before generate-code so the write-once test-helper hook stub is not written over it, and
   * lib/<entity>/virtual_resolvers.ts <- custom_virtual_resolvers/<entity>.ts, placed
     before generate-code so the write-once virtual-column resolver stub is not written over it, and
+  * lib/<entity>/autocomplete_filter.ts <- custom_autocomplete_filter/<entity>.ts, placed
+    before generate-code so the write-once picker filter stub is not written over it, and
   * components/<entity>/<file>.tsx <- custom_components/<entity>/<file>.tsx, the hand-written
     components an `x-custom-component` names (never written by generate-code), and
   * lib/scheduled-tasks/<task_id>/service_scheduled_handler.ts <- scheduled_task_handlers/<task_id>.ts,
@@ -119,6 +121,14 @@ def compose_custom_virtual_resolvers(fixture_dir: Path, app_dir: Path) -> None:
         target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
 
 
+def compose_custom_autocomplete_filters(fixture_dir: Path, app_dir: Path) -> None:
+    # Optional, like compose_custom_validation.
+    for source in sorted((fixture_dir / "custom_autocomplete_filter").glob("*.ts")):
+        target = app_dir / "lib" / source.stem / "autocomplete_filter.ts"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def compose_custom_components(fixture_dir: Path, app_dir: Path) -> None:
     # Optional: custom_components/<entity>/<file>.tsx is a hand-written component an
     # `x-custom-component` names (components/<entity>/<file>.tsx). generate-code imports it
@@ -149,6 +159,7 @@ def main(argv: list[str]) -> int:
     compose_custom_validation(fixture_dir, app_dir)
     compose_custom_helper(fixture_dir, app_dir)
     compose_custom_virtual_resolvers(fixture_dir, app_dir)
+    compose_custom_autocomplete_filters(fixture_dir, app_dir)
     compose_scheduled_task_handlers(fixture_dir, app_dir)
     compose_custom_components(fixture_dir, app_dir)
     return 0

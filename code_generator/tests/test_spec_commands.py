@@ -44,20 +44,20 @@ class TestGenAssertCommandsSelfRefFK:
         fields = [_fk_field('parent_id', 'procedure', 'Parent')]
         fk_dep_vars = {'parent_id': 'parent'}
         cmds = gen_assert_commands(fields, 'Procedure', '  ', fk_dep_vars)
-        assert cmds == ["  cy.checkField('Parent', deps.parent.name);"]
+        assert cmds == ["  cy.checkRelationField('Parent', deps.parent.name);"]
 
     def test_self_ref_fk_without_dep_vars_falls_back_to_entity_title(self):
         fields = [_fk_field('parent_id', 'procedure', 'Parent')]
         cmds = gen_assert_commands(fields, 'Procedure', '  ', fk_dep_vars=None)
         # fallback: to_title_case(dep_target) = 'Procedure'
-        assert cmds == ["  cy.checkField('Parent', 'Test Procedure A');"]
+        assert cmds == ["  cy.checkRelationField('Parent', 'Test Procedure A');"]
 
     def test_assignee_fk_uses_prop_stem_title(self):
         """assignee_id → user_account, but dep var is 'assignee' → 'Test Assignee A'."""
         fields = [_fk_field('assignee_id', 'user_account', 'Assignee')]
         fk_dep_vars = {'assignee_id': 'assignee'}
         cmds = gen_assert_commands(fields, 'Procedure', '  ', fk_dep_vars)
-        assert cmds == ["  cy.checkField('Assignee', deps.assignee.name);"]
+        assert cmds == ["  cy.checkRelationField('Assignee', deps.assignee.name);"]
 
 
 class TestGenAssertCommandsNormalFK:
@@ -67,17 +67,17 @@ class TestGenAssertCommandsNormalFK:
         fields = [_fk_field('product_id', 'product', 'Product')]
         fk_dep_vars = {'product_id': 'product'}
         cmds = gen_assert_commands(fields, 'Order', '  ', fk_dep_vars)
-        assert cmds == ["  cy.checkField('Product', deps.product.name);"]
+        assert cmds == ["  cy.checkRelationField('Product', deps.product.name);"]
 
     def test_normal_fk_without_dep_vars_uses_target_title(self):
         fields = [_fk_field('product_id', 'product', 'Product')]
         cmds = gen_assert_commands(fields, 'Order', '  ')
-        assert cmds == ["  cy.checkField('Product', 'Test Product A');"]
+        assert cmds == ["  cy.checkRelationField('Product', 'Test Product A');"]
 
     def test_snake_case_target_titlecased(self):
         fields = [_fk_field('feature_story_id', 'feature_story', 'Feature Story')]
         cmds = gen_assert_commands(fields, 'Task', '  ')
-        assert cmds == ["  cy.checkField('Feature Story', 'Test Feature Story A');"]
+        assert cmds == ["  cy.checkRelationField('Feature Story', 'Test Feature Story A');"]
 
     def test_text_field_is_unaffected(self):
         fields = [_text_field('name', 'Name')]
@@ -97,14 +97,14 @@ class TestGenAssertCommandsNormalFK:
                  'dep_label_field': ['version_no', 'title']}
         cmds = gen_assert_commands([field], 'Test Case Run', '  ',
                                    {'test_case_version_id': 'testCaseVersion'}, schema=schema)
-        assert cmds == ["  cy.checkField('Test Case Version', deps.testCaseVersion.name);"]
+        assert cmds == ["  cy.checkRelationField('Test Case Version', deps.testCaseVersion.name);"]
 
     def test_fk_labelled_by_row_id_expects_the_dependency_value(self):
         # A database-generated id cannot match a fixed title, so the assertion
         # uses the same value the autocomplete was filled with.
         field = {**_fk_field('step_id', 'step', 'Step'), 'dep_label_field': 'id'}
         cmds = gen_assert_commands([field], 'Step Version', '  ', {'step_id': 'step'})
-        assert cmds == ["  cy.checkField('Step', deps.step.name);"]
+        assert cmds == ["  cy.checkRelationField('Step', deps.step.name);"]
 
 
 # ---------------------------------------------------------------------------
@@ -162,8 +162,8 @@ class TestGenAssertCommandsSecondFKToSameTarget:
         fk_dep_vars = {'parameter_id': 'parameter', 'source_parameter_id': 'sourceParameter'}
         cmds = gen_assert_commands(fields, 'Step Argument', '', fk_dep_vars, schema=self._schema())
         assert cmds == [
-            "cy.checkField('Parameter', deps.parameter.name);",
-            "cy.checkField('Source Parameter', deps.sourceParameter.name);",
+            "cy.checkRelationField('Parameter', deps.parameter.name);",
+            "cy.checkRelationField('Source Parameter', deps.sourceParameter.name);",
         ]
 
     def test_single_fk_to_target_is_unchanged(self):
@@ -171,9 +171,9 @@ class TestGenAssertCommandsSecondFKToSameTarget:
         cmds = gen_assert_commands(
             fields, 'Step Argument', '', {'parameter_id': 'parameter'}, schema=self._schema()
         )
-        assert cmds == ["cy.checkField('Parameter', deps.parameter.name);"]
+        assert cmds == ["cy.checkRelationField('Parameter', deps.parameter.name);"]
 
     def test_without_dep_vars_falls_back_to_target_title(self):
         fields = [self._field('source_parameter_id', 'Source Parameter')]
         cmds = gen_assert_commands(fields, 'Step Argument', '', None, schema=self._schema())
-        assert cmds == ["cy.checkField('Source Parameter', 'Test Title A Test Parameter A');"]
+        assert cmds == ["cy.checkRelationField('Source Parameter', 'Test Title A Test Parameter A');"]

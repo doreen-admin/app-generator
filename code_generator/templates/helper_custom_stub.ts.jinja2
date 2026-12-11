@@ -28,11 +28,40 @@
 //
 // Example:
 //   if (key === 'step.step') return { ...defaults, step_type: 'composite' };
-import type { DependencyKey } from './helper';
+//
+// afterDependencies() adds what dependencyValues() cannot: relations among the
+// rows the helper made (a many-to-many link) and other rows they need. helper.ts
+// calls it with scope
+//   'dependencies'  at the end of populate<Entity>Dependencies(), with the rows
+//                   it returns (deps.<name> in the specs), and
+//   'record'        in populate<Entity>Data() / populate<Entity>FullData(), before
+//                   each record is written, with the rows that record uses.
+// The same row can arrive more than once, so make the hook idempotent (a
+// many-to-many `connect` is). It may create rows and connect relations; it may
+// not change the foreign-key or system columns of the given rows: helper.ts
+// re-reads them afterwards and throws, naming the row and the column.
+//
+// Example (a part type that may connect to itself):
+//   if (rows.partType) {
+//     await db.part_type.update({
+//       where: { id: rows.partType.id },
+//       data: { connectable_to: { connect: [{ id: rows.partType.id }] } },
+//     });
+//   }
+import type { prisma } from '../db-helpers';
+import type { DependencyKey, DependencyRows } from './helper';
 
 export function dependencyValues(
   _key: DependencyKey,
   defaults: Record<string, unknown>,
 ): Record<string, unknown> {
   return defaults;
+}
+
+export async function afterDependencies(
+  _scope: 'dependencies' | 'record',
+  _rows: DependencyRows,
+  _db: typeof prisma,
+): Promise<void> {
+  // Nothing to add: the generated rows are used as they are.
 }

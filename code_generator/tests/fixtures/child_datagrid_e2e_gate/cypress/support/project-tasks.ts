@@ -48,25 +48,26 @@ export function getProjectTasks(): Record<string, (...args: any[]) => any> {
       });
       return { orgA: orgA.id, orgB: orgB.id };
     },
-    // inline_note and inline_topic are generated with test: false, so db:grantAllPermissions does
-    // not cover them. `topicCreate: false` gives the Administrator role everything on
-    // inline_topic except create, for the example that shows the control is not offered.
+    // inline_note is generated with test: false, so db:grantAllPermissions does not cover it;
+    // inline_topic is covered (a picker target with screens of its own). The rows are upserted so
+    // this task sets them either way. `topicCreate: false` gives the Administrator role everything
+    // on inline_topic except create, for the example that shows the control is not offered.
     async 'db:grantInlinePermissions'(params: { topicCreate: boolean }) {
       const user = await prisma.user.findUniqueOrThrow({ where: { email: TEST_CREDENTIALS.email }, select: { id: true } });
       const role = await prisma.role.findFirstOrThrow({ where: { name: 'Administrator' }, select: { id: true } });
       for (const name of ['inline_note', 'inline_topic']) {
-        await prisma.permission.create({
-          data: {
-            name,
-            role_id: role.id,
-            create: name === 'inline_topic' ? params.topicCreate : true,
-            read: true,
-            update: true,
-            delete: true,
-            import: true,
-            creator_id: user.id,
-            updater_id: user.id,
-          },
+        const flags = {
+          create: name === 'inline_topic' ? params.topicCreate : true,
+          read: true,
+          update: true,
+          delete: true,
+          import: true,
+          updater_id: user.id,
+        };
+        await prisma.permission.upsert({
+          where: { name_role_id: { name, role_id: role.id } },
+          update: flags,
+          create: { name, role_id: role.id, ...flags, creator_id: user.id },
         });
       }
       return null;
@@ -92,6 +93,58 @@ export function getProjectTasks(): Record<string, (...args: any[]) => any> {
         orderBy: { created_at: 'asc' },
         select: { id: true, name: true, kind: true },
       });
+    },
+    // x-autocomplete-context chain (ac_run): plans, their versions and parameter sets linked to
+    // versions, for autocomplete_context.cy.ts. Returns the ids by name.
+    //   Plan One:  Shared One, Alpha Version, Twin Version x2 (two records, one label)
+    //   Plan Two:  Shared Two, Beta Version
+    //   Plan Many: Many Version 01..55 and Zeta Version (more than the picker's 50)
+    //   Param One (linked to Shared One), Param Two (linked to Shared Two)
+    async 'db:seedAcChain'() {
+      const user = await prisma.user.findFirstOrThrow({ select: { id: true } });
+      const who = { creator_id: user.id, updater_id: user.id };
+      const ids: Record<string, string> = {};
+      for (const name of ['Plan One', 'Plan Two', 'Plan Many']) {
+        ids[name] = (await prisma.ac_plan.create({ data: { name, ...who }, select: { id: true } })).id;
+      }
+      const versions: [string, string][] = [
+        ['Shared One', 'Plan One'],
+        ['Alpha Version', 'Plan One'],
+        ['Shared Two', 'Plan Two'],
+        ['Beta Version', 'Plan Two'],
+        ['Zeta Version', 'Plan Many'],
+        ...Array.from({ length: 55 }, (_, i): [string, string] => [`Many Version ${String(i + 1).padStart(2, '0')}`, 'Plan Many']),
+      ];
+      for (const [name, plan] of versions) {
+        ids[name] = (await prisma.ac_version.create({ data: { name, ac_plan_id: ids[plan], ...who }, select: { id: true } })).id;
+      }
+      for (let i = 1; i <= 2; i++) {
+        ids[`Twin Version ${i}`] = (
+          await prisma.ac_version.create({ data: { name: 'Twin Version', ac_plan_id: ids['Plan One'], ...who }, select: { id: true } })
+        ).id;
+      }
+      for (const [name, version] of [['Param One', 'Shared One'], ['Param Two', 'Shared Two']]) {
+        ids[name] = (
+          await prisma.ac_param.create({
+            data: { name, ...who, ac_versions: { connect: [{ id: ids[version] }] } },
+            select: { id: true },
+          })
+        ).id;
+      }
+      return ids;
+    },
+    async 'db:getAcRuns'() {
+      return prisma.ac_run.findMany({
+        orderBy: { created_at: 'asc' },
+        select: { id: true, name: true, ac_plan_id: true, ac_version_id: true, ac_param_id: true },
+      });
+    },
+    async 'db:getAcParamVersionIds'(paramId: string) {
+      const row = await prisma.ac_param.findUniqueOrThrow({
+        where: { id: paramId },
+        select: { ac_versions: { select: { id: true } } },
+      });
+      return row.ac_versions.map((v) => v.id);
     },
     // Writes an excl_link row owned by BOTH parents, straight through the database client.
     // The application rejects such a save, so this is the only way to put in the state that

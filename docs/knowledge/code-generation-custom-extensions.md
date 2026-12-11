@@ -40,7 +40,7 @@ interfaces above (`record` is the Web `src`, `permissions`, plus `reload`; a fie
 | Entity-level custom component | `components/{entity}/{ComponentName}.tsx` | Add a custom widget to the list, view, or edit page |
 | Native mobile counterpart | `mobile/components/{entity}/custom/...` | Draw the same component or field natively in the Expo app (stub renders nothing) |
 | Server-side service validation | `lib/{entity}/service_validation_custom.ts` | Pre-write validation inside DB transactions |
-| Test-helper dependency values | `cypress/support/{entity}/helper_custom.ts` | Hand-written column values for the dependency rows a generated test helper creates |
+| Test-helper dependency values | `cypress/support/{entity}/helper_custom.ts` | Hand-written column values for the dependency rows a generated test helper creates, and relations among them (`afterDependencies()`) |
 
 `components/{entity}/form_validation.ts` is generated output, not an extension point: see section 3.
 
@@ -113,6 +113,24 @@ Prisma omits an `undefined` column). The REST update routes
 (`PUT /api/<entity>/:id` and the bulk update) pass `''` for a write-only field
 the body leaves out, instead of the `?? null` used for other nullable fields,
 so a request that only changes `name` no longer clears `password`. Create still passes `null`.
+
+### Generated Cypress tests
+
+The form has no generated input for a property with an `upsert` target, and the component may draw anything (a
+canvas, a board, a picker), so the generated tests cannot count on an input carrying the field's label (Issue #1492,
+`_custom_component_ui_skip_names()` in `code_generator/generators_test.py`):
+
+- **Optional property**: the generated UI spec (`cypress/e2e/<entity>.cy.ts`) neither fills, clears nor checks it
+  (no fill in 2.2 / 3.1 / 3.3, no clear in 3.2, no check on the view page), and the test helper leaves it out of
+  `populate<Entity>Data()` / `populate<Entity>FullData()`, so the column keeps its database default (a sample
+  string may not be a value the component can display). The rest of the spec stays generated. Test the
+  component's own behaviour in a hand-written spec next to the generated one.
+- **Required property**, or the entity's primary display field: still filled, cleared and checked by its label,
+  because the create tests must submit a value through the form. The component must draw a labelled input for it
+  (an MUI field whose label is the property's title, e.g. `Password`). No test value or selector goes into the
+  schema.
+- The API spec (`cypress/e2e/api/<entity>.cy.ts`) is unchanged: it sends the value in the request body.
+- The mobile UI spec does not fill forms, so it is unaffected.
 
 ### On a child array property: replacing the generated grid
 
@@ -431,7 +449,7 @@ export function dependencyValues(
 - The same key applies to every copy of that dependency in the helper: the plain create, the second instance, the per-row copies created in `populate<Entity>Data` / `populate<Entity>FullData`, the nested copies, and the find-or-create lookup.
 - Before each create, `helper.ts` calls `dependencyValues(key, defaults)` with the columns it would write and creates the row with what comes back. Returning `defaults` keeps the generated behavior, which is what the stub does.
 - Before each find-or-create lookup, it calls the hook with the lookup columns as `defaults` and uses the result as the `where`. A row that only matches the default value is therefore not reused when the hook changes that column.
-- The generated UI spec reads a relation's expected label from the row the helper created (`deps.<name>.name`, built from the stored columns), both when it fills the autocomplete and when it checks the view page after a create, so an override of a `labelField` column (for example `version_no`) shows up in both (Issue #1486). Only a check made where no dependency row is in scope, and the inner field of a flattened accordion, still compare with a label fixed when the spec was generated from the defaults.
+- The generated UI spec reads a relation's expected label from the row the helper created (`deps.<name>.name`, built from the stored columns), both when it fills the autocomplete and when it checks the view page after a create, so an override of a `labelField` column (for example `version_no`) shows up in both (Issue #1486). Only a check made where no dependency row is in scope, and the inner field of a flattened accordion, still compare with a label fixed when the spec was generated from the defaults. When the picker does not offer that row (the target's `autocomplete_filter.ts` narrowed it away), the spec chooses an option the picker shows and checks that label instead (Issue #1494, see [x-autocomplete-context.md](x-autocomplete-context.md#the-generated-ui-spec)).
 - The hook applies only to dependencies created by this entity's helper. A dependency created inside another entity's helper needs the same rule in that helper's `helper_custom.ts`.
 - The hook changes dependency values only. The helper's exported names are unchanged and may be relied on by hand-written specs: `populate<Entity>Dependencies`, `populate<Entity>Data`, `populate<Entity>FullData`, `_reset<Entity>CallSeq` (when generated), `populate<Entity><Child>Data`, `populate<Entity>With<Rel>Data`, `setup<Entity>ApprovalFlow`, and the approval and mention variants. Do not rename them.
 
@@ -461,6 +479,57 @@ export function dependencyValues(
 ```
 
 The fixture entity `hook_slot` in `code_generator/tests/fixtures/child_datagrid_e2e_gate/` exercises this (`custom_helper/hook_slot.ts`, spec `helper_custom_dependency_values.cy.ts`).
+
+### Relations among the dependency rows: `afterDependencies()`
+
+`dependencyValues()` sets plain columns only. A rule that depends on how the test rows relate to each
+other (a many-to-many link between two dependency rows, or an extra row they need) is written in the
+second hook of the same file (Issue #1495):
+
+```ts
+import type { prisma } from '../db-helpers';
+import type { DependencyRows } from './helper';
+
+export async function afterDependencies(
+  scope: 'dependencies' | 'record',
+  rows: DependencyRows,
+  db: typeof prisma,
+): Promise<void>;
+```
+
+- `helper.ts` calls it with `scope: 'dependencies'` at the end of `populate<Entity>Dependencies()`, with every
+  row it returns, keyed by the name the specs use (`deps.<name>`: `acPlan`, `acVersion`, the second instance
+  `acVersion2`, an alias such as `role`). `DependencyRows` is `Partial<Record<DependencyRowName, ...>>`, and
+  `helper.ts` exports the union of the names, so a mistyped name fails the type check.
+- In `populate<Entity>Data()` / `populate<Entity>FullData()` it calls the hook with `scope: 'record'` before each
+  record is written, when the helper makes rows for that record (a fresh row of the primary foreign key, a
+  one-to-one target, a source-side row): `rows` holds those rows and the shared `deps`. An entity whose records
+  only reuse the shared rows gets no `'record'` call; they already went through the `'dependencies'` call.
+- The hook may create rows and connect many-to-many relations (`db.<model>.update({ data: { <relation>: { connect: [...] } } })`).
+  The same row can arrive in more than one call, so make it idempotent (`connect` is).
+- It may not change the foreign-key or system columns of the rows it is given: the specs keep using them as
+  returned. `cypress/support/dependency-values.ts` (`afterDependencyRows`) reads each row before and after the
+  hook and throws, naming the row and the column, when one of those columns changed or the row was deleted.
+  `updated_at` is not compared, because connecting a relation through an update moves it. A user row is not
+  re-read.
+- The stub does nothing. A `helper_custom.ts` written before the hook existed does not export it: `helper.ts`
+  imports the file as a namespace and reads the export with `Reflect.get`, so such a file keeps compiling and
+  the generated behavior is unchanged.
+
+```ts
+// prj/cypress/support/ac_run/helper_custom.ts: the parameter set must be linked to the version
+export async function afterDependencies(_scope: 'dependencies' | 'record', rows: DependencyRows, db: typeof prisma) {
+  if (!rows.acParam || !rows.acVersion) return;
+  await db.ac_param.update({
+    where: { id: rows.acParam.id },
+    data: { ac_versions: { connect: [{ id: rows.acVersion.id }] } },
+  });
+}
+```
+
+The fixture entity `ac_run` in `code_generator/tests/fixtures/child_datagrid_e2e_gate/` exercises this
+(`custom_helper/ac_run.ts`, spec `api/helper_after_dependencies.cy.ts`, and the generated `ac_run` specs, which
+cannot save a record without the link). `test/cypress-support/dependency-values.test.ts` covers the checks.
 
 ### Entities with `x-exclusive-parents`
 

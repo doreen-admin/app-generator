@@ -19,6 +19,10 @@ entities) are not offered on purpose: they are not permission or approval target
 `x-generate` flag `false`) and `x-internal` entities are not offered either. A Permission row that names an entity
 the schema does not define (for example a stale row left from another schema) shows its stored name as is.
 
+`scripts/generated/seed-entities.ts` (`seed_entities_context()`, read by `npm run db:grant-all-permissions` and
+the Cypress `db:grantAllPermissions` task) is built from the same `extract_entities` set, less an
+`x-self-only: {admin_bypass: true}` entity, so no tool grants a row the Permissions screen could not create.
+
 ## How an option is displayed
 
 Each option is `{value, label, key}`: `value` is the entity name (what is stored), `key` is the camelCase key in the

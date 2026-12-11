@@ -7874,26 +7874,6 @@ def form_upsert_context(ctx: dict, schema: dict) -> dict:
 # scripts/generated/seed-entities.ts context
 # ---------------------------------------------------------------------------
 
-# Internal marker/bridge-target entities (the generic comment/attachment/
-# approval/notification system's polymorphic "owner" side) declare every
-# core x-generate flag False — no list/view/new/edit/delete page and no API
-# route is ever generated for them, so a permission row keyed to their name
-# would be inert (nothing consumes it). 'approvable' is the motivating
-# example; 'commentable'/'attachable'/'notification' share the identical
-# structural signature (same raw/view split shape, same all-False
-# x-generate) and are excluded by the same generalized rule rather than a
-# second hardcoded name, mirroring the core-flags check extract_entities()
-# already uses to skip internal models.
-_SEED_ENTITY_CORE_FLAGS = ('list', 'view', 'new', 'edit', 'delete', 'api')
-
-
-def _seed_entity_is_internal_only(bare_key: str, defs: dict) -> bool:
-    x_generate = defs.get(bare_key, {}).get('x-generate') or {}
-    if not x_generate:
-        return False
-    return all(x_generate.get(f) is False for f in _SEED_ENTITY_CORE_FLAGS)
-
-
 def _seed_entity_is_self_only_admin_bypass(bare_key: str, defs: dict) -> bool:
     """True when `bare_key` (or its raw twin) declares
     `x-self-only: {admin_bypass: true}` — the schema-driven,
@@ -7931,25 +7911,6 @@ def _seed_entity_x_generate(bare_key: str, defs: dict) -> dict:
     return gen if isinstance(gen, dict) else {}
 
 
-def _seed_entity_is_primary(bare_key: str, view_defn: dict) -> bool:
-    """True when `bare_key` names its own underlying Prisma model
-    (build_context.py's `parent == model`, the gate `import_eligible`
-    requires) rather than rerouting to a DIFFERENT entity's model (a
-    proxy view, e.g. 'setting1' -> 'user'). An ordinary raw/view
-    split pair's view half (allOf referencing its own '__{bare_key}' raw
-    twin) is still primary -- only a proxy view whose allOf target is some
-    OTHER entity's name is not."""
-    all_of = view_defn.get('allOf')
-    if not all_of:
-        return True  # bare 'entity' with a direct id: no split, no proxy
-    own_raw_ref = f'#/definitions/__{bare_key}'
-    for item in all_of:
-        ref = item.get('$ref') if isinstance(item, dict) else None
-        if ref and ref != own_raw_ref:
-            return False
-    return True
-
-
 def _seed_entity_grant_flags(bare_key: str, defs: dict, is_primary: bool) -> dict:
     """Per-operation grant flags for `bare_key`, mirroring the exact
     can_create/can_update/can_delete/can_list/can_view boolean derivation
@@ -7980,12 +7941,10 @@ def _seed_entity_grant_flags(bare_key: str, defs: dict, is_primary: bool) -> dic
                                      build_context.py ~line 1966-1977:
                                      primary entity AND x-import-key AND
                                      x-generate.import AND (can_create OR
-                                     can_update); `is_primary` is this
-                                     candidate's own has_direct_id/
-                                     is_proxy_view classification from the
-                                     caller, the same distinction that
-                                     drives build_context.py's `parent ==
-                                     model` check)
+                                     can_update); `is_primary` is the
+                                     caller's `parent == model` test on the
+                                     extract_entities() entry, the same
+                                     check build_context.py applies)
     """
     gen = _seed_entity_x_generate(bare_key, defs)
     can_create = gen.get('new',    True) is not False
@@ -8035,53 +7994,40 @@ def seed_entities_context(schema: dict) -> dict:
     when x-generate.new is false) renders anyway because Permission.create
     is true, and 404s when clicked.
 
-    An entity name is independent (i.e. gets its own grant) when it
-    satisfies all of:
+    The population is the entities `extract_entities()` returns -- the ones
+    the generator writes pages or REST routes for, each guarded by a
+    permission keyed to its own name. It is the set the Permissions screen
+    offers for `permission.name` (`_get_entity_options`, see
+    docs/knowledge/entity-select-options.md), minus an entity that declares
+    `x-self-only: {admin_bypass: true}` (see
+    _seed_entity_is_self_only_admin_bypass above): an Administrator reaches
+    it through trySelfOnlyAdminBypass(), so it needs no row.
 
-    1. It is a key of schema['definitions'] (not a Python-injected
-       system_first table — this structurally excludes audit_log and
-       mfa_recovery_code, neither of which is ever a definitions key; see
-       db_helpers_context's system_first list for the analogous case).
-    2. It either has an 'id' property directly (bare 'entity', or the
-       '__entity' raw twin of a raw/view split pair — same resolution
-       db_helpers_context uses for its deletion-order base_entities), OR
-       it is a proxy view (an allOf-wrapper referencing another entity)
-       — the latter is what makes setting1/setting2-shaped
-       demo fixtures newly eligible; a raw '__'-prefixed entity is never
-       itself treated as a proxy view (it IS the id-bearing side).
-    3. It is not an internal-only marker/bridge-target entity (see
-       _seed_entity_is_internal_only above).
-    4. It does not declare `x-self-only: {admin_bypass: true}` (see
-       _seed_entity_is_self_only_admin_bypass above) — 'setting' is the
-       only entity this currently excludes; a proxy view without that
-       declaration (setting1-8 in the proj_c demo fixtures) is included.
+    An embedded entity without screens or routes of its own (`comment`,
+    `attachment`, `reaction`, `approval_request`, `dashboard_widget`, a
+    child-only entity) gets no row: nothing reads a permission named after
+    it (a child is written through its parent's routes and checked against
+    the parent's permission; comments and attachments check the owner's
+    permission; approvals follow the approval flow's own rules), so such a
+    row would be inert, and the Permissions screen cannot name it either.
+    Internal-only marker entities (every core x-generate flag false, e.g.
+    `approvable`) and `x-internal` entities are left out by
+    extract_entities() itself. audit_log and mfa_recovery_code are never
+    schema definitions, so they never appear here.
     """
+    from generate_types import extract_entities
+
     defs = schema['definitions']
-
-    candidates: set[str] = set()
     is_primary_by_name: dict[str, bool] = {}
-    for key, defn in defs.items():
-        if key.endswith('_input'):
+    for entity in extract_entities(schema):
+        name = entity['parent']
+        if _seed_entity_is_self_only_admin_bypass(name, defs):
             continue
-        bare_key = key[2:] if key.startswith('__') else key
+        # build_context.py's `parent == model`: a proxy view (e.g. 'setting1'
+        # on the 'user' model) is not primary, so it never gets `import`.
+        is_primary_by_name[name] = entity['parent'] == entity['model']
 
-        has_direct_id = defn.get('type') == 'object' and 'id' in defn.get('properties', {})
-        is_proxy_view = not has_direct_id and not key.startswith('__') and 'allOf' in defn
-        if not has_direct_id and not is_proxy_view:
-            continue
-
-        if _seed_entity_is_internal_only(bare_key, defs):
-            continue
-        if _seed_entity_is_self_only_admin_bypass(bare_key, defs):
-            continue
-        candidates.add(bare_key)
-        # The view-side definition (bare_key itself, falling back to the
-        # raw twin for an entity with no separate view entry) is where
-        # allOf lives -- see _seed_entity_is_primary.
-        view_defn = defs.get(bare_key) or defs.get(f'__{bare_key}') or {}
-        is_primary_by_name[bare_key] = _seed_entity_is_primary(bare_key, view_defn)
-
-    entity_names = sorted(candidates)
+    entity_names = sorted(is_primary_by_name)
     return {
         'seed_entity_names': entity_names,
         'seed_entity_grants': {

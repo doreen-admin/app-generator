@@ -378,14 +378,14 @@ def _server_value_shift_schema(user_id_server_value=None):
 
 def test_spec_context_ua_field_without_server_value_gets_select_autocomplete():
     """Sanity check (pre-fix baseline behavior, unaffected): a plain FK to
-    user with no x-server-value still gets a selectAutocomplete fill command
+    user with no x-server-value still gets a pickRelation fill command
     — the field genuinely renders as a form autocomplete."""
     ctx = spec_context(
         "shift", [], _server_value_shift_schema(None), "shift", "shift_detail",
         _entity("shift")["generate_config"],
     )
-    assert any("selectAutocomplete('User'" in cmd for cmd in ctx["required_fill_cmds"])
-    assert any("selectAutocomplete('User'" in cmd for cmd in ctx["all_fill_cmds"])
+    assert any("pickRelation('User'" in cmd for cmd in ctx["required_fill_cmds"])
+    assert any("pickRelation('User'" in cmd for cmd in ctx["all_fill_cmds"])
 
 
 def test_spec_context_ua_field_with_server_value_excluded_from_fill_commands():
@@ -398,8 +398,8 @@ def test_spec_context_ua_field_with_server_value_excluded_from_fill_commands():
         "shift", [], _server_value_shift_schema("actor"), "shift", "shift_detail",
         _entity("shift")["generate_config"],
     )
-    assert not any("selectAutocomplete('User'" in cmd for cmd in ctx["required_fill_cmds"])
-    assert not any("selectAutocomplete('User'" in cmd for cmd in ctx["all_fill_cmds"])
+    assert not any("pickRelation('User'" in cmd for cmd in ctx["required_fill_cmds"])
+    assert not any("pickRelation('User'" in cmd for cmd in ctx["all_fill_cmds"])
 
 
 def test_spec_context_ua_field_with_server_value_dict_form_also_excluded():
@@ -409,8 +409,8 @@ def test_spec_context_ua_field_with_server_value_dict_form_also_excluded():
         "shift", [], _server_value_shift_schema({"source": "actor", "override_permission": "delete"}),
         "shift", "shift_detail", _entity("shift")["generate_config"],
     )
-    assert not any("selectAutocomplete('User'" in cmd for cmd in ctx["required_fill_cmds"])
-    assert not any("selectAutocomplete('User'" in cmd for cmd in ctx["all_fill_cmds"])
+    assert not any("pickRelation('User'" in cmd for cmd in ctx["required_fill_cmds"])
+    assert not any("pickRelation('User'" in cmd for cmd in ctx["all_fill_cmds"])
 
 
 def _server_value_primary_shift_schema(user_id_server_value):

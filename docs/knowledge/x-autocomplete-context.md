@@ -82,6 +82,51 @@ The stub returns `{}`. The same function serves the web picker and the REST rout
 identical on both. The list API has its own, separate `list_filter.ts`; see
 [relation-picker-rest-route.md](relation-picker-rest-route.md#why-not-the-list-api) for how the two differ.
 
+## The save does not check the context
+
+The key narrows the picker only. `search{Target}Options()` runs the filter; the save path (Server Action,
+REST create and update, CSV import) does not, so a request can still write a value the picker would not
+offer, and so can the form: the form keeps a picked value when a context field changes, and only the
+candidate list is refetched. A consumer whose rule needs the context to hold on save writes that check in
+`lib/{entity}/service_validation_custom.ts` (`validateCustomRules()`; throw
+`new AppError('VALIDATION', message, '<fk field>')` for a 422 with the field named).
+
+The generator does not add the check by running the target's filter on save, because a filter often
+expresses preference, not validity: "only active parties", "only approved versions" would then refuse
+every unrelated edit of a record whose stored reference has since become inactive. The fixture's
+`custom_validation/ac_run.ts` is an example of the hand-written check.
+
+## The generated UI spec
+
+The generated create, edit and required-field tests (`cypress/e2e/{entity}.cy.ts`) follow the key
+(Issue #1494):
+
+- **Fill order.** A form fill puts every field a picker's key names before that picker, transitively
+  (plan, then version, then parameter set), whatever the declaration order; fields the key does not
+  involve keep the form order. In a cycle (A names B, B names A) the member met first in form order is
+  filled last. The minimal create (2.1) and the required-field tests (5.x) also fill an *optional* field
+  a required picker names, so the picker searches with its context; 5.1 never refills the field it leaves
+  out on purpose. The view-page checks still cover the required fields only.
+- **Choose from what the picker shows.** Every foreign-key picker of the form (with or without the key:
+  any target's `autocomplete_filter.ts` can narrow its picker) is filled with `cy.pickRelation(label,
+  searchText, optionText)`. It types the prepared row's label and chooses it when the picker offers it,
+  exactly as before. When the list has settled without it (at least 1.5 s after typing, no search
+  running, the same options on two polls; at most the command timeout), it clears the text and chooses
+  the first option the picker shows for an empty query; it fails with `pickRelation: no option offered for "<label>"` naming the
+  filter, the context fields and the populate helper when there is none. The chosen label is remembered
+  for the test, and the view-page check `cy.checkRelationField(label, expected)` expects it. The spec
+  therefore no longer fails when the prepared label is not what the picker draws (the Cypress log
+  names the fallback); the view-page check still compares the picker's label with the view's.
+- The populate helper must create context and dependent rows that belong together (the version of the
+  plan it created). It does so when the rows share a foreign key; a relation it cannot create (a
+  many-to-many link) is added in `helper_custom.ts` `afterDependencies()`
+  ([code-generation-custom-extensions.md](code-generation-custom-extensions.md#relations-among-the-dependency-rows-afterdependencies)).
+
+Not covered yet (the label fixed at generation time is still expected; tracked in Issue #1496):
+the list-row lookups and the 3.3 edit of an entity whose *primary display field* is a foreign key, the
+foreign-key cells of an embedded child DataGrid, and the add dialogs of list children. The mobile UI
+spec fills no form.
+
 ## Validation
 
 `validate.py` checks the key on every FK property whose `x-relationship` type is `many-to-one`,
@@ -122,6 +167,27 @@ Adding `x-splittable: {quantityField: quantity, perPartRequired: [assignee_id]}`
   `TestContextFilteredAutocompleteInitialOptions`): a narrowed field refetches through its own search
   action on mount and when the context changes, still seeds from the page-load fetch, sets
   `uses_use_effect` only when a context field exists, and leaves an unfiltered relation unchanged.
+- `code_generator/tests/test_autocomplete_context_ui_spec.py`: the generated spec's fill order (chain
+  declared in reverse, optional context field of a required picker, cycle) and the `cy.pickRelation` /
+  `cy.checkRelationField` commands.
+- The child-datagrid-e2e-gate (`npm run test:child-datagrid-e2e-gate`) builds the fixture entity `ac_run`
+  (`code_generator/tests/fixtures/child_datagrid_e2e_gate/`): a chain `ac_plan_id` -> `ac_version_id` ->
+  `ac_param_id` declared in reverse order, hand-written filters (`custom_autocomplete_filter/`) that offer
+  nothing without a context value, and a hand-written save rule (`custom_validation/ac_run.ts`). Its specs
+  (Issue #1493):
+  - `autocomplete_context.cy.ts`: no candidates before the context is chosen; every candidate of the chosen
+    plan and none of another, in the initial list; the list replaced when the plan changes and emptied when
+    it is cleared; the second link of the chain; text narrowing that never brings back an excluded item;
+    the first 50 shown and the rest reached by text; a chosen value listed once, two records sharing a label
+    both listed; one search request, carrying the plan, after typing stops; a version left over from the
+    previous plan refused on save with a field error and nothing written; a consistent record saved.
+  - `api/autocomplete_context_rest.cy.ts`: REST create and update refuse a version of another plan and a
+    parameter set not linked to the version with 422, and write nothing.
+  - the generated `ac_run.cy.ts` and `api/ac_run.cy.ts`, which pass only with the fill order, the context
+    sent by the form and the link the fixture's `afterDependencies()` adds.
+
+  Returning `{}` from the fixture's filters makes the narrowing examples fail; removing `formValues` from the
+  generated search call makes them and the debounce example fail.
 - The validation rejections above have no dedicated test.
 
 ## See also

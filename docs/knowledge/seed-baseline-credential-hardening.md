@@ -172,7 +172,7 @@ not just its credentials.
 ## Fixed permission enumeration
 
 `scripts/seed-baseline.ts` grants the `Administrator` role full CRUD on a
-**fixed list** of 8 entities plus read-only `audit_log` — see
+**fixed list** of 7 entities plus read-only `audit_log` — see
 `docs/knowledge/authorization-default-deny.md` §"seed-baseline.ts Role" for
 the exact list and the "Adding Tests for a New Entity" section explaining
 why consumer/project-specific entities must never be added to this shared
@@ -187,7 +187,7 @@ fixed is a separate, unscoped decision. In practice this means:
 
 - After provisioning a consumer deployment, the bootstrap admin can sign in
   and manage the entities in the fixed list (users, roles, organizations,
-  permissions, settings, approval requests/flows, dashboards) immediately.
+  permissions, settings, approval flows, dashboards) immediately.
 - For every other, consumer-added entity, the admin must explicitly grant
   the `Administrator` role — or any other role — permissions via the
   Permissions UI before anyone (including the admin) can use it, even
@@ -204,11 +204,17 @@ fixed is a separate, unscoped decision. In practice this means:
 
 The section above is unchanged and remains correct: `seed-baseline.ts` keeps
 its fixed, least-privilege enumeration. Separately, `code-generator` now
-derives the full "independent entity" population of the project schema (the
-same criteria `cypress/support/db-helpers.ts`'s deletion-order helper uses,
-adapted for permission-grant purposes) into `scripts/generated/seed-entities.ts`
-at `generate-code` time — this automatically includes any entity a consuming
-project adds on top of the default schema, with no manual update required.
+derives the full "independent entity" population of the project schema into
+`scripts/generated/seed-entities.ts` at `generate-code` time — this
+automatically includes any entity a consuming project adds on top of the
+default schema, with no manual update required. The population is the
+entities the generator writes screens or REST routes for (`extract_entities()`,
+the same set the Permissions screen offers, see
+[entity-select-options.md](entity-select-options.md)), less an
+`x-self-only: {admin_bypass: true}` entity. An embedded entity without
+screens or routes of its own (`comment`, `attachment`, `reaction`,
+`approval_request`, `dashboard_widget`, a child-only entity) gets no row:
+nothing checks a permission named after it, so the row would be inert.
 
 `scripts/grant-all-permissions.ts` consumes that generated list to grant the
 `Administrator` role full CRUD on every independent entity in one step —
@@ -220,7 +226,7 @@ AllPermissions')` (`cypress/support/db-helpers.ts` —
 `docs/knowledge/authorization-default-deny.md` §"Test 3-Category
 Classification"): that one operates only inside a Cypress test run, against
 the Cypress **test user** (not `Administrator`), over `ALL_ENTITIES` (the
-test-spec entity population — see `db_helpers_context()`). This script is a
+entities with generated specs or a REST API, plus labelField targets — see `db_helpers_context()`). This script is a
 standalone CLI for a real `Administrator` role, over the independent-entity
 population (`SEED_ENTITIES`) described above. Similar name, different
 mechanism, different population, different actor.

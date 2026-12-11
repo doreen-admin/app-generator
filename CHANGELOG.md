@@ -5,6 +5,22 @@ and this project adheres to Semantic Versioning (https://semver.org/).
 
 ## [Unreleased]
 ### Added
+- **`helper_custom.ts` can add relations among the generated test rows** (Issue #1495): a new optional
+  `afterDependencies(scope, rows, db)` export is called with the dependency rows a generated test helper made
+  (`populate<Entity>Dependencies()`, and per record in `populate<Entity>Data()` / `FullData()`), so a consumer
+  can connect a many-to-many link or create a row its rules need. A changed foreign-key or system column of a
+  given row fails the helper. Existing `helper_custom.ts` files without the export keep working. See
+  `docs/knowledge/code-generation-custom-extensions.md` §5.
+- **The generated UI spec fills `x-autocomplete-context` fields first and picks from what a picker shows**
+  (Issue #1494): every foreign-key picker of a form is filled with the new `cy.pickRelation`, which chooses the
+  prepared row when it is offered and otherwise an option the picker shows (narrowed by the target's
+  `autocomplete_filter.ts`); the view page checks the chosen label (`cy.checkRelationField`). Fields named by a
+  picker's `x-autocomplete-context` are filled before it. See `docs/knowledge/x-autocomplete-context.md`
+  ("The generated UI spec").
+- **E2E coverage of `x-autocomplete-context` narrowing** (Issue #1493): the child-datagrid-e2e-gate fixture
+  `ac_run` checks kept and excluded candidates, refetch on a context change, text search, the 50-item limit,
+  duplicates, the search debounce and the save-time rejection of an out-of-context value. The generator does not
+  check the context on save; a consumer that needs it writes the check in `service_validation_custom.ts`.
 - **A list sorts and filters a relation column labelled by a dotted path** (`labelField: test_plan.name`, Issue #1459)
   or by several parts matched word by word (`[test_plan.name, captured_at]`, Issue #1464), in the list panel, the REST
   list API and the dashboard widget filters. See `docs/knowledge/list-search-panel.md` and
@@ -42,6 +58,11 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   of drawing their bars on top of each other. See `docs/knowledge/dashboard-guide.md` ("Problem messages").
 
 ### Fixed
+- **`db:grantAllPermissions` also grants a picker target that has screens but no REST API**: a form's picker calls
+  `search<Target>Options()`, which checks read on the target, so a target with `api: false` left the generated UI
+  spec's form refusing to render. A hand-written Cypress task that `create`s the Administrator's permission row for
+  such a target now collides with the row the grant made; use `upsert`. See
+  `docs/knowledge/authorization-default-deny.md`.
 - **Next.js stamps its own inline scripts with the CSP nonce on Vercel.** The proxy also sets the policy as a
   `Content-Security-Policy` request header (the report-only request header does not reach the page render on Vercel),
   so pages no longer report `script-src-elem` / `inline`. The response headers are unchanged. See

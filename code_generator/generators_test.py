@@ -199,6 +199,39 @@ def _readonly_field_names(model_def: dict, view_def: dict | None = None) -> set[
     return ro
 
 
+def _custom_component_ui_skip_names(model_def: dict) -> set[str]:
+    """Optional top-level properties a hand-written component draws on the form (Issue #1492).
+
+    A property whose `x-custom-component.target` includes `upsert` gets no generated input
+    (build_context.py puts it in `custom_upsert`); the component may draw a canvas, a board or a
+    picker with no input carrying the field's label. The generated UI spec therefore neither fills,
+    clears nor checks such a property when it is optional, and the test helper leaves it out of
+    its populated rows, so the column keeps its database default (a sample string may not be a
+    value the component can display). The API spec is unchanged: it sends the value in the body.
+
+    Not skipped:
+    - a required property: the create tests must submit a value through the form, so it is
+      still filled, cleared and checked by its label. The component must draw a labelled input
+      for it (docs/knowledge/code-generation-custom-extensions.md);
+    - the primary display field: the list and edit tests read it back by its value;
+    - an array property (a child grid replaced by a component): it is never a scalar field here,
+      see get_child_render_type()'s 'custom-component'.
+    """
+    required = set(model_def.get('required') or [])
+    primary = _get_primary_display_field_name(model_def)
+    names: set[str] = set()
+    for name, prop in (model_def.get('properties') or {}).items():
+        if not isinstance(prop, dict) or prop.get('type') == 'array':
+            continue
+        xc = prop.get('x-custom-component')
+        if not (isinstance(xc, dict) and isinstance(xc.get('target'), list) and 'upsert' in xc['target']):
+            continue
+        if name in required or name == primary:
+            continue
+        names.add(name)
+    return names
+
+
 def _safe_entity_opts(opts: list, schema: dict) -> list:
     """Return entity options filtered to prefer non-test entities.
 
@@ -1381,6 +1414,12 @@ def get_field_metas(
                 'dep_target': rel['target'],
                 'dep_label_field': rel.get('label_field', 'name'),
                 'dep_label_field_is_date': rel.get('label_field_is_date', False),
+                # Fields of this form whose value the picker sends to the target's
+                # autocomplete_filter.ts; the generated spec fills them first (Issue #1494).
+                'autocomplete_context': [
+                    c for c in (prop.get('x-autocomplete-context') or [])
+                    if isinstance(c, str) and c != prop_name
+                ] if isinstance(prop.get('x-autocomplete-context'), list) else [],
             })
             continue
 
@@ -2034,10 +2073,62 @@ def gen_empty_assert_command(field: dict, indent: str) -> str:
     return f"{indent}cy.checkField('{label}', '');"
 
 
+def order_by_autocomplete_context(fields: list, context_pool: list | None = None) -> list:
+    """Fill order for a form: every field an `x-autocomplete-context` names comes
+    before the field that names it (Issue #1494).
+
+    The picker sends those fields' current values to the target's
+    autocomplete_filter.ts, so a spec that picked the dependent field first would
+    search with an empty context. `context_pool` (the form's other fields) supplies a
+    named field that `fields` lacks, for example an optional context field of a
+    required picker in the minimal-create fill; read-only fields are never added.
+    Otherwise the form order is kept. In a cycle (A names B, B names A) the member
+    met first in form order is filled last; validation accepts a cycle.
+    """
+    by_name = {f['prop_name']: f for f in fields}
+    pool = {f['prop_name']: f for f in (context_pool or [])}
+    ordered = list(fields)
+    pending = [f for f in fields]
+    while pending:
+        field = pending.pop(0)
+        for name in field.get('autocomplete_context') or ():
+            if name in by_name:
+                continue
+            extra = pool.get(name)
+            if extra is None or extra.get('readonly'):
+                continue
+            by_name[name] = extra
+            ordered.append(extra)
+            pending.append(extra)
+    if not any(f.get('autocomplete_context') for f in ordered):
+        return ordered
+    index = {f['prop_name']: i for i, f in enumerate(ordered)}
+    result: list = []
+    placed: set = set()
+    visiting: set = set()
+
+    def place(field: dict) -> None:
+        name = field['prop_name']
+        if name in placed or name in visiting:
+            return
+        visiting.add(name)
+        for dep in sorted((d for d in field.get('autocomplete_context') or () if d in by_name),
+                          key=lambda d: index[d]):
+            place(by_name[dep])
+        visiting.discard(name)
+        placed.add(name)
+        result.append(field)
+
+    for field in ordered:
+        place(field)
+    return result
+
+
 def gen_fill_commands(
     fields: list, entity_title: str, indent: str, fk_dep_vars: dict | None = None,
     dep_search_info: dict | None = None,
     record_dep_vars: set | None = None,
+    context_pool: list | None = None,
 ) -> list[str]:
     """record_dep_vars: dep vars whose row the populate helper created for the record
     itself (`records[0].sourceDeps.<var>`); the fill selects that row, not `deps.<var>`.
@@ -2045,9 +2136,14 @@ def gen_fill_commands(
     dep_search_info: optional {prop_name: {search_differs}} — when search_differs is
     True, the dep's labelField mixes non-string segments (e.g. date), so the test
     must type the string-only deps.X.searchName but still click deps.X.name (the
-    full label rendered in the dropdown). See RC6 (cmd_323)."""
+    full label rendered in the dropdown). See RC6 (cmd_323).
+    context_pool: the form's fields, so an `x-autocomplete-context` field missing
+    from `fields` is filled before the picker that names it.
+
+    A foreign-key picker is filled with cy.pickRelation: it chooses the prepared
+    row when the picker offers it, otherwise an option the picker shows (Issue #1494)."""
     lines = []
-    for field in fields:
+    for field in order_by_autocomplete_context(fields, context_pool):
         if field.get('readonly'):
             continue  # read-only fields are non-editable in the form
         if field['category'] == 'autocomplete':
@@ -2058,11 +2154,11 @@ def gen_fill_commands(
                 ref = f'records[0].sourceDeps.{dep_var}' if dep_var in (record_dep_vars or ()) else f'deps.{dep_var}'
                 if info.get('search_differs'):
                     lines.append(
-                        f"{indent}cy.selectAutocomplete('{field['label']}', "
+                        f"{indent}cy.pickRelation('{field['label']}', "
                         f"{ref}.searchName, {ref}.name);"
                     )
                 else:
-                    lines.append(f"{indent}cy.selectAutocomplete('{field['label']}', {ref}.name);")
+                    lines.append(f"{indent}cy.pickRelation('{field['label']}', {ref}.name);")
         else:
             value = cypress_create_value(field, entity_title)
             lines.append(gen_fill_command(field, value, indent))
@@ -2134,9 +2230,9 @@ def gen_assert_commands(
                     # autocomplete was filled with. A title fixed at generation time cannot
                     # see a helper_custom.ts dependencyValues() override of a labelField
                     # column (Issue #1486), nor a database-generated id.
-                    lines.append(f"{indent}cy.checkField('{field['label']}', deps.{dep_var}.name);")
+                    lines.append(f"{indent}cy.checkRelationField('{field['label']}', deps.{dep_var}.name);")
                 else:
-                    lines.append(f"{indent}cy.checkField('{field['label']}', '{dep_title}');")
+                    lines.append(f"{indent}cy.checkRelationField('{field['label']}', '{dep_title}');")
         else:
             value = cypress_create_value(field, entity_title)
             lines.append(gen_assert_command(field, value, indent))
@@ -2677,6 +2773,12 @@ def helper_context(
     # does not go through this generated helper.
     direct_attachment_prop_names = {d['prop_name'] for d in get_direct_attachment_fk_props(parent_def)}
     fields = [f for f in fields if f['prop_name'] not in direct_attachment_prop_names]
+
+    # An optional field drawn by a hand-written component (x-custom-component, target upsert) keeps its
+    # database default in the populated rows: a sample string may not be a value the component can
+    # display, and the UI spec never fills or checks it (Issue #1492, _custom_component_ui_skip_names).
+    _custom_skip_names = _custom_component_ui_skip_names(parent_def)
+    fields = [f for f in fields if f['prop_name'] not in _custom_skip_names]
 
     # cmd_421 Domain 4 (M1): mention field name resolution. Only
     # the commentable-bridge shape is supported here (comment_children direct-FK
@@ -3985,6 +4087,31 @@ def helper_context(
         _hook_pairs += [(n['target'], n['dep_var_name']) for n in primary_fk_dep.get('nested_fk_deps') or []]
     _hook_pairs += [(o['target'], o['var_name']) for o in extra_oto_fk_deps]
     dependency_hook_keys = sorted({f'{t}.{v}' for t, v in _hook_pairs})
+    # afterDependencies() (helper_custom.ts, Issue #1495): the rows the hook receives, by the
+    # name the specs use, and the model of each, so the runtime can re-read them and refuse a
+    # changed foreign-key or system column.
+    _row_models: dict[str, str] = {}
+    for d in enriched_deps:
+        _row_models[d['var_name']] = d['target']
+        if d.get('needs_second'):
+            _row_models[f"{d['var_name']}2"] = d['target']
+    for _part in deps_return_parts:
+        if ':' in _part:
+            _alias, _var = (x.strip() for x in _part.split(':', 1))
+            if _var in _row_models:
+                _row_models.setdefault(_alias, _row_models[_var])
+    if primary_fk_dep and not primary_fk_dep.get('is_user_account'):
+        _row_models.setdefault(primary_fk_dep['var_name'], primary_fk_dep['target'])
+        for _n in primary_fk_dep.get('nested_fk_deps') or []:
+            _row_models.setdefault(_n['dep_var_name'], _n['target'])
+    for _o in extra_oto_fk_deps:
+        _row_models.setdefault(_o['var_name'], _o['target'])
+    for _src in fresh_source_deps:
+        _row_models.setdefault(_src['var_name'], _src['target'])
+    _row_names = sorted(_row_models)
+    # A user row is never re-read: the helper reuses the test user or makes one without the hook.
+    _row_models = {k: v for k, v in sorted(_row_models.items()) if v != 'user'}
+    _hook_pairs += [(t, '') for t in _row_models.values()]
     dependency_hook_columns = [
         _dependency_columns(t, schema) for t in sorted({t for t, _ in _hook_pairs})
     ]
@@ -4003,6 +4130,8 @@ def helper_context(
         'has_parent_deps': bool(entity_fk_deps) or bool(ua_dep_fields),
         'dependency_hook_keys_ts': ' | '.join(f"'{k}'" for k in dependency_hook_keys) or 'never',
         'dependency_hook_columns': dependency_hook_columns,
+        'dependency_row_names_ts': ' | '.join(f"'{k}'" for k in _row_names) or 'never',
+        'dependency_row_models_ts': json.dumps(_row_models),
         'needs_deps_in_populate': needs_deps_in_populate,
         'needs_deps_in_populate_full': needs_deps_in_populate_full,
         'ua_dep_fields': ua_dep_fields,
@@ -4118,6 +4247,10 @@ def spec_context(
     _readonly_props = _readonly_field_names(
         parent_def, schema.get('definitions', {}).get(definition_key, {})
     )
+    # An optional field drawn by a hand-written component (x-custom-component, target upsert) has no
+    # labelled input to fill, clear or check: it rides the same skip (Issue #1492,
+    # _custom_component_ui_skip_names). The helper leaves it out of the populated rows.
+    _readonly_props |= _custom_component_ui_skip_names(parent_def)
     for _f in fields:
         _f['readonly'] = _f['prop_name'] in _readonly_props
     deps = resolve_dependencies(model_name, schema)
@@ -4315,7 +4448,8 @@ def spec_context(
         for r in get_flatten_rels(parent, parent_def, schema)
         if r['is_m2o']
     }
-    required_fill_cmds = gen_fill_commands(required_field_metas, title, I, fk_dep_vars, dep_search_info)
+    required_fill_cmds = gen_fill_commands(required_field_metas, title, I, fk_dep_vars, dep_search_info,
+                                           context_pool=fields)
     # A defaulted (non-required) scalar primary column is read back from the list by the create tests, so the
     # minimal create fills it too.
     _ui_primary = _get_primary_display_field_name(parent_def)
@@ -4355,11 +4489,11 @@ def spec_context(
 
     # Append user_account FK fill/assert commands (required UA for req_cmds; all UA for all_cmds)
     for ua in req_ua_spec:
-        required_fill_cmds.append(f"{I}cy.selectAutocomplete('{ua['label']}', deps.{ua['dep_var_name']}.name);")
-        required_assert_cmds_no_bool.append(f"{I}cy.checkField('{ua['label']}', '{ua['dep_name']}');")
+        required_fill_cmds.append(f"{I}cy.pickRelation('{ua['label']}', deps.{ua['dep_var_name']}.name);")
+        required_assert_cmds_no_bool.append(f"{I}cy.checkRelationField('{ua['label']}', '{ua['dep_name']}');")
     for ua in all_ua_spec:
-        all_fill_cmds.append(f"{I}cy.selectAutocomplete('{ua['label']}', deps.{ua['dep_var_name']}.name);")
-        all_assert_cmds_no_bool.append(f"{I}cy.checkField('{ua['label']}', '{ua['dep_name']}');")
+        all_fill_cmds.append(f"{I}cy.pickRelation('{ua['label']}', deps.{ua['dep_var_name']}.name);")
+        all_assert_cmds_no_bool.append(f"{I}cy.checkRelationField('{ua['label']}', '{ua['dep_name']}');")
 
     # Compute list identifiers based on primary display field.
     # Priority: FK primary → explicit non-name primary → name primary.
@@ -4815,7 +4949,7 @@ def spec_context(
     # Optional UA FK fields (excluded from field_metas; appended separately via all_ua_spec)
     opt_ua_spec = [ua for ua in all_ua_spec if ua['prop_name'] not in required_fields]
     opt_fill_cmds_3_1_ua = [
-        f"        cy.selectAutocomplete('{ua['label']}', deps.{ua['dep_var_name']}.name);"
+        f"        cy.pickRelation('{ua['label']}', deps.{ua['dep_var_name']}.name);"
         for ua in opt_ua_spec
     ] if use_deps_in_3_1 else []
     opt_fill_cmds_3_1 = opt_fill_cmds_3_1_non_ac + opt_fill_cmds_3_1_ac + opt_fill_cmds_3_1_ua
@@ -4912,7 +5046,10 @@ def spec_context(
             primary_required_fk or (non_autocomplete_required[0] if non_autocomplete_required else required_field_metas[0]),
         )
         fields_to_fill_5_1 = [f for f in required_field_metas if f['prop_name'] != field_to_skip['prop_name']]
-        fail_create_5_1 = {'fill_cmds': gen_fill_commands(fields_to_fill_5_1, title, I, fk_dep_vars, dep_search_info=dep_search_info)}
+        fail_create_5_1 = {'fill_cmds': gen_fill_commands(
+            fields_to_fill_5_1, title, I, fk_dep_vars, dep_search_info=dep_search_info,
+            context_pool=[f for f in fields if f['prop_name'] != field_to_skip['prop_name']],
+        )}
 
     # Section 5.2: missing scalar required child field; 5.3: missing FK required child field
     fail_create_5_2_scalar = None
@@ -4934,7 +5071,8 @@ def spec_context(
                 'title': child_title,
                 'partial_obj': ('{ ' + ', '.join(entries) + ' }') if entries else None,
                 'fk_fields': gen_child_datagrid_fk_fields(fk_required, schema),
-                'fill_cmds': gen_fill_commands(required_field_metas, title, I, fk_dep_vars, dep_search_info=dep_search_info),
+                'fill_cmds': gen_fill_commands(required_field_metas, title, I, fk_dep_vars, dep_search_info=dep_search_info,
+                                               context_pool=fields),
             }
 
         # 5.3: add child with all scalar fields filled but no FK selection
@@ -4943,7 +5081,8 @@ def spec_context(
             fail_create_5_2_fk = {
                 'title': child_title,
                 'partial_obj': ('{ ' + ', '.join(entries) + ' }') if entries else None,
-                'fill_cmds': gen_fill_commands(required_field_metas, title, I, fk_dep_vars, dep_search_info=dep_search_info),
+                'fill_cmds': gen_fill_commands(required_field_metas, title, I, fk_dep_vars, dep_search_info=dep_search_info,
+                                               context_pool=fields),
             }
 
     # Section 6.1: clear a required field
@@ -6154,7 +6293,17 @@ def db_helpers_context(
     any entity that is only ever reached as an x-relationship labelField hop (e.g.
     `location` via `inventory`'s `location.name` label) — such entities have no test
     spec of their own (x-generate.test: false) but still require read permission at
-    runtime for autocomplete label lookups.
+    runtime for autocomplete label lookups. Such a target counts when it has an API
+    route or screens of its own (its picker's search{Target}Options() Server Action
+    checks read on it even without an API); an internal entity does not.
+
+    The grant set is also widened with every entity that has a generated REST
+    API (`x-generate.api: true`, the entity tags of docs/generated/openapi.json),
+    less the `x-self-only: {admin_bypass: true}` ones an Administrator reaches
+    without a row (Issue #1491): an entity whose specs are hand-written
+    (`api: true, test: false`) still needs its row, or the test Administrator
+    lacks a permission a real one holds, and openapi_permission_filter.cy.ts's
+    "full document" test sees its schemas filtered out.
 
     prisma_models: {model_name: PrismaModel} as returned by
     schema_deriver.parse_prisma_schema() against the FINAL output
@@ -6332,13 +6481,27 @@ def db_helpers_context(
                 continue
             if rel_target and rel_target in base_entities and rel.get('labelField'):
                 labelfield_entities |= relation_chain_targets(rel['labelField'], rel_target, schema)
-    # Only entities with a live generated API route are ever subject to a
-    # requireRecordPermission() check — entities with x-generate.api: false (e.g.
-    # approvable, commentable) or no x-generate at all (internal-only, e.g.
-    # comment) have no route to call and so need no permission grant.
-    labelfield_entities = {e for e in labelfield_entities if e in base_entities and _has_api(e)}
+    # Granted when something checks a permission on it: its generated API route, or
+    # its search{Target}Options() Server Action, which a form's picker calls and which
+    # checks read on the target whether or not the target has an API (a picker target
+    # with `api: false` left the form refusing to render). Internal entities (e.g.
+    # approvable, commentable, comment) have neither and need no grant.
+    from generate_types import extract_entities
+    from generators import _seed_entity_is_self_only_admin_bypass
+    _screen_entities = {e['parent'] for e in extract_entities(schema)}
+    labelfield_entities = {
+        e for e in labelfield_entities
+        if e in base_entities and (_has_api(e) or e in _screen_entities)
+    }
 
-    all_permission_entities = set(test_entity_names or []) | labelfield_entities
+    # Every entity with a generated REST API (Issue #1491), see the docstring.
+    api_entities = {
+        e['parent'] for e in extract_entities(schema)
+        if e['generate_config'].get('api')
+        and not _seed_entity_is_self_only_admin_bypass(e['parent'], defs)
+    }
+
+    all_permission_entities = set(test_entity_names or []) | api_entities | labelfield_entities
 
     return {
         'deletion_levels': levels,

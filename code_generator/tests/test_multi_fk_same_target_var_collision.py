@@ -392,7 +392,9 @@ class TestPrimaryFkSecondInstanceAgreesWithApiSpec:
         schema = _placement_schema(primary)
         h = helper_context('step_placement', [], schema, 'step_placement', 'step_placement_detail', _GEN_CFG)
         code = _template_env().get_template('test_helper.ts.jinja2').render(**h)
-        returns = [ln for ln in code.splitlines() if ln.strip().startswith('return {')]
+        # populate<Entity>Dependencies builds its result as `const _rows = { ... }` (it passes the rows
+        # to afterDependencies() before returning them, Issue #1495).
+        returns = [ln for ln in code.splitlines() if ln.strip().startswith(('return {', 'const _rows = {'))]
         spec = api_spec_context('step_placement', [], schema, 'step_placement', 'step_placement_detail', _GEN_CFG)
         import re
         used = set(re.findall(r'deps\.(\w+2)\b', repr(spec)))

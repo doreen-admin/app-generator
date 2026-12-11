@@ -23,7 +23,15 @@
     "created_inline_topics inline_topic[] @relation(\"InlineTopicCreator\")",
     "updated_inline_topics inline_topic[] @relation(\"InlineTopicUpdater\")",
     "created_inline_notes inline_note[] @relation(\"InlineNoteCreator\")",
-    "updated_inline_notes inline_note[] @relation(\"InlineNoteUpdater\")"
+    "updated_inline_notes inline_note[] @relation(\"InlineNoteUpdater\")",
+    "created_ac_plans ac_plan[] @relation(\"AcPlanCreator\")",
+    "updated_ac_plans ac_plan[] @relation(\"AcPlanUpdater\")",
+    "created_ac_versions ac_version[] @relation(\"AcVersionCreator\")",
+    "updated_ac_versions ac_version[] @relation(\"AcVersionUpdater\")",
+    "created_ac_params ac_param[] @relation(\"AcParamCreator\")",
+    "updated_ac_params ac_param[] @relation(\"AcParamUpdater\")",
+    "created_ac_runs ac_run[] @relation(\"AcRunCreator\")",
+    "updated_ac_runs ac_run[] @relation(\"AcRunUpdater\")"
   ],
   "organization": [
     "parent1s parent1[]",

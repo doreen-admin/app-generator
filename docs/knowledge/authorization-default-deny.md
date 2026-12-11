@@ -25,14 +25,19 @@ Special roles `Creator` and `Assignee` are resolved at item level: they only gra
 
 ## seed-baseline.ts Role
 
-`scripts/seed-baseline.ts` seeds an `Administrator` role with full CRUD on 8 entities:
+`scripts/seed-baseline.ts` seeds an `Administrator` role with full CRUD on 7 entities:
 
 ```
 user, role, organization, permission, setting,
-approval_request, approval_flow, dashboard
+approval_flow, dashboard
 ```
 
-Plus a 9th, read-only permission row on `audit_log` (create/update/delete: false). This row is what lets an
+An embedded entity without screens or routes of its own (`approval_request`, `comment`, `attachment`,
+`dashboard_widget`) gets no row: nothing checks a permission named after it (approval actions follow the
+approval flow's rules, comments and attachments the owner's permission), and the Permissions screen cannot
+name it ([entity-select-options.md](entity-select-options.md)).
+
+Plus an 8th, read-only permission row on `audit_log` (create/update/delete: false). This row is what lets an
 administrator read the audit log: holding the `Administrator` role alone is not enough (Issue #1124,
 [api-key-scope.md](api-key-scope.md)). The test helper `grantAllEntityPermissions` adds the same row.
 
@@ -77,8 +82,10 @@ All tests fall into one of three categories:
 When adding a new **default** entity to `code_generator/json_schema.yaml` (app-generator, the
 generator's own baseline schema):
 
-1. Add the entity name to `ALL_ENTITIES` in `cypress/support/db-helpers.ts`.
-2. Also add it to `scripts/seed-baseline.ts` entities array.
+1. Nothing to add to `ALL_ENTITIES` in `cypress/support/db-helpers.ts`: it is generated (see N below), and any
+   entity with `x-generate.test: true` or `x-generate.api: true` is on it.
+2. Add it to `scripts/seed-baseline.ts` entities array, but only if it has screens or routes of its own (it is
+   offered by the Permissions screen). An embedded entity gets no row.
 3. For new Cypress normal-flow tests: use `cy.task('db:grantAllPermissions')` in `beforeEach`.
 
 Consumer/project-specific entities (defined in a consuming project's own `prj/code_generator/
@@ -118,12 +125,16 @@ specific entities.
 N is **not** simply "every base entity in the schema" — it's the size of `ALL_ENTITIES`
 (`cypress/support/db-helpers.ts`), which `code_generator/generate.py`'s `db_helpers_context()`
 derives as the union of (a) entities with `x-generate.test: true` (the ones that get a generated
-Cypress spec at all) and (b) any entity referenced as a labelField target elsewhere in the schema —
-sorted and deduplicated. On the current default schema (12 total entities in
-`code_generator/json_schema.yaml`'s `definitions`), that union currently has **6** members
-(`approval_flow, dashboard, organization, permission, role, user`) — several default entities
-(`setting`, `approval_request`, `comment`, `reaction`, `attachment`, `dashboard_widget`) have no
-generated spec and aren't a labelField target, so they're outside `ALL_ENTITIES` and never get a
+Cypress spec at all), (b) entities with `x-generate.api: true` (Issue #1491: an entity whose specs
+are hand-written still needs its row, or `openapi_permission_filter.cy.ts`'s full-document test
+sees its schemas filtered out) and (c) any entity referenced as a labelField target elsewhere in the
+schema that has an API route or screens of its own (a form's picker calls the target's
+`search{Target}Options()`, which checks read on it even when the target has `api: false`; internal
+entities are left out) — sorted and deduplicated. An `x-self-only: {admin_bypass: true}` entity is left out of (b):
+the Administrator reaches it without a row. On the current default schema that union has **7**
+members (`app_setting, approval_flow, dashboard, organization, permission, role, user`) — the other
+default entities (`setting`, `approval_request`, `comment`, `reaction`, `attachment`,
+`dashboard_widget`) are self-only or embedded, so they're outside `ALL_ENTITIES` and never get a
 `permission` row from `grantAllEntityPermissions()`. Treat the exact count and membership as
 something to re-check (`cypress/support/db-helpers.ts`'s `ALL_ENTITIES` is the live source of
 truth) rather than assume from this description — it changes whenever an entity's `test` flag or
