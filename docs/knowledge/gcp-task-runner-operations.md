@@ -56,6 +56,43 @@ and every older secret version (the Job reads `:latest`). Old images are removed
   resources, no Scheduler job and no audit-log bucket. If they were created earlier, the teardown script
   removes them.
 
+## Rerunning a failed task
+
+When the app runs on Vercel and its tasks run on this Job, rerun a failed task by starting the Job, not
+with the admin screen's `Rerun`. `Rerun` runs the handler inside the app's request
+(`scheduled-task-operations.md`, "Admin page"), with the app's environment and credentials. Values only the
+Job has — the `AUDIT_LOG_GCS_*` secrets, the bucket grant of `task-runner-sa` — are missing there, so a
+Rerun of `audit_log_digest_close` or `audit_log_export_for_retirement` fails the same way (Issue #1490;
+found by reading the code, not run).
+
+```sh
+# every task for the current business date: failed records are retried, succeeded ones are left alone
+gcloud run jobs execute task-runner --project=<project> --region=<region> --wait
+
+# one task (overrides the Job's arguments for this execution only)
+gcloud run jobs execute task-runner --project=<project> --region=<region> --wait \
+  --args=run,task:run,--,<task_id>
+```
+
+Use the `TASK_RUNNER_JOB_NAME` value if you set one. Fix the cause first (a missing secret or a bucket
+grant), and re-run `./scripts/gcp-task-runner.sh` if the fix changed the secrets file or the code.
+
+The Job runs for the **current** business date. A failed record of an earlier date stays failed, and keeps
+blocking that date's successors, until an operator closes it on the admin screen:
+
+- **`Mark resolved`** when a later run has done the work. For the audit-log tasks this is the usual case:
+  `audit_log_digest_close` closes every ended UTC day, so one successful run catches up all the days a
+  failed run missed; `audit_log_ensure_partitions` creates the current and next month; `audit_log_digest_verify`
+  checks every period. `audit_log_export_for_retirement` exports the UTC calendar month before the day it runs
+  (by the clock, not the business date), so a run later in the same month covers the same month. A month
+  whose export run failed and was not rerun before the month changed is not exported by later runs, and
+  `npm run audit-log:digest -- export-month` writes only to `AUDIT_LOG_STORAGE_DIR`, not to GCS.
+- **`Skip`** (with a reason) when the work for that date is not to be done.
+
+To run a hand-written handler for a past date, pin the business date (`app_setting.is_pinned` and
+`business_date`, "The business date" in `scheduled-task-operations.md`), start the Job, and unpin
+afterwards. The pin applies to the whole app, not only to the tasks, so keep it as short as possible.
+
 ## Delete
 
 ```sh
@@ -109,8 +146,9 @@ select a store from the environment (`audit-log-append-only.md`, "Choosing the s
   any work. `audit_log_digest_close` and `audit_log_export_for_retirement` are recorded as failed (exit code 1,
   with that message), `audit_log_digest_verify` is blocked behind `audit_log_digest_close` (exit code 2, no
   run record), and `audit_log_ensure_partitions` needs no store and succeeds. No digest path succeeds
-  silently. The admin screen offers `Rerun`, `Mark resolved` and `Skip` on the failed tasks; the last two
-  are explicit, audit-logged operator actions, and skipping `audit_log_digest_close` lets `audit_log_digest_verify`
+  silently. The admin screen offers `Rerun`, `Mark resolved` and `Skip` on the failed tasks. `Rerun`
+  runs in the app with the app's environment, so it fails the same way while no store is configured there
+  (see "Rerunning a failed task" above); the last two are explicit, audit-logged operator actions, and skipping `audit_log_digest_close` lets `audit_log_digest_verify`
   run, which then fails on the same missing store. The app starts and every other screen and API keeps working.
 - **When the environment still names a deleted bucket**, the factory selects the GCS adapter again. This
   document does not state how that run ends; remove the value together with the bucket rather than relying on it.

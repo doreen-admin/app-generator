@@ -29,7 +29,8 @@ digest chain makes a privileged change visible.
   table alone (checked: no drift reported, nothing recreated). `audit_log_create_month_partition(timestamptz)` creates a
   monthly partition (`SECURITY DEFINER` with a pinned `search_path`, `EXECUTE` revoked from `PUBLIC` and granted to the application
   role by `audit_log_app_role.sql`, so the restricted role can create next month's partition without owning the table); create next month's ahead of time (`npm run audit-log:digest -- ensure-partitions`, run as the owner),
-  because it cannot be created once the default partition holds rows for that month.
+  because it cannot be created once the default partition holds rows for that month (recovery: "Recovering when the
+  default partition already holds a month's rows" below).
 - **Test databases.** `prisma db push` does not run SQL, so `npm run db:apply-audit-log-sql` runs after it (in `setup` and every
   `test:e2e*` script). `resetTestDatabase()` empties `audit_log` and `audit_log_digest` with `TRUNCATE` as the owner, because the
   trigger rejects `DELETE` (`TRUNCATE` is not seen by row triggers).
@@ -100,9 +101,15 @@ declared without storage fails with that message and is recorded as a failed run
   missing read grant surfaces as itself instead of turning every create into a failure.
 - **Permissions the runtime principal needs** (read from the Cloud Storage IAM reference): `storage.objects.get`,
   `storage.objects.create`, `storage.objects.setRetention` and `storage.objects.update`. Enabling Object Retention on the bucket needs
-  `storage.buckets.enableObjectRetention`, a one-time step by whoever creates the bucket; it cannot be disabled afterwards. Which
-  predefined role is the smallest that carries `setRetention` (`roles/storage.objectAdmin` or `roles/storage.admin`) is not
-  confirmed here; prefer a custom role with the four permissions above and check it against a real bucket.
+  `storage.buckets.enableObjectRetention`, a one-time step by whoever creates the bucket; it cannot be disabled afterwards.
+  Every object is written with a retention setting, so a role without `setRetention` fails on the first write:
+  `roles/storage.objectUser` is **not** enough (observed, Issue #1490: `... does not have storage.objects.setRetention access`).
+  Per the Cloud Storage IAM roles reference, `roles/storage.objectAdmin` and `roles/storage.admin` carry `setRetention`;
+  `objectAdmin` is the smaller of the two, but it also grants `delete`, `list` and `storage.objects.overrideUnlockedRetention`
+  (which can shorten or remove an `unlocked` retention). Prefer a custom role with the four permissions above and check it
+  once against a real bucket. `scripts/gcp-task-runner.sh`'s `TASK_RUNNER_BUCKET_ROLES` accepts only predefined `roles/...`
+  names, so grant a custom role with `gcloud storage buckets add-iam-policy-binding ... --role=projects/<project>/roles/<id>`
+  (commands in `scheduled-task-operations.md`, "Create the bucket before Step 4b").
 - **Credentials.** The client uses Application Default Credentials. On Cloud Run that is the service account attached to the
   service or Job, with no key file. On Vercel set `AUDIT_LOG_GCS_AUTH=vercel-oidc`: the Vercel OIDC token is exchanged for short-lived Google credentials (the
   setup follows Vercel's guide "Connect to Google Cloud Platform (GCP)"; the five `GCP_*` values are identifiers, not secrets), so
@@ -236,6 +243,58 @@ password or connection string is ever passed on a command line or recorded in a 
 The scheduled task `audit_log_ensure_partitions` writes a completion record to `scheduled_task_run`. If that table is
 missing from the database, the run fails with `The table public.scheduled_task_run does not exist in the current
 database`; see "Consumer migration" in `docs/knowledge/scheduled-task-operations.md`.
+
+## Recovering when the default partition already holds a month's rows
+
+If `audit_log_ensure_partitions` (or `ensure-partitions`) did not run before a month began — for example because nothing
+called the scheduled tasks at all — that month's rows land in `audit_log_default`, and creating the month's partition then
+fails:
+
+```
+updated partition constraint for default partition "audit_log_default" would be violated by some row
+```
+
+(Prisma reports it as `Raw query failed. Code: 23514`.) The rows cannot be moved with `DELETE`: the append-only trigger
+rejects it for the owner too (`audit_log_default is append-only: DELETE is not allowed`). The procedure below moves them
+without changing any row. Checked on PostgreSQL 18 against a database set up with this repository's
+`audit_log_append_only.sql` and `audit_log_app_role.sql`: 900 rows of two months in the default partition, the partition
+creation failing as above, then the procedure; the rows afterwards were identical (same MD5 over every row in
+`created_at`, `id` order), so `verify` has nothing to report for them, and the restricted role could still `INSERT`
+and still could not `DELETE`. `verify` itself was not run in that check: run it before step 3.
+
+Run it as the owner, during a quiet period, after a backup. These steps change a deployed database; a person with
+access to it performs them (see "Switching the application to the restricted role" for the same rule).
+
+1. In one transaction, swap the default partition out and move its rows through the parent:
+
+   ```sql
+   BEGIN;
+   ALTER TABLE audit_log DETACH PARTITION audit_log_default;
+   ALTER TABLE audit_log_default RENAME TO audit_log_default_old;
+   CREATE TABLE audit_log_default PARTITION OF audit_log DEFAULT;
+   -- one monthly partition for every month that has rows in the old default
+   SELECT DISTINCT audit_log_create_month_partition(
+            date_trunc('month', created_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+     FROM audit_log_default_old;
+   INSERT INTO audit_log SELECT * FROM audit_log_default_old;
+   -- expect equal counts, and 0 rows left in the new default
+   SELECT (SELECT count(*) FROM audit_log_default_old) AS moved_from,
+          (SELECT count(*) FROM audit_log_default)     AS in_new_default;
+   COMMIT;
+   ```
+
+   A partition created with `PARTITION OF` gets the parent's indexes and the append-only row trigger automatically.
+   `audit_log_app_role.sql` grants the application role on the parent only, which is where the application reads and
+   writes, so the new tables need no grant of their own; if your own runbook granted anything on `audit_log_default`,
+   repeat it for the new one. `INSERT ... SELECT *` works because the old default has the parent's column order.
+2. Run `audit_log_ensure_partitions` (or `npm run audit-log:digest -- ensure-partitions`) and `verify`
+   (`audit_log_digest_verify`). Both must pass.
+3. `DROP TABLE audit_log_default_old;` Do not leave it lying around: **a detached partition loses the cloned
+   append-only trigger** (checked on PostgreSQL 18), so until it is dropped its rows can be changed by the owner,
+   and nothing reads them any more. The application role has no grant on it.
+
+Prevent a repeat by making sure something calls the scheduled tasks (`scheduled-task-operations.md`, "Nothing calls this
+unless something outside the repo calls it").
 
 ## If personal data ends up in `metadata` anyway
 
