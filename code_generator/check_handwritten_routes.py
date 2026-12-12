@@ -47,8 +47,19 @@ listed under `direct_writes:` in the allowlist with a `reason`. Generated files
 are skipped as above; an entry for a file the manifest records as generated is
 not reported as stale, so the list works with and without a generate-code run.
 
+Consumer allowlist (Issue #1505)
+-------------------------------
+A consumer app records its own exemptions and direct writes in
+`check_handwritten_routes_allowlist.consumer.yaml` next to this script (the
+consumer keeps it as `prj/code_generator/check_handwritten_routes_allowlist.consumer.yaml`
+and prj:sync copies it here), or in the file given with `--consumer-allowlist`.
+It is read in addition to the generator's own list and has the same two
+sections. Every entry there needs a `reason` and an `expires` date
+(YYYY-MM-DD); an entry past its date exempts nothing and fails the check. Its
+stale entries are reported like the generator's, marked `[consumer allowlist]`.
+
 Usage:
-    python check_handwritten_routes.py [<project-root>] [--allowlist <file>]
+    python check_handwritten_routes.py [<project-root>] [--allowlist <file>] [--consumer-allowlist <file>]
 
 Exit codes:
     0 -- no violations
@@ -61,6 +72,7 @@ import json
 import re
 import sys
 from dataclasses import dataclass
+from datetime import date, datetime
 from pathlib import Path
 
 import yaml
@@ -69,6 +81,9 @@ from manifest import MANIFEST_FILENAME
 
 _GENERATED_MARKER = 'AUTO-GENERATED'
 _ALLOWLIST_PATH = Path(__file__).parent / 'check_handwritten_routes_allowlist.yaml'
+# A consumer app's own entries (Issue #1505): `prj/code_generator/<this name>`, which prj:sync copies next
+# to this script. Not shipped by the generator; read in addition to _ALLOWLIST_PATH.
+_CONSUMER_ALLOWLIST_PATH = Path(__file__).parent / 'check_handwritten_routes_allowlist.consumer.yaml'
 
 _HTTP_WRITE_HANDLER = re.compile(
     r'\bexport\s+(?:async\s+)?(?:function\s+|const\s+)(POST|PUT|PATCH|DELETE)\b'
@@ -85,6 +100,7 @@ _ANY_DIRECT_WRITE = re.compile(
     r'\b(?:prisma|tx)\.[A-Za-z_]\w*\.(create|update|delete|upsert|createMany|updateMany|deleteMany)\s*\('
 )
 _DIRECT_WRITE_GUARD = 'direct-write'
+_EXPIRED_GUARD = 'expired'
 _SOURCE_DIRS = ('lib', 'app', 'components')
 _SOURCE_ROOT_FILES = ('auth.ts', 'proxy.ts')
 _TEST_FILE = re.compile(r'\.test\.tsx?$|/__tests__/')
@@ -98,9 +114,13 @@ _GUARDS = {
 @dataclass(frozen=True)
 class Violation:
     path: str
-    guard: str  # 'permission' | 'rate-limit'
+    guard: str  # 'permission' | 'rate-limit' | 'direct-write' | 'expired'
+    detail: str = ''
 
     def __str__(self) -> str:
+        if self.guard == _EXPIRED_GUARD:
+            return (f'{self.path}: allowlist entry expired on {self.detail}; fix the file '
+                    'or renew the entry with a new `expires` date and reason')
         if self.guard == _DIRECT_WRITE_GUARD:
             return (f'{self.path}: writes through Prisma directly; write through lib/<entity>/checked.ts, '
                     'or list the file under direct_writes with a reason')
@@ -152,34 +172,81 @@ def _source_files(root: Path) -> list[Path]:
     )
 
 
-def _load_direct_write_allowlist(path: Path) -> list[dict]:
-    if not path.is_file():
-        return []
+def _expires(entry: dict, required: bool) -> date | None:
+    """The entry's `expires` date (YYYY-MM-DD); required in the consumer allowlist (Issue #1505)."""
+    value = entry.get('expires')
+    if value is None:
+        if required:
+            raise ValueError(f'consumer allowlist entry needs `expires` (YYYY-MM-DD): {entry!r}')
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        raise ValueError(f'allowlist entry `expires` must be a date (YYYY-MM-DD): {entry!r}') from None
+
+
+def _read_yaml(path: Path | None) -> dict:
+    if path is None or not path.is_file():
+        return {}
     data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
-    entries = data.get('direct_writes') or []
+    if not isinstance(data, dict):
+        raise ValueError(f'{path}: top level must be a mapping')
+    return data
+
+
+def _load_direct_write_allowlist(path: Path | None, consumer: bool = False) -> list[dict]:
+    entries = _read_yaml(path).get('direct_writes') or []
     for e in entries:
-        if not e.get('path') or not e.get('reason'):
+        if not isinstance(e, dict) or not e.get('path') or not e.get('reason'):
             raise ValueError(f'direct_writes entry needs `path` and `reason`: {e!r}')
+        e['_expires'] = _expires(e, consumer)
     return entries
 
 
-def _load_allowlist(path: Path) -> list[dict]:
-    if not path.is_file():
-        return []
-    data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
-    entries = data.get('exemptions') or []
+def _load_allowlist(path: Path | None, consumer: bool = False) -> list[dict]:
+    entries = _read_yaml(path).get('exemptions') or []
     for e in entries:
-        if not e.get('path') or not e.get('reason'):
+        if not isinstance(e, dict) or not e.get('path') or not e.get('reason'):
             raise ValueError(f'allowlist entry needs `path` and `reason`: {e!r}')
         bad = set(e.get('skip') or []) - set(_GUARDS)
         if not e.get('skip') or bad:
             raise ValueError(f'allowlist entry `skip` must list {sorted(_GUARDS)}: {e!r}')
+        e['_expires'] = _expires(e, consumer)
     return entries
 
 
-def check(root: Path, allowlist_path: Path = _ALLOWLIST_PATH) -> tuple[list[Violation], list[str]]:
-    """Return (violations, stale allowlist paths)."""
-    allowlist = _load_allowlist(allowlist_path)
+def check(
+    root: Path,
+    allowlist_path: Path = _ALLOWLIST_PATH,
+    consumer_allowlist_path: Path | None = None,
+    today: date | None = None,
+) -> tuple[list[Violation], list[str]]:
+    """Return (violations, stale allowlist paths).
+
+    `consumer_allowlist_path` is read in addition to `allowlist_path` (Issue #1505). Its entries need an
+    `expires` date; an entry past it exempts nothing and is reported. Its stale entries are marked
+    `[consumer allowlist]`.
+    """
+    today = today or date.today()
+    sources = [(allowlist_path, False), (consumer_allowlist_path, True)]
+    violations: list[Violation] = []
+    expired: list[Violation] = []
+
+    def _live(entries: list[dict], consumer: bool) -> list[dict]:
+        live = []
+        for e in entries:
+            if e['_expires'] is not None and e['_expires'] < today:
+                expired.append(Violation(e['path'], _EXPIRED_GUARD, f"{e['_expires'].isoformat()}{_tag(consumer)}"))
+            else:
+                live.append(e)
+        return live
+
+    allowlists = [(_live(_load_allowlist(path, consumer), consumer), consumer) for path, consumer in sources]
+    direct_lists = [(_live(_load_direct_write_allowlist(path, consumer), consumer), consumer) for path, consumer in sources]
     overwritten, stubs = _manifest_paths(root)
     flagged: list[Violation] = []
     for file in _route_files(root):
@@ -194,13 +261,16 @@ def check(root: Path, allowlist_path: Path = _ALLOWLIST_PATH) -> tuple[list[Viol
             if not pattern.search(code):
                 flagged.append(Violation(rel, guard))
 
-    exempt = {(e['path'], g) for e in allowlist for g in e['skip']}
-    violations = [v for v in flagged if (v.path, v.guard) not in exempt]
+    exempt = {(e['path'], g) for entries, _ in allowlists for e in entries for g in e['skip']}
+    violations += [v for v in flagged if (v.path, v.guard) not in exempt]
     flagged_keys = {(v.path, v.guard) for v in flagged}
-    stale = sorted(f'{p} ({g})' for p, g in exempt if (p, g) not in flagged_keys)
+    stale: list[str] = []
+    for entries, consumer in allowlists:
+        keys = {(e['path'], g) for e in entries for g in e['skip']}
+        stale += sorted(f'{p} ({g}){_tag(consumer)}' for p, g in keys if (p, g) not in flagged_keys)
 
     # Issue #1257: direct Prisma writes anywhere in hand-written code.
-    direct_allowed = {e['path'] for e in _load_direct_write_allowlist(allowlist_path)}
+    direct_allowed = {e['path'] for entries, _ in direct_lists for e in entries}
     direct_flagged: set[str] = set()
     generated: set[str] = set()
     for file in _source_files(root):
@@ -212,19 +282,31 @@ def check(root: Path, allowlist_path: Path = _ALLOWLIST_PATH) -> tuple[list[Viol
         if _ANY_DIRECT_WRITE.search(_strip_comments(raw)):
             direct_flagged.add(rel)
     violations += [Violation(p, _DIRECT_WRITE_GUARD) for p in sorted(direct_flagged - direct_allowed)]
-    stale += sorted(f'{p} ({_DIRECT_WRITE_GUARD})' for p in direct_allowed - direct_flagged - generated)
-    return violations, stale
+    for entries, consumer in direct_lists:
+        paths = {e['path'] for e in entries}
+        stale += sorted(f'{p} ({_DIRECT_WRITE_GUARD}){_tag(consumer)}' for p in paths - direct_flagged - generated)
+    return violations + expired, stale
+
+
+def _tag(consumer: bool) -> str:
+    return ' [consumer allowlist]' if consumer else ''
 
 
 def main(argv: list[str]) -> int:
     args = list(argv[1:])
     allowlist = _ALLOWLIST_PATH
-    if '--allowlist' in args:
-        i = args.index('--allowlist')
+    consumer_allowlist = _CONSUMER_ALLOWLIST_PATH
+    for flag in ('--allowlist', '--consumer-allowlist'):
+        if flag not in args:
+            continue
+        i = args.index(flag)
         if i + 1 >= len(args):
-            print('--allowlist needs a file', file=sys.stderr)
+            print(f'{flag} needs a file', file=sys.stderr)
             return 2
-        allowlist = Path(args[i + 1])
+        if flag == '--allowlist':
+            allowlist = Path(args[i + 1])
+        else:
+            consumer_allowlist = Path(args[i + 1])
         del args[i:i + 2]
     if len(args) > 1:
         print(__doc__, file=sys.stderr)
@@ -234,7 +316,7 @@ def main(argv: list[str]) -> int:
         print(f'no app/api directory under {root}', file=sys.stderr)
         return 2
     try:
-        violations, stale = check(root, allowlist)
+        violations, stale = check(root, allowlist, consumer_allowlist)
     except (ValueError, yaml.YAMLError) as e:
         print(f'bad allowlist: {e}', file=sys.stderr)
         return 2

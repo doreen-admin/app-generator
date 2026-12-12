@@ -416,7 +416,15 @@ The project does **not** have a `middleware.ts` at the project root. Route-level
 - **What counts as a write**: an exported `POST`, `PUT`, `PATCH` or `DELETE` handler, or a direct `prisma.<model>.create/update/delete/upsert/...Many(` call.
 - **What is flagged**: a writing route whose source (comments stripped) has no call to `requireApiPermission(`, `requireApiRecordPermission(`, `requireEntityPermission(`, `requireRecordPermission(` or `requireScheduledTaskRole(` (permission check), or no call to `getRateLimiter(` (rate limiting). Each missing guard is reported separately. Authentication alone (`authenticate(`, `requireSession(`, ...) is not a permission check.
 - **Limits**: it is a per-file text match and does not follow imports. A route that delegates both guards to a shared wrapper in another file must call the helper itself or be listed in the allowlist. A match shows the call is present, not that it guards the right operation or checks the right organization; review still decides that.
-- **Exemptions**: `code_generator/check_handwritten_routes_allowlist.yaml` (or a file passed with `--allowlist`). An entry names the route `path`, the guards it skips (`permission`, `rate-limit`) and a required `reason`. An entry that no longer matches a flagged route is reported as stale. The shipped list covers the routes this repository writes by hand; a consumer keeps its own list.
+- **Exemptions**: `code_generator/check_handwritten_routes_allowlist.yaml` (or a file passed with `--allowlist`). An entry names the route `path`, the guards it skips (`permission`, `rate-limit`) and a required `reason`. An entry that no longer matches a flagged route is reported as stale. The shipped list covers the routes this repository writes by hand.
+- **A consumer app's own entries** (Issue #1505): `prj/code_generator/check_handwritten_routes_allowlist.consumer.yaml`, which `prj:sync` copies next to the script (or a file passed with `--consumer-allowlist`). It is read *in addition to* the generator's list, so the consumer never edits the submodule, and has the same two sections (`exemptions:`, `direct_writes:`). Every entry there needs a `reason` and an `expires` date (`YYYY-MM-DD`); an entry without either is a configuration error (exit 2), and one past its date exempts nothing and fails the check until it is renewed or the code is fixed. A stale consumer entry is reported with `[consumer allowlist]`. The generator ships no such file (it is gitignored).
+
+  ```yaml
+  direct_writes:
+    - path: lib/puzzle/drill_sync.ts
+      reason: Normalizes the drill's own layout inside the drill save (afterUpdate of drill).
+      expires: 2027-06-30
+  ```
 
 Run it from the project root after `npm run generate-code` (the manifest is written then). Exit status: 0 clean, 1 violations or stale entries, 2 configuration error. The generator's own pytest (`test_check_handwritten_routes.py`) runs it against this repository's routes with the shipped allowlist. It runs in CI as the `Hand-written Route Guards` job; it is not part of the generator's completion gate.
 
@@ -451,7 +459,8 @@ client-callable action: resolve the actor from the session or API key first.
 `npm run check:handwritten-routes` fails on a direct `prisma.<model>.<write>(` or `tx.<model>.<write>(` in
 hand-written code under `lib/`, `app/`, `components/`, `auth.ts` or `proxy.ts`, unless the file is listed under
 `direct_writes` in `code_generator/check_handwritten_routes_allowlist.yaml` with a reason (authentication tokens,
-sessions, notifications, the approval engine and similar rows that no generated service owns).
+sessions, notifications, the approval engine and similar rows that no generated service owns). A consumer app
+lists its own in `check_handwritten_routes_allowlist.consumer.yaml` (above).
 
 ## 4. Org-scoped filtering — when it fires
 

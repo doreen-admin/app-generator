@@ -194,3 +194,93 @@ def test_every_tracked_direct_write_in_this_repository_is_listed():
     violations, stale = check(root, root / 'code_generator' / 'check_handwritten_routes_allowlist.yaml')
     assert not [v for v in violations if v.guard == 'direct-write' and v.path in tracked]
     assert not [s for s in stale if 'direct-write' in s]
+
+
+# ---------------------------------------------------------------------------
+# Issue #1505: a consumer app's own allowlist, read next to the generator's.
+# ---------------------------------------------------------------------------
+
+from datetime import date  # noqa: E402
+
+_DRILL_HOOK = "export async function afterCreate(tx) { await tx.user_stage_progress.create({ data: {} }); }\n"
+
+
+def _consumer(tmp_path: Path, body: str) -> Path:
+    f = tmp_path / 'consumer.yaml'
+    f.write_text(body)
+    return f
+
+
+def _consumer_check(tmp_path: Path, consumer: Path, today: date = date(2026, 12, 1)):
+    return check(tmp_path, tmp_path / 'none.yaml', consumer, today=today)
+
+
+def test_consumer_direct_write_with_reason_passes(tmp_path):
+    _route(tmp_path, 'lib/puzzle/progress.ts', _DRILL_HOOK)
+    consumer = _consumer(tmp_path, (
+        "direct_writes:\n"
+        "  - path: lib/puzzle/progress.ts\n"
+        "    reason: Records the clear inside the drill save transaction.\n"
+        "    expires: 2027-06-30\n"))
+    assert _consumer_check(tmp_path, consumer) == ([], [])
+
+
+def test_consumer_entries_add_to_the_generator_list(tmp_path):
+    _route(tmp_path, 'lib/puzzle/progress.ts', _DRILL_HOOK)
+    _route(tmp_path, 'lib/auth/token.ts', "export const f = () => prisma.session.create({ data: {} });\n")
+    generator = tmp_path / 'allow.yaml'
+    generator.write_text("direct_writes:\n  - {path: lib/auth/token.ts, reason: sessions}\n")
+    consumer = _consumer(tmp_path, "direct_writes:\n  - {path: lib/puzzle/progress.ts, reason: r, expires: 2027-01-01}\n")
+    assert check(tmp_path, generator, consumer, today=date(2026, 12, 1)) == ([], [])
+
+
+@pytest.mark.parametrize('entry', [
+    "{path: lib/puzzle/progress.ts, expires: 2027-01-01}",           # no reason
+    "{path: lib/puzzle/progress.ts, reason: r}",                     # no expiry
+    "{path: lib/puzzle/progress.ts, reason: r, expires: someday}",   # not a date
+])
+def test_consumer_entry_without_reason_or_expiry_fails(tmp_path, entry, capsys):
+    _route(tmp_path, 'lib/puzzle/progress.ts', _DRILL_HOOK)
+    consumer = _consumer(tmp_path, f"direct_writes:\n  - {entry}\n")
+    with pytest.raises(ValueError):
+        _consumer_check(tmp_path, consumer)
+    _route(tmp_path, 'app/api/x/route.ts', "export async function GET() {}")
+    assert main(['x', str(tmp_path), '--allowlist', str(tmp_path / 'none.yaml'),
+                 '--consumer-allowlist', str(consumer)]) == 2
+
+
+def test_stale_consumer_entry_is_reported(tmp_path):
+    _route(tmp_path, 'app/api/custom/route.ts', "export async function POST() {}")
+    consumer = _consumer(tmp_path, (
+        "exemptions:\n"
+        "  - {path: app/api/custom/route.ts, skip: [permission, rate-limit], reason: r, expires: 2027-01-01}\n"
+        "  - {path: app/api/gone/route.ts, skip: [permission], reason: r, expires: 2027-01-01}\n"
+        "direct_writes:\n"
+        "  - {path: lib/gone.ts, reason: r, expires: 2027-01-01}\n"))
+    violations, stale = _consumer_check(tmp_path, consumer)
+    assert violations == []
+    assert stale == [
+        'app/api/gone/route.ts (permission) [consumer allowlist]',
+        'lib/gone.ts (direct-write) [consumer allowlist]',
+    ]
+
+
+def test_expired_consumer_entry_exempts_nothing_and_fails(tmp_path):
+    _route(tmp_path, 'lib/puzzle/progress.ts', _DRILL_HOOK)
+    consumer = _consumer(tmp_path, "direct_writes:\n  - {path: lib/puzzle/progress.ts, reason: r, expires: 2026-11-30}\n")
+    violations, stale = _consumer_check(tmp_path, consumer)
+    assert sorted((v.path, v.guard) for v in violations) == [
+        ('lib/puzzle/progress.ts', 'direct-write'),
+        ('lib/puzzle/progress.ts', 'expired'),
+    ]
+    assert 'expired on 2026-11-30' in str(next(v for v in violations if v.guard == 'expired'))
+    assert stale == []
+
+
+def test_main_reads_the_consumer_allowlist(tmp_path, capsys):
+    _route(tmp_path, 'app/api/x/route.ts', "export async function GET() {}")
+    _route(tmp_path, 'lib/puzzle/progress.ts', _DRILL_HOOK)
+    none = str(tmp_path / 'none.yaml')
+    assert main(['x', str(tmp_path), '--allowlist', none, '--consumer-allowlist', none]) == 1
+    consumer = _consumer(tmp_path, "direct_writes:\n  - {path: lib/puzzle/progress.ts, reason: r, expires: 2999-01-01}\n")
+    assert main(['x', str(tmp_path), '--allowlist', none, '--consumer-allowlist', str(consumer)]) == 0
