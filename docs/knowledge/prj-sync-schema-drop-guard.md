@@ -24,8 +24,20 @@ Before syncing `prisma/schema.prisma`, `prj_sync.py` parses `model { }`
 blocks (name + field names, via `_parse_prisma_models` — a regex-based
 scan, not a full Prisma parser; sufficient for this repo's schema
 formatting convention of a `model` line followed by a body and a closing
-`}` alone on its own line) from both the current destination file and
-the incoming consumer file, and diffs them (`_diff_prisma_schema_drop`).
+`}` alone on its own line) from both the generator's schema and the
+incoming consumer file, and diffs them (`_diff_prisma_schema_drop`).
+
+- **The generator's schema is its committed copy** (`git show
+  HEAD:prisma/schema.prisma`, read by `_committed_text`, Issue #1504), not
+  the working copy. After a sync the working copy *is* the consumer's
+  previous `prj/` schema, so comparing against it reported every model or
+  field the consumer later removed from its own `prj/` (for example
+  `board_node`, `drill.board_id`) as "generator-side content" and refused
+  the sync; the only way through was a `git checkout` inside the
+  submodule. Only the generator's own checkout counts: when the project
+  root is not the top of a git checkout (a tarball, a directory nested in
+  another repository), or the file is not committed, the guard falls back
+  to the working copy as before.
 
 - **Direction matters.** Only `model`/`field` entries present in the
   *destination* (this generator's current content) but *absent* from
@@ -53,6 +65,17 @@ the incoming consumer file, and diffs them (`_diff_prisma_schema_drop`).
   intentionally removed a generator-default model/field" — both look
   identical from file content alone. It always surfaces the case for a
   human to confirm rather than guessing either way.
+
+## `messages/*.json` merge
+
+The same rule applies to the messages merge (Issue #1504): the consumer's
+`prj/messages/<locale>.json` is deep-merged into the generator's
+committed copy, not into the working copy. A key the consumer removes
+from `prj/` (an `EntityLabel` override, a label of a model it dropped)
+therefore disappears on the next sync instead of staying from the
+previous merge. Keys `generate-code` writes into the messages files are
+written again by `generate-code`, which runs after `prj:sync`. Outside a
+git checkout the working copy is the base, as before.
 
 ## Consumer-side remediation
 

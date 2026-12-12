@@ -283,3 +283,109 @@ def test_injected_model_list_matches_what_generate_py_injects():
             injected |= set(prj_sync._parse_prisma_models(value))
 
     assert injected == set(prj_sync.GENERATOR_INJECTED_MODELS)
+
+
+# ---------------------------------------------------------------------------
+# Issue #1504: the generator's side is its committed copy, not the working
+# copy, which holds the consumer's previous sync.
+# ---------------------------------------------------------------------------
+
+import json  # noqa: E402
+import subprocess  # noqa: E402
+
+GENERATOR_COMMITTED = CONSUMER_BASE
+
+# The consumer's prj schema at its previous sync: the generator's schema plus
+# models of its own.
+CONSUMER_WITH_BOARD = CONSUMER_BASE + """
+model board_node {
+  id       String @id
+  board_id String
+}
+
+model drill {
+  id       String @id
+  board_id String?
+  name     String
+}
+"""
+
+# The consumer's prj schema now: board_node and drill.board_id removed.
+CONSUMER_WITHOUT_BOARD = CONSUMER_BASE + """
+model drill {
+  id   String @id
+  name String
+}
+"""
+
+
+def _git_generator(dst_dir: Path, files: dict[str, str]) -> None:
+    """dst_dir becomes a git checkout whose HEAD holds `files` (the generator's own content)."""
+    for rel, text in files.items():
+        _make_tree(dst_dir, rel, text)
+    git = ["git", "-C", str(dst_dir), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "generator"], check=True)
+
+
+def test_prj_sync_follows_a_consumer_removing_its_own_model_and_field(tmp_path, capsys):
+    prj_dir = tmp_path / "prj"
+    dst_dir = tmp_path / "generator_root"
+    _git_generator(dst_dir, {"prisma/schema.prisma": GENERATOR_COMMITTED})
+    # The working copy still holds the previous sync.
+    _make_tree(dst_dir, "prisma/schema.prisma", CONSUMER_WITH_BOARD)
+    _make_tree(prj_dir, "prisma/schema.prisma", CONSUMER_WITHOUT_BOARD)
+
+    rc = prj_sync.prj_sync(prj_dir, dst_dir)
+
+    assert rc == 0, capsys.readouterr().err
+    assert (dst_dir / "prisma/schema.prisma").read_text(encoding="utf-8") == CONSUMER_WITHOUT_BOARD
+
+
+def test_prj_sync_still_refuses_a_generator_addition_missing_from_prj(tmp_path, capsys):
+    prj_dir = tmp_path / "prj"
+    dst_dir = tmp_path / "generator_root"
+    committed = GENERATOR_COMMITTED + "\nmodel idempotency_key {\n  id String @id\n}\n"
+    _git_generator(dst_dir, {"prisma/schema.prisma": committed})
+    _make_tree(dst_dir, "prisma/schema.prisma", CONSUMER_WITH_BOARD)
+    _make_tree(prj_dir, "prisma/schema.prisma", CONSUMER_WITHOUT_BOARD)
+
+    rc = prj_sync.prj_sync(prj_dir, dst_dir)
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "model idempotency_key" in err
+    # The consumer's own removals are not reported.
+    assert "board_node" not in err and "drill.board_id" not in err
+    assert (dst_dir / "prisma/schema.prisma").read_text(encoding="utf-8") == CONSUMER_WITH_BOARD
+
+
+def test_prj_sync_ignores_a_repository_the_generator_merely_sits_in(tmp_path, capsys):
+    """Only the generator's own checkout is read; a parent repository is not the generator."""
+    outer = tmp_path / "outer"
+    _git_generator(outer, {"generator_root/prisma/schema.prisma": GENERATOR_COMMITTED})
+    dst_dir = outer / "generator_root"
+    prj_dir = tmp_path / "prj"
+    _make_tree(dst_dir, "prisma/schema.prisma", DST_SCHEMA_F06D2A0B_SHAPE)
+    _make_tree(prj_dir, "prisma/schema.prisma", SRC_SCHEMA_PRE_F06D2A0B)
+
+    assert prj_sync._committed_text(dst_dir, Path("prisma/schema.prisma")) is None
+    assert prj_sync.prj_sync(prj_dir, dst_dir) == 1
+    assert "idempotency_key" in capsys.readouterr().err
+
+
+def test_messages_merge_drops_a_key_the_consumer_removed(tmp_path):
+    prj_dir = tmp_path / "prj"
+    dst_dir = tmp_path / "generator_root"
+    generator_en = {"EntityLabel": {"user": "User"}, "Common": {"save": "Save"}}
+    _git_generator(dst_dir, {"messages/en.json": json.dumps(generator_en)})
+    # Previous sync merged an override and a consumer key into the working copy.
+    _make_tree(dst_dir, "messages/en.json", json.dumps(
+        {"EntityLabel": {"user": "Player", "board": "Board"}, "Common": {"save": "Save"}}))
+    # The consumer has since dropped both.
+    _make_tree(prj_dir, "messages/en.json", json.dumps({"Common": {"save": "Keep"}}))
+
+    assert prj_sync.prj_sync(prj_dir, dst_dir) == 0
+    merged = json.loads((dst_dir / "messages/en.json").read_text(encoding="utf-8"))
+    assert merged == {"EntityLabel": {"user": "User"}, "Common": {"save": "Keep"}}

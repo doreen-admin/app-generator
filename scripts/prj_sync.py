@@ -46,6 +46,12 @@ sibling is found regardless of what cwd `npm run` happens to use.
 Run from anywhere: `python3 scripts/prj_sync.py` (no arguments).
 If `../prj` does not exist, this is a no-op.
 
+The drop guard and the messages merge read the generator's side from its
+committed copy (`git show HEAD:<path>`), not from the working copy, which holds
+the consumer's previous sync (Issue #1504): a model, field or message the
+consumer removes from prj/ then goes away on the next sync. Outside a git
+checkout they fall back to the working copy.
+
 Exit code: 0 normally. Non-zero if the `prisma/schema.prisma` drop guard
 fired (see below), or prj/package.extra.json could not be merged or installed -- this is intentional and relied on by
 `lint_prj_synced.py` (fail-closed on non-zero) and the `vercel-build`
@@ -136,8 +142,46 @@ def _parse_prisma_models(text: str) -> dict[str, set[str]]:
     return models
 
 
-def _diff_prisma_schema_drop(dst_file: Path, src_file: Path) -> list[str]:
-    """List `model` / `model.field` entries dst_file has that src_file lacks.
+def _committed_text(dst_dir: Path, rel: Path) -> str | None:
+    """Return the generator's committed copy of `rel` (`git show HEAD:<rel>` in dst_dir), or None.
+
+    The working copy of a file prj:sync writes is the consumer's previous sync, not the generator's own
+    content (Issue #1504). Comparing or merging against it treats a model, field or message the consumer
+    has since removed from prj/ as generator-side content. The committed copy is what the generator
+    itself ships. None when dst_dir is not a git checkout, git is missing, or the file is not committed:
+    the caller then falls back to the working copy (the behaviour before Issue #1504).
+    """
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(dst_dir), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        # Only the generator's own checkout counts, not a repository dst_dir merely sits inside.
+        if top.returncode != 0 or Path(top.stdout.strip()).resolve() != dst_dir.resolve():
+            return None
+        proc = subprocess.run(
+            ["git", "-C", str(dst_dir), "show", f"HEAD:./{rel.as_posix()}"],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        return proc.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _diff_prisma_schema_drop(dst_file: Path, src_file: Path, base_text: str | None = None) -> list[str]:
+    """List `model` / `model.field` entries the generator's schema has that src_file lacks.
+
+    The generator's schema is `base_text`, its committed copy (see `_committed_text`, Issue #1504), when
+    the caller has it, otherwise dst_file. dst_file alone holds the consumer's previous sync, so a model
+    the consumer removed from prj/ would be reported as a drop.
 
     Direction matters: this only flags loss in the dst -> src direction
     (content the generator currently has that the incoming consumer copy
@@ -161,10 +205,14 @@ def _diff_prisma_schema_drop(dst_file: Path, src_file: Path) -> list[str]:
     again after the sync (Issue #786). A consumer copy that does carry such
     a model is still compared field by field like any other.
     """
-    if not dst_file.exists() or not src_file.exists():
+    if not src_file.exists():
         return []
+    if base_text is None:
+        if not dst_file.exists():
+            return []
+        base_text = dst_file.read_text(encoding="utf-8")
 
-    dst_models = _parse_prisma_models(dst_file.read_text(encoding="utf-8"))
+    dst_models = _parse_prisma_models(base_text)
     src_models = _parse_prisma_models(src_file.read_text(encoding="utf-8"))
 
     dropped: list[str] = []
@@ -191,16 +239,26 @@ def deep_merge(system: dict, consumer: dict) -> dict:
     return result
 
 
-def _sync_messages_json(src_file: Path, dst_file: Path, rel: Path) -> None:
-    if not dst_file.exists():
+def _sync_messages_json(src_file: Path, dst_file: Path, rel: Path, base_text: str | None = None) -> None:
+    """Deep-merge the consumer's messages file into the generator's.
+
+    The generator's side is `base_text`, its committed copy, when the caller has it (Issue #1504): the
+    working copy already holds the consumer's previous merge, so a key the consumer has since removed from
+    prj/ would stay. Without it the working copy is the base, as before. Keys generate-code adds are
+    written again by generate-code, which runs after the sync.
+    """
+    if base_text is None and not dst_file.exists():
         # dst has no system default for this file: consumer content stands alone.
         shutil.copy2(src_file, dst_file)
         print(f"prj:sync: copied (new) {rel}")
         return
 
     try:
-        with dst_file.open(encoding="utf-8") as f:
-            system_data = json.load(f)
+        if base_text is not None:
+            system_data = json.loads(base_text)
+        else:
+            with dst_file.open(encoding="utf-8") as f:
+                system_data = json.load(f)
         with src_file.open(encoding="utf-8") as f:
             consumer_data = json.load(f)
     except json.JSONDecodeError as e:
@@ -516,7 +574,7 @@ def prj_sync(
             )
             continue
         if rel.parts[0] == "messages" and src_file.suffix == ".json":
-            _sync_messages_json(src_file, dst_file, rel)
+            _sync_messages_json(src_file, dst_file, rel, _committed_text(dst_dir, rel))
         elif rel == Path("vercel.json"):
             # cmd_781: vercel.json's `crons` key is now written by generate.py
             # from x-scheduled-task declarations. A prj/vercel.json copy
@@ -526,7 +584,7 @@ def prj_sync(
             # prj/vercel.json; it is no longer needed or read.
             print(f"prj:sync: SKIPPED {rel} (generator-owned since cmd_781 — remove this file from prj/)")
         elif rel == Path("prisma/schema.prisma"):
-            dropped = _diff_prisma_schema_drop(dst_file, src_file)
+            dropped = _diff_prisma_schema_drop(dst_file, src_file, _committed_text(dst_dir, rel))
             if dropped:
                 had_drop = True
                 print(
