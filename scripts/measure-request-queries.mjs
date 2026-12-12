@@ -35,6 +35,22 @@ export const DEFAULT_SCENARIOS = [
   { name: 'GET /api/user (API key)', path: '/api/user', auth: 'apiKey' },
 ];
 
+/**
+ * The URL a scenario requests: its `path` resolved against the local test server. A scenario file
+ * may only name a path on that server, never another host (`//host/x`, `@host/x`, `http://...`):
+ * the requests carry the signed-in session cookie and the seed API key.
+ */
+export function scenarioUrl(baseUrl, path) {
+  if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) {
+    throw new Error(`scenario path must start with a single '/': ${JSON.stringify(path)}`);
+  }
+  const url = new URL(path, baseUrl);
+  if (url.origin !== new URL(baseUrl).origin) {
+    throw new Error(`scenario path leaves the test server: ${JSON.stringify(path)}`);
+  }
+  return url;
+}
+
 /** Every query line in a chunk of server output, as { durationMs, sql }. */
 export function parseQueryLines(text) {
   const out = [];
@@ -214,7 +230,7 @@ async function main() {
         if (sc.auth === 'cookie') headers.Cookie = cookieHeader(jar);
         if (sc.auth === 'apiKey') headers['X-API-Key'] = DEFAULT_ADMIN_API_KEY;
         const started = performance.now();
-        const res = await fetch(`${baseUrl}${sc.path}`, {
+        const res = await fetch(scenarioUrl(baseUrl, sc.path), {
           method: sc.method ?? 'GET',
           headers,
           redirect: 'manual',

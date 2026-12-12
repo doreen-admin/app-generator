@@ -28,7 +28,10 @@ npm run measure:request-queries -- --iterations 10 [--reset-caches] [--detail] [
   clears the permission and API-key caches (`/api/test-utils/reset-caches`, needs
   `TEST_RESET_TOKEN`) before the first one, so cold means "caches empty".
 - `--detail` prints the queries of the last warm request grouped by verb and first table.
-- `--scenarios` takes a JSON array of `{ "name", "path", "auth": "cookie" | "apiKey" | "none", "method"? }`.
+- `--scenarios` takes a JSON array of `{ "name", "path", "auth": "cookie" | "apiKey" | "none", "method"? }`. `path` must be a path on
+  the local test server (one leading `/`); the script refuses any `path` that would resolve to
+  another origin (`//host`, `@host`, `/\host`, an absolute URL), because the requests carry the
+  session cookie and the seed API key (`scenarioUrl()`).
   The default set covers the signed-in top page, one entity list page, the anonymous login page,
   `/api/auth/session`, `/api/notifications` and one REST list with the API key.
 - The built server runs with `NODE_ENV=production` baked in, so every per-process cache is

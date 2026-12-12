@@ -20,6 +20,11 @@ const MOBILE = { width: 375, height: 667 }; // iPhone SE
 // cy.contains() is substring-based on top of that, so an unscoped
 // '{{ list_id_1 }}' can tap the wrong card (mirrors the desktop spec's
 // identical exactRe()).
+//
+// Every lookup is also scoped to the card list itself: the header (the
+// signed-in user's name) and the sidebar (entity nav labels such as 'User')
+// are server-rendered on every page and come before the cards in DOM order,
+// hidden at this viewport, so a page-wide cy.contains() would match them first.
 function exactRe(text: string): RegExp {
   return new RegExp('^' + text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$');
 }
@@ -62,7 +67,7 @@ describe('Testing {{ title }} pages and their behavior [mobile]', () => {
     it('1.2 renders one card per item with the primary value as title', () => {
       cy.task('db:populate{{ pascal }}', 1);
       cy.visit('/en/{{ parent }}');
-      cy.contains(exactRe('{{ list_id_1 }}')).should('be.visible');
+      cy.get('[data-testid="mobile-card-list"]').contains(exactRe('{{ list_id_1 }}')).should('be.visible');
       cy.get('[data-testid="mobile-card-list"] .MuiCard-root').should('have.length', {{ seed_count + 1 }});
     });
 
@@ -76,7 +81,7 @@ describe('Testing {{ title }} pages and their behavior [mobile]', () => {
 {% if can_view %}
       cy.task('db:populate{{ pascal }}', 1);
       cy.visit('/en/{{ parent }}');
-      cy.contains(exactRe('{{ list_id_1 }}')).click();
+      cy.get('[data-testid="mobile-card-list"]').contains(exactRe('{{ list_id_1 }}')).click();
       cy.url().should('include', '/{{ parent }}/view');
 {% else %}
       // {{ parent }} has can_view = false — view route is not generated.

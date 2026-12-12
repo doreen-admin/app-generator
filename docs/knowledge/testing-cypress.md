@@ -583,6 +583,16 @@ standalone documents since each is a short, self-contained fix with nothing more
   corrupting the seeded approver-role name text the newly-scoped selector then checked. Both are
   fixed; the sibling `Approve`/`Reject` selectors in the same tests carry the identical
   unscoped-selector hazard and remain an open follow-up.
+- **List-value lookups must be scoped to the list, not the page** (PR #1501). Once the root layout
+  hands the server-resolved session to `SessionProvider` (`app/[locale]/providers.tsx`), the header
+  (the signed-in user's name, e.g. "Test User") and `SessionSidebar` (entity nav labels such as
+  "User") are in the server-rendered HTML of every page, before the list in DOM order. A page-wide
+  `cy.contains()` yields the first match, so at mobile width it picked those hidden elements and
+  `be.visible` / `click()` timed out (`mobile/permission.cy.ts`, `mobile/approval_flow_crud.cy.ts`).
+  `test_spec_mobile.cy.ts.jinja2` now looks list values up inside
+  `cy.get('[data-testid="mobile-card-list"]')`, and `test_spec.cy.ts.jinja2` inside
+  `cy.get('.MuiDataGrid-root')` (`.contains()` on that subject still yields the deepest match, so a
+  `.click()` still lands on the cell's link). Write hand-written specs the same way.
 
 ---
 

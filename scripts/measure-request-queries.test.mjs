@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatTable, parseQueryLines, percentile, queryLabel, summarize } from './measure-request-queries.mjs';
+import { formatTable, parseQueryLines, percentile, queryLabel, scenarioUrl, summarize } from './measure-request-queries.mjs';
 
 describe('parseQueryLines', () => {
   it('reads plain and JSON-formatted slow-query lines and ignores the rest', () => {
@@ -55,4 +55,19 @@ describe('percentile / summarize / formatTable', () => {
     });
     expect(formatTable([{ name: 'x', ...row }])).toContain('| x | 200 | 5 | 300 | 2 / 3 | 20 / 40 |');
   });
+});
+
+describe('scenarioUrl', () => {
+  const base = 'http://localhost:4321';
+
+  it('resolves a path on the local test server', () => {
+    expect(scenarioUrl(base, '/en/user?page=2').href).toBe('http://localhost:4321/en/user?page=2');
+  });
+
+  it.each(['@evil.example/x', '//evil.example/x', '/\\evil.example/x', 'http://evil.example/x', 'en/user', '', undefined])(
+    'refuses %j, which is not a path on the test server',
+    (path) => {
+      expect(() => scenarioUrl(base, path)).toThrow(/scenario path/);
+    },
+  );
 });

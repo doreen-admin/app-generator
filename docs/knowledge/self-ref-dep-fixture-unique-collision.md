@@ -109,6 +109,12 @@ needed — the cell is the link's direct parent). Verified via DOM inspection th
 cell (`data-field="..."`) holds only its own field's text, so an anchored match against one cell
 excludes the header while still hitting the intended field.
 
+The entity's own list value (`list_id_1`, `after_create_id`, `list_id_updated`) is looked up the
+same way for the same reason, scoped to the list rather than the page:
+`cy.get('.MuiDataGrid-root').contains(exactRe(...))` on desktop and
+`cy.get('[data-testid="mobile-card-list"]').contains(exactRe(...))` on mobile (see
+`docs/knowledge/testing-cypress.md`, "Other known-fixed generated e2e/scaffold defects").
+
 ## Related, separately-fixed bug: `split_same_target_fk_deps()` stale reference
 
 A different bug in the same generated-test dependency-resolution neighborhood

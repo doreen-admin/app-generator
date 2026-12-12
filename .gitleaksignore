@@ -23,3 +23,5 @@ acae5a7a0acafe2ae0c1ba032499d23867b62513:.env.test:generic-api-key:12
 496a98d363485bc8d30363c516f80c073ff329b8:.env.test:generic-api-key:12
 # fixed non-production admin key seeded by db:seed-baseline when NODE_ENV is not production (dynamic scan workflow)
 32d5b3131978143275bd312dbceee82ddf78cc6f:.github/workflows/dynamic-scans.yml:generic-api-key:35
+# unit-test HMAC key fixture, replaced in the tree by a non-secret-looking value; history only
+de7d063e1ed994a1a24b15e8e908be430bcf1d9c:lib/auth/forwarded-session.test.ts:generic-api-key:10
