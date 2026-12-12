@@ -5,6 +5,17 @@ and this project adheres to Semantic Versioning (https://semver.org/).
 
 ## [Unreleased]
 ### Added
+- **An after-hook can write another entity in the parent's transaction through a checked entry point** (Issue
+  #1502): `lib/<entity>/checked.ts` gets `checkedAdd<Entity>InTx(tx, actorId, ...)` and the update / delete forms.
+  They run the same permission, validation, audit and hook steps inside the hook's `tx`; a failure there rolls back
+  the parent too, and notifications, cache invalidation and file removal wait for the parent's commit. Generated
+  services now open their transactions through `runInTransaction` (`lib/_transaction.ts`); only an explicit join
+  joins. x-payment creates and item-reservation writes have no `InTx` form. See
+  `docs/knowledge/multi-tenancy-and-permissions.md` ("Writing another entity from an after-hook").
+- **A consumer app keeps its own `check:handwritten-routes` allowlist** (Issue #1505):
+  `prj/code_generator/check_handwritten_routes_allowlist.consumer.yaml`, copied in by `prj:sync`, is read in addition
+  to the generator's list (`exemptions:` and `direct_writes:`). Every entry needs a `reason` and an `expires` date; an
+  expired entry fails the check and a stale one is reported. See `docs/knowledge/multi-tenancy-and-permissions.md`.
 - **`helper_custom.ts` can add relations among the generated test rows** (Issue #1495): a new optional
   `afterDependencies(scope, rows, db)` export is called with the dependency rows a generated test helper made
   (`populate<Entity>Dependencies()`, and per record in `populate<Entity>Data()` / `FullData()`), so a consumer
@@ -58,6 +69,13 @@ and this project adheres to Semantic Versioning (https://semver.org/).
   of drawing their bars on top of each other. See `docs/knowledge/dashboard-guide.md` ("Problem messages").
 
 ### Fixed
+- **The view page passes a snake_case `x-custom-component` field by its record name** (Issue #1503):
+  `<ClearedLayout value={src.cleared_layout} />` instead of the camelCase `src.clearedLayout`, which failed the type
+  check (TS2551).
+- **`prj:sync` follows a consumer that removes its own model, field or message** (Issue #1504): the schema drop guard
+  and the `messages/*.json` merge read the generator's side from its committed copy (`git show HEAD:<path>`), not
+  from the working copy left by the previous sync. A generator addition missing from `prj/` is still refused. See
+  `docs/knowledge/prj-sync-schema-drop-guard.md`.
 - **`db:grantAllPermissions` also grants a picker target that has screens but no REST API**: a form's picker calls
   `search<Target>Options()`, which checks read on the target, so a target with `api: false` left the generated UI
   spec's form refusing to render. A hand-written Cypress task that `create`s the Administrator's permission row for
