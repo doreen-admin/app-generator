@@ -7,10 +7,19 @@
 // service function with the same arguments. A denial throws AppError (PERMISSION_DENIED -> 403,
 // NOT_FOUND -> 404), which handleApiError and the Server Action helpers already translate.
 //
+// The `...InTx(tx, actorId, ...)` forms run the same checks and the same service call inside the transaction
+// `tx`, normally the one an after-hook (service_after_create.ts, ...) of another entity receives (Issue #1502):
+// the write commits with that entity's write, and a throw here rolls both back. See lib/_transaction.ts.
+// A write that needs a transaction of its own (x-payment's checkout, an item reservation's Serializable
+// isolation) has no InTx form.
+//
 // Plain module, deliberately without the Server Action directive: the actor id is a parameter, so these must never be client-callable.
 // Resolve the actor from the session or the API key first (authenticate() / getSessionUserIdOrThrow()).
-{% if can_update or can_delete %}
-import prisma from '@/lib/prisma';
+{% set _in_tx_add = can_create and not is_payment and not item_reservation_create_code %}
+{% set _in_tx_update = can_update and not item_reservation_update_check_code %}
+{% set _tx_imports = [] %}{% if can_update or can_delete %}{% set _ = _tx_imports.append('currentDb') %}{% endif %}{% if _in_tx_add or _in_tx_update or can_delete %}{% set _ = _tx_imports.append('joinTransaction') %}{% set _ = _tx_imports.append('type Tx') %}{% endif %}
+{% if _tx_imports %}
+import { {{ _tx_imports | join(', ') }} } from '@/lib/_transaction';
 {% endif %}
 {% set _core = [] %}{% if can_create %}{% set _ = _core.append('assertCanCreate') %}{% endif %}{% if can_delete %}{% set _ = _core.append('assertCanDeleteRecords') %}{% endif %}{% if can_update %}{% set _ = _core.append('assertCanWriteRecord') %}{% endif %}{% if can_update or can_delete %}{% set _ = _core.append('type CheckedRecordSpec') %}{% endif %}
 {% set _svc = [] %}{% if can_create %}{% set _ = _svc.append('add' ~ parent_pascal) %}{% endif %}{% if can_update %}{% set _ = _svc.append('update' ~ parent_pascal) %}{% endif %}{% if can_delete %}{% set _ = _svc.append('delete' ~ parent_pascal) %}{% endif %}{% if can_delete and delete_reference_check %}{% set _ = _svc.append('assertDeleteReferencesReachable' ~ parent_pascal) %}{% endif %}
@@ -18,16 +27,17 @@ import { {{ _core | join(', ') }} } from '@/lib/_checked_write';
 import { {{ _svc | join(', ') }} } from './service';
 {% if can_update or can_delete %}
 
+// Reads through the joined transaction inside an InTx call, so a record written earlier in it is found.
 async function load{{ parent_pascal }}(id: string, orgIds: string[] | null) {
 {% if should_filter_by_org %}
 {% if org_relationship_optional %}
-  return prisma.{{ model }}.findFirst({ where: { id, OR: [{ organization_id: { in: orgIds ?? [] } }, { organization_id: null }] }, select: {{ item_context_select }} });
+  return currentDb().{{ model }}.findFirst({ where: { id, OR: [{ organization_id: { in: orgIds ?? [] } }, { organization_id: null }] }, select: {{ item_context_select }} });
 {% else %}
-  return prisma.{{ model }}.findFirst({ where: { id, organization_id: { in: orgIds ?? [] } }, select: {{ item_context_select }} });
+  return currentDb().{{ model }}.findFirst({ where: { id, organization_id: { in: orgIds ?? [] } }, select: {{ item_context_select }} });
 {% endif %}
 {% else %}
   void orgIds;
-  return prisma.{{ model }}.findUnique({ where: { id }, select: {{ item_context_select }} });
+  return currentDb().{{ model }}.findUnique({ where: { id }, select: {{ item_context_select }} });
 {% endif %}
 }
 
@@ -54,6 +64,13 @@ export async function checkedAdd{{ parent_pascal }}(actorId: string, ...args: Ad
   await assertCanCreate('{{ parent }}', actorId);
   return add{{ parent_pascal }}(actorId, ...args);
 }
+{% if _in_tx_add %}
+
+/** checkedAdd{{ parent_pascal }} inside the transaction `tx` (Issue #1502): a throw rolls back `tx`'s whole transaction. */
+export async function checkedAdd{{ parent_pascal }}InTx(tx: Tx, actorId: string, ...args: Add{{ parent_pascal }}Args): ReturnType<typeof add{{ parent_pascal }}> {
+  return joinTransaction(tx, () => checkedAdd{{ parent_pascal }}(actorId, ...args));
+}
+{% endif %}
 {% endif %}
 {% if can_update %}
 
@@ -64,6 +81,13 @@ export async function checkedUpdate{{ parent_pascal }}(actorId: string, id: stri
   await assertCanWriteRecord({{ parent_camel }}CheckedSpec, 'update', actorId, id);
   return update{{ parent_pascal }}(actorId, id, ...args);
 }
+{% if _in_tx_update %}
+
+/** checkedUpdate{{ parent_pascal }} inside the transaction `tx` (Issue #1502): a throw rolls back `tx`'s whole transaction. */
+export async function checkedUpdate{{ parent_pascal }}InTx(tx: Tx, actorId: string, id: string, ...args: Update{{ parent_pascal }}Args): Promise<void> {
+  return joinTransaction(tx, () => checkedUpdate{{ parent_pascal }}(actorId, id, ...args));
+}
+{% endif %}
 {% endif %}
 {% if can_delete %}
 
@@ -78,5 +102,10 @@ export async function checkedDelete{{ parent_pascal }}(actorId: string, ids: str
   await assertDeleteReferencesReachable{{ parent_pascal }}(actorId, _ids);
 {% endif %}
   await delete{{ parent_pascal }}({% if is_audited %}actorId, {% endif %}_ids);
+}
+
+/** checkedDelete{{ parent_pascal }} inside the transaction `tx` (Issue #1502): a throw rolls back `tx`'s whole transaction. */
+export async function checkedDelete{{ parent_pascal }}InTx(tx: Tx, actorId: string, ids: string[]): Promise<void> {
+  return joinTransaction(tx, () => checkedDelete{{ parent_pascal }}(actorId, ids));
 }
 {% endif %}

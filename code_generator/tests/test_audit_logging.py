@@ -187,7 +187,7 @@ def test_unaudited_delete_keeps_original_signature():
     # longer distinguishes the unaudited variant from the audited one the
     # way it used to (that distinction is the recordAuditEvent call itself,
     # asserted by test_audited_delete_wraps_in_transaction_and_logs_each_id).
-    assert "await prisma.$transaction(async (tx) => {" in out
+    assert "await runInTransaction(async (tx) => {" in out
     assert "for (const { id } of _deleteRows)" in out
     assert "await afterDelete(tx, id);" in out
     assert "action: 'thing:delete'" not in out

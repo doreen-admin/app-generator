@@ -109,9 +109,9 @@ def test_add_and_update_check_the_reference_before_writing():
     add_body = _body(rendered, 'addWidget')
     update_body = _body(rendered, 'updateWidget')
     assert 'assertFkReferencesUsable(actorId' in add_body
-    assert add_body.index('assertFkReferencesUsable') < add_body.index('prisma.$transaction')
+    assert add_body.index('assertFkReferencesUsable') < add_body.index('runInTransaction(')
     assert 'assertFkReferencesUsable(actorId' in update_body
-    assert update_body.index('assertFkReferencesUsable') < update_body.index('prisma.$transaction')
+    assert update_body.index('assertFkReferencesUsable') < update_body.index('runInTransaction(')
     # update compares against the stored value so an unchanged reference is not re-checked
     assert 'previousId: _fkPrevious?.gadget_id' in update_body
     assert "model: 'unit'" in rendered

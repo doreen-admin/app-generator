@@ -445,6 +445,9 @@ docs/generated/
 # prj:sync record of the files it copied from ../prj (scripts/prj_sync.py, Issue #619)
 .prj-sync-manifest.json
 .prj-sync-excluded-tests.json
+# A consumer app's own check:handwritten-routes entries, copied in by prj:sync from
+# prj/code_generator/ (Issue #1505); the generator ships none.
+code_generator/check_handwritten_routes_allowlist.consumer.yaml
 
 # Semgrep scan output (scripts/semgrep_scan.sh)
 semgrep-results/

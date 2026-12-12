@@ -270,6 +270,26 @@ def inject_payable_into_schema(schema_prisma_path: Path) -> None:
 # Rendering helpers
 # ---------------------------------------------------------------------------
 
+
+_PRISMA_DEFAULT_IMPORT = "import prisma from '@/lib/prisma';\n"
+
+
+def _drop_unused_prisma_import(code: str) -> str:
+    """Remove the `prisma` default import from a rendered module that no longer uses it.
+
+    service.ts opens its transactions through runInTransaction (lib/_transaction.ts, Issue #1502), so an
+    entity whose service reads nothing outside the transaction no longer refers to `prisma` at all.
+    Comments do not count as a use.
+    """
+    body = code.replace(_PRISMA_DEFAULT_IMPORT, '', 1)
+    if body == code:
+        return code
+    code_only = re.sub(r'/\*.*?\*/', '', body, flags=re.S)
+    code_only = re.sub(r'(?m)//.*$', '', code_only)
+    # An identifier use, not a path segment such as '@/app/generated/prisma/client'.
+    return code if re.search(r'(?<![\w/@.$])prisma\b(?!/)', code_only) else body
+
+
 def _render(env: Environment, template_name: str, ctx: dict) -> str:
     tmpl = env.get_template(template_name)
     return tmpl.render(**ctx)
@@ -1968,7 +1988,7 @@ def generate(schema_path: str, output_dir: str) -> None:
         if can_new or can_edit or can_delete or needs_submit_action:
             svc_ctx = {**ctx, **service_context(ctx, schema)}
             if can_new or can_edit or can_delete:
-                _write(lib_dir / 'service.ts', _render(env, 'service.ts.jinja2', svc_ctx))
+                _write(lib_dir / 'service.ts', _drop_unused_prisma_import(_render(env, 'service.ts.jinja2', svc_ctx)))
                 # Permission-checked write entry points for hand-written code (Issue #1257).
                 _write(lib_dir / 'checked.ts', _render(env, 'checked_service.ts.jinja2', svc_ctx))
                 if can_new or can_edit:

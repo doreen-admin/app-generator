@@ -75,9 +75,14 @@ def test_service_clears_permission_cache_after_each_write_commits(model):
     for i, ln in enumerate(lines):
         if ln != CALL:
             continue
-        # The call follows the transaction (and its catch block), never sits in it.
-        prev = [p for p in lines[:i] if p and not p.startswith('//')][-1]
-        assert prev in ('}', '});'), f'call at line {i} follows {prev!r}'
+        # The call follows the transaction (and its catch block), never sits in it: it opens the
+        # post-commit job, which waits for an outer commit when the write joined one (Issue #1502).
+        code = [p for p in lines[:i] if p and not p.startswith('//')]
+        if code[-1] == 'const result = _committed;':
+            code = code[:-1]
+        assert code[-1] == 'await afterCommit(async () => {', f'call at line {i} follows {code[-1]!r}'
+        assert code[-2] in ('}', '});') or code[-2] == 'const _committed = result;', \
+            f'post-commit job at line {i} follows {code[-2]!r}'
     for fn in ('add', 'update', 'delete'):
         body = re.search(rf'export async function {fn}\w+\(.*?\n}}\n', out, re.S).group(0)
         assert body.count(CALL) == 1, f'{fn} function must clear the cache once'

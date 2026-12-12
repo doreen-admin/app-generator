@@ -18,7 +18,7 @@ returns:
 
 ```ts
 export async function addLeaveRequest(...) {
-  return await prisma.$transaction(async (tx) => {
+  return await runInTransaction(async (tx) => {   // lib/_transaction.ts
     const created = await tx.leave_request.create({ data: { ... } });
     // ... other post-create blocks (nested creates, reservation allocation,
     // approval edge trigger, audit event) ...
@@ -40,6 +40,13 @@ Two consequences follow directly from being in-tx:
 - **The hook can read/write anything already visible inside the
   transaction**, via the `tx` client it receives — including the row it was
   just called for.
+- **A write to another entity goes through that entity's checked `InTx`
+  entry point** (`checkedAdd<Other>InTx(tx, actorId, ...)` and the update /
+  delete forms, Issue #1502), not through `tx.<model>` directly: it joins
+  this transaction, runs the other entity's permission, validation, audit
+  and hooks inside it, and a failure there rolls back this create as well.
+  See `multi-tenancy-and-permissions.md` "Writing another entity from an
+  after-hook".
 
 The default (unedited) stub is a no-op — every entity must keep generating
 correctly with zero customization. **Do not implement a default that
@@ -141,7 +148,7 @@ Exact mirrors of `afterCreate`, called from `update{Parent}()`/
 other write in that transaction has completed. `delete{Parent}()` for a
 non-audited entity previously issued several independent `prisma.*` calls
 with no shared transaction at all; it is now wrapped in its own
-`prisma.$transaction()` for exactly this reason -- without a transaction,
+transaction (`runInTransaction`) for exactly this reason -- without a transaction,
 `afterDelete` throwing would do nothing to undo a delete that had already
 committed.
 

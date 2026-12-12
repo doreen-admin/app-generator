@@ -79,7 +79,7 @@ def test_child_fk_to_org_scoped_target_is_checked_on_add_before_the_write():
     rendered, _ = _render(_schema())
     add_body = _body(rendered, 'addWidget')
     assert "model: 'gadget', id: f.gadget_id" in add_body
-    assert add_body.index("model: 'gadget'") < add_body.index('prisma.$transaction')
+    assert add_body.index("model: 'gadget'") < add_body.index('runInTransaction(')
 
 
 def test_child_fk_is_checked_on_update_against_the_stored_value():
@@ -87,7 +87,7 @@ def test_child_fk_is_checked_on_update_against_the_stored_value():
     update_body = _body(rendered, 'updateWidget')
     assert "model: 'gadget', id: f.gadget_id" in update_body
     assert 'previousId: f.id ? _partsFkPrev.get(f.id)?.gadget_id : undefined' in update_body
-    assert update_body.index("model: 'gadget'") < update_body.index('prisma.$transaction')
+    assert update_body.index("model: 'gadget'") < update_body.index('runInTransaction(')
 
 
 def test_child_fk_to_a_system_global_target_is_checked_for_read_permission():

@@ -4233,8 +4233,24 @@ def service_context(ctx: dict, schema: dict | None = None) -> dict:
     )
 
     is_payment = bool(ctx.get('is_payment'))
+    # Issue #1502: every write runs in runInTransaction (lib/_transaction.ts), so a hook can
+    # join it through joinTransaction; work after the commit goes through afterCommit. The
+    # conditions mirror the afterCommit blocks of service.ts.jinja2.
+    _uses_after_commit = (
+        (can_create and (invalidates_permission_cache or has_assignee_id or child_assignee_notify_create_code))
+        or (can_update and (invalidates_permission_cache or has_assignee_id or child_assignee_notify_update_code))
+        or (can_delete and (invalidates_permission_cache or ctx.get('invalidates_api_key_cache')
+                            or ctx.get('bridge_attachment_cleanup')))
+    )
+    _transaction_imports = [
+        'runInTransaction' if (can_create or can_update or can_delete) else '',
+        'afterCommit' if _uses_after_commit else '',
+        'isInJoinedTransaction' if (is_payment and can_create) else '',
+    ]
+    _transaction_imports = [n for n in _transaction_imports if n]
     utility_code = (
         f"import prisma from '@/lib/prisma';\n"
+        + (f"import {{ {', '.join(_transaction_imports)} }} from '@/lib/_transaction';\n" if _transaction_imports else '')
         + (f"import {{ Prisma }} from '@/app/generated/prisma/client';\n" if has_item_reservation or can_create or can_update else '')
         + (
             # normalizeChildRefs is only ever referenced inside
@@ -4927,9 +4943,11 @@ def form_view_context(ctx: dict, schema: dict | None = None) -> dict:
             f"      />"
         )
 
-    # Custom view fields
+    # Custom view fields. `src` is the record as read, so the field keeps its schema
+    # name (`src.cleared_layout`), not the camelCase state name safe_var_name()
+    # gives the upsert form's local variables (Issue #1503).
     for p in custom_view_props:
-        jsx_by_field[p] = f"      <{to_pascal_case(p)} value={{src.{safe_var_name(p)}}} />"
+        jsx_by_field[p] = f"      <{to_pascal_case(p)} value={{src.{p}}} />"
     custom_view_imports = '\n'.join(
         f"import {to_pascal_case(p)} from './{p}';" for p in custom_view_props
     )
