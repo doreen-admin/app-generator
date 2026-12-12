@@ -1070,6 +1070,73 @@ exclusion list, the `?redirect=` return-to-original-page mechanism, and
 its open-redirect defense — see
 `docs/knowledge/unauthenticated-page-redirect.md`.
 
+### One session lookup per request
+
+Resolving a session (`auth()`, or the proxy's `auth()` wrapper) runs the
+`jwt()` callback, whose user + `web_session` lookup is one DB round trip:
+the price of server-side revocation (#1127) and MFA drift detection. It is
+paid once per request:
+
+- **`proxy.ts` resolves the session only where it uses it**, on protected
+  pages. `/api/auth/*` (Auth.js resolves it itself where needed) and the
+  public paths (`/login`, `/legal`, ...) go through the proxy without the
+  `auth()` wrapper; the outer `proxy()` handles them and calls the wrapped
+  `authProxy` only for the rest.
+- **The render takes the proxy's session.** On a protected page the proxy
+  sets the request header `x-app-forwarded-session`
+  (`lib/auth/forwarded-session.ts`) to the session it resolved, signed with
+  an HMAC keyed from `AUTH_SECRET` and stamped with the time.
+  `getCookieSession()` (`lib/authz.ts`), behind `getSessionUserId()` and
+  `getSessionForClientProvider()`, uses it when the signature verifies and
+  it is under 30 seconds old, and otherwise calls `auth()` as before.
+- **Why the header can be trusted**: the proxy deletes any client-sent copy
+  on every path it matches before anything reads it; on the paths it does
+  not match (`/api/*` other than `/api/auth/*`) a client can send one, but
+  cannot sign it, and an unverifiable value only means "resolve it
+  yourself". It never reaches the client. It carries the proxy's answer for
+  this request, so revocation and MFA re-arming apply exactly as before.
+- Code outside a request (scripts, scheduled tasks) has no headers;
+  `getCookieSession()` then resolves the session itself.
+- `completeMfaChallenge()` (`app/[locale]/mfa-challenge/actions.ts`) still
+  calls `auth()` directly; it runs once per challenge and is left as is.
+
+Tests: `lib/auth/forwarded-session.test.ts` (signature, tampering, age),
+`lib/authz_forwarded_session.test.ts` (used when valid, ignored otherwise,
+required-MFA-enrolment restriction kept). Measured with
+`npm run measure:request-queries` (`docs/knowledge/request-cost-measurement.md`):
+a signed-in page went from 2 session lookups to 1, `GET /api/auth/session`
+from 2 to 1.
+
+### The client session (`useSession()`) starts from the server
+
+Every `auth()` resolution, including `GET /api/auth/session`, runs the
+`jwt()` callback's user and `web_session` lookup (one DB round trip). A
+`SessionProvider` given no `session` prop fetches that endpoint on every page
+load and again whenever the tab becomes visible. To avoid both:
+
+- The root layout (`app/[locale]/layout.tsx`) reads the session with
+  `getSessionForClientProvider()` (`lib/authz.ts`), which shares the
+  request's `auth()` call with `getSessionUserId()`, and passes it to
+  `Providers` (`app/[locale]/providers.tsx`), which hands it to
+  `<SessionProvider session={...}>`. The object is the one
+  `/api/auth/session` already returns to the browser, so nothing new is
+  disclosed. `session` is a required prop of `Providers`, so a caller cannot
+  silently fall back to fetching.
+- `refetchOnWindowFocus={false}`. Sign-in and sign-out in another tab still
+  reach the tab through next-auth's broadcast channel, and `signIn()` /
+  `update()` refresh the client session themselves. A session that expires
+  or is revoked while the tab is hidden stays shown as signed in until the
+  next navigation, which `proxy.ts` then redirects to `/login`. The client
+  session only drives display (header, sidebar); access is decided on the
+  server on every request.
+
+`SessionProvider` reads the `session` prop only on mount, and the layout does
+not re-render on client navigation, so flows that change the session use a
+full navigation (`window.location`, the login and MFA challenge pages) or
+next-auth's `signIn()` / `update()`, which refetch. Keep it that way for a
+new flow. `app/[locale]/providers.test.tsx` checks that neither page load
+nor focus requests `/api/auth/session`.
+
 ---
 
 ## Why `user.password` is nullable

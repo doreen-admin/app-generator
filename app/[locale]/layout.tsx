@@ -7,7 +7,7 @@ import Footer from './@footer/page';
 import SessionSidebar from '@/components/_standard/SessionSidebar';
 import { siteConfig, themeConfig } from '@/lib/site-config';
 import { routing } from '@/i18n/routing';
-import { canAccessEntity } from '@/lib/authz';
+import { canAccessEntity, getSessionForClientProvider } from '@/lib/authz';
 import { getScheduledTaskOperatorId } from '@/lib/scheduled-tasks/access';
 
 export const metadata: Metadata = {
@@ -29,6 +29,9 @@ export default async function LocaleLayout({
   const { locale } = await params;
   setRequestLocale(locale);
   const messages = await getMessages();
+  // Handed to the client SessionProvider so useSession() starts from the
+  // server's answer instead of fetching /api/auth/session on every page load.
+  const session = await getSessionForClientProvider();
 
   // Hide sidebar menus for entities the current user cannot read — surfacing a
   // link that only leads to an access-denied error is confusing. Home ("/") and
@@ -48,7 +51,7 @@ export default async function LocaleLayout({
 
   return (
     <NextIntlClientProvider messages={messages}>
-      <Providers>
+      <Providers session={session}>
         <div className="min-h-screen flex flex-col">
           <Header />
           <div className="flex flex-1 relative">

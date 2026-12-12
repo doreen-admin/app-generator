@@ -14,6 +14,11 @@ import { {% if needs_fill %}fillDataGridRow{% if needs_select or needs_empty or 
 // dep's display name need an exact-match anchor instead (cmd_614: widened
 // from self-ref-only to all entities — partial-match collisions aren't
 // specific to self-referential deps).
+//
+// List-value lookups are also scoped to the DataGrid: the header (the
+// signed-in user's name) and the sidebar (entity nav labels such as 'User')
+// are server-rendered on every page and come before the grid in DOM order, so a
+// page-wide cy.contains() can match them instead of the row.
 function exactRe(text: string): RegExp {
   return new RegExp('^' + text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$');
 }
@@ -56,7 +61,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
       cy.task('db:populate{{ pascal }}', 1);
       cy.visit('/en/{{ parent }}');
       cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
-      cy.contains(exactRe('{{ list_id_1 }}')).scrollIntoView().should('be.visible');
+      cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).scrollIntoView().should('be.visible');
       getDataGridTotalRowCount().should('eq', {{ seed_count + 1 }});
     });
 
@@ -64,7 +69,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
       cy.task('db:populate{{ pascal }}', 3);
       cy.visit('/en/{{ parent }}');
       cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
-      cy.contains(exactRe('{{ list_id_1 }}')).scrollIntoView().should('be.visible');
+      cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).scrollIntoView().should('be.visible');
       // Use aria-rowcount for the total (getDataGridRowCount counts only virtualised DOM rows)
       getDataGridTotalRowCount().should('eq', {{ seed_count + 3 }});
     });
@@ -121,7 +126,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
 {% elif after_create_id_is_expr %}
 {{ I }}cy.contains('.MuiDataGrid-cell', exactRe(deps.{{ primary_dep_var_for_list }}.name)).scrollIntoView().should('be.visible');
 {% else %}
-{{ I }}cy.contains(exactRe('{{ after_create_id }}')).scrollIntoView().should('be.visible');
+{{ I }}cy.get('.MuiDataGrid-root').contains(exactRe('{{ after_create_id }}')).scrollIntoView().should('be.visible');
 {% endif %}
 {% endif %}
 {% if can_view and can_list %}
@@ -141,7 +146,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
 {{ I }}cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
 {{ I }}cy.get('.MuiDataGrid-row').last().find('a').first().click();
 {% else %}
-{{ I }}cy.contains(exactRe('{{ after_create_id }}')).click();
+{{ I }}cy.get('.MuiDataGrid-root').contains(exactRe('{{ after_create_id }}')).click();
 {% endif %}
 {{ I }}cy.url().should('include', '/{{ parent }}/view');
 {% for cmd in required_assert_cmds_no_bool %}
@@ -223,7 +228,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
 {% elif after_create_id_is_expr %}
 {{ I }}cy.contains('.MuiDataGrid-cell', exactRe(deps.{{ primary_dep_var_for_list }}.name)).scrollIntoView().should('be.visible');
 {% else %}
-{{ I }}cy.contains(exactRe('{{ after_create_id }}')).scrollIntoView().should('be.visible');
+{{ I }}cy.get('.MuiDataGrid-root').contains(exactRe('{{ after_create_id }}')).scrollIntoView().should('be.visible');
 {% endif %}
 {% endif %}
 {% if can_view and can_list %}
@@ -236,7 +241,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
 {{ I }}cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
 {{ I }}cy.get('.MuiDataGrid-row').last().find('a').first().click();
 {% else %}
-{{ I }}cy.contains(exactRe('{{ after_create_id }}')).click();
+{{ I }}cy.get('.MuiDataGrid-root').contains(exactRe('{{ after_create_id }}')).click();
 {% endif %}
 {{ I }}cy.url().should('include', '/{{ parent }}/view');
 {% for cmd in all_assert_cmds_no_bool %}
@@ -274,7 +279,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
 {% if list_id_is_unique %}
         cy.visit('/en/{{ parent }}');
         cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
-        cy.contains(exactRe('{{ list_id_1 }}')).click();
+        cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).click();
 {% else %}
         {# list_id_1 ('{{ list_id_1 }}') is not guaranteed unique in the DB —
            a self-ref m2m dep (cmd_646) or another row can share the same
@@ -363,13 +368,13 @@ describe('Testing {{ title }} pages and their behavior', () => {
         cy.url().should('not.include', '/{{ parent }}/');
 {% if can_list %}
         cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
-        cy.contains(exactRe('{{ list_id_1 }}')).scrollIntoView().should('be.visible');
+        cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).scrollIntoView().should('be.visible');
 {% endif %}
 {% if can_view %}
         // Verify on view page
 {% if can_list %}
 {% if list_id_is_unique %}
-        cy.contains(exactRe('{{ list_id_1 }}')).click();
+        cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).click();
 {% else %}
         {# See the entry-navigation comment above — list_id_1 may not be
            unique, so navigate straight to the known id instead. #}
@@ -444,7 +449,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
         cy.visit('/en/{{ parent }}');
         cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
 {% if list_id_is_unique %}
-        cy.contains(exactRe('{{ list_id_1 }}')).click();
+        cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).click();
 {% else %}
         cy.contains('.MuiDataGrid-cell', exactRe('{{ list_id_1 }}')).find('a').first().click();
 {% endif %}
@@ -478,7 +483,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
         cy.url().should('not.include', '/{{ parent }}/');
 {% if can_list %}
         cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
-        cy.contains(exactRe('{{ list_id_1 }}')).scrollIntoView().should('be.visible');
+        cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).scrollIntoView().should('be.visible');
 {% endif %}
       });
     });
@@ -519,7 +524,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
         cy.url().should('include', '/{{ parent }}');
         cy.url().should('not.include', '/{{ parent }}/');
 {% if can_list and list_id_is_unique %}
-        cy.contains(exactRe('{{ list_id_updated }}')).scrollIntoView().should('be.visible');
+        cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_updated }}')).scrollIntoView().should('be.visible');
 {% endif %}
 {% if can_view and can_list %}
         // Verify on view page
@@ -528,7 +533,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
         // range issues (the renamed value may be beyond the initial viewport).
         cy.visit(`/en/{{ parent }}/view/${records[0].id}`);
 {% else %}
-        cy.contains(exactRe('{{ list_id_updated }}')).click();
+        cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_updated }}')).click();
 {% endif %}
         cy.url().should('include', '/{{ parent }}/view');
 {% if not check_field_skip %}
@@ -570,7 +575,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
 {% if list_id_is_unique %}
       // Confirm the row is present before deleting, so the closing
       // `not.exist` assertion below can only pass because of the delete.
-      cy.contains(exactRe('{{ list_id_1 }}')).should('be.visible');
+      cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).should('be.visible');
 {% else %}
       // No unique primary link to target: confirm the populated rows are
       // present before deleting, so the closing row-count check can only
@@ -581,7 +586,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
       cy.get('div').find('button[aria-label="Delete Selected"]').first().click();
       cy.get('div[role="dialog"]').find('button').contains('Delete').first().click();
 {% if list_id_is_unique %}
-      cy.contains(exactRe('{{ list_id_1 }}')).should('not.exist');
+      cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).should('not.exist');
 {% endif %}
       getDataGridTotalRowCount().should('eq', 1);
 {% else %}
@@ -609,7 +614,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
 {% if list_id_is_unique %}
       // Confirm the row is present before deleting, so the closing
       // `not.exist` assertion below can only pass because of the delete.
-      cy.contains(exactRe('{{ list_id_1 }}')).should('be.visible');
+      cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).should('be.visible');
 {% else %}
       // No unique primary link to target: confirm the populated rows are
       // present before deleting, so the closing row-count check can only
@@ -620,7 +625,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
       cy.get('div').find('button[aria-label="Delete Selected"]').first().click();
       cy.get('div[role="dialog"]').find('button').contains('Delete').first().click();
 {% if list_id_is_unique %}
-      cy.contains(exactRe('{{ list_id_1 }}')).should('not.exist');
+      cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).should('not.exist');
 {% endif %}
       getDataGridTotalRowCount().should('eq', 1);
 {% else %}
@@ -655,7 +660,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
       cy.visit('/en/{{ parent }}');
       cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
 {% if list_id_is_unique %}
-      cy.contains(exactRe('{{ list_id_1 }}')).click();
+      cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).click();
 {% else %}
       // Confirm the populated row is present before opening and deleting it.
       getDataGridTotalRowCount().should('eq', {{ seed_count + 1 }});
@@ -674,7 +679,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
       cy.url().should('include', '/{{ parent }}');
       cy.url().should('not.include', '/{{ parent }}/');
 {% if list_id_is_unique %}
-      cy.contains(exactRe('{{ list_id_1 }}')).should('not.exist');
+      cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).should('not.exist');
 {% endif %}
 {% else %}
       cy.task<any[]>('db:populate{{ pascal }}', 1).then((records) => {
@@ -774,7 +779,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
       cy.visit('/en/{{ parent }}');
       cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
 {% if list_id_is_unique %}
-      cy.contains(exactRe('{{ list_id_1 }}')).click();
+      cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).click();
 {% else %}
       cy.contains('.MuiDataGrid-cell', exactRe('{{ list_id_1 }}')).find('a').first().click();
 {% endif %}
@@ -811,7 +816,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
         cy.visit('/en/{{ parent }}');
         cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
 {% if list_id_is_unique %}
-        cy.contains(exactRe('{{ list_id_1 }}')).click();
+        cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).click();
 {% else %}
         cy.contains('.MuiDataGrid-cell', exactRe('{{ list_id_1 }}')).find('a').first().click();
 {% endif %}
@@ -918,7 +923,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
           cy.visit('/en/{{ parent }}');
           cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
 {% if list_id_is_unique %}
-          cy.contains(exactRe('{{ list_id_1 }}')).click();
+          cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).click();
 {% else %}
           cy.contains('.MuiDataGrid-cell', exactRe('{{ list_id_1 }}')).find('a').first().click();
 {% endif %}
@@ -957,7 +962,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
           cy.visit('/en/{{ parent }}');
           cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
 {% if list_id_is_unique %}
-          cy.contains(exactRe('{{ list_id_1 }}')).click();
+          cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).click();
 {% else %}
           cy.contains('.MuiDataGrid-cell', exactRe('{{ list_id_1 }}')).find('a').first().click();
 {% endif %}
@@ -994,7 +999,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
           cy.visit('/en/{{ parent }}');
           cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
 {% if list_id_is_unique %}
-          cy.contains(exactRe('{{ list_id_1 }}')).click();
+          cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).click();
 {% else %}
           cy.contains('.MuiDataGrid-cell', exactRe('{{ list_id_1 }}')).find('a').first().click();
 {% endif %}
@@ -1070,7 +1075,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
           cy.visit('/en/{{ parent }}');
           cy.get('.MuiDataGrid-virtualScroller').scrollTo('bottom', { ensureScrollable: false });
 {% if list_id_is_unique %}
-          cy.contains(exactRe('{{ list_id_1 }}')).click();
+          cy.get('.MuiDataGrid-root').contains(exactRe('{{ list_id_1 }}')).click();
 {% else %}
           cy.contains('.MuiDataGrid-cell', exactRe('{{ list_id_1 }}')).find('a').first().click();
 {% endif %}
@@ -1125,7 +1130,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
           cy.contains('.MuiDataGrid-cell', exactRe(deps.{{ primary_dep_var_for_list }}.name)).find('a').first().click();
 {% endif %}
 {% else %}
-          cy.contains(exactRe('{{ after_create_id }}')).click();
+          cy.get('.MuiDataGrid-root').contains(exactRe('{{ after_create_id }}')).click();
 {% endif %}
           cy.url().should('include', '/{{ parent }}/view');
           // Requestor is in requestorRole → both flows apply → 2 approval_requests
@@ -1157,7 +1162,7 @@ describe('Testing {{ title }} pages and their behavior', () => {
           cy.contains('.MuiDataGrid-cell', exactRe(deps.{{ primary_dep_var_for_list }}.name)).find('a').first().click();
 {% endif %}
 {% else %}
-          cy.contains(exactRe('{{ after_create_id }}')).click();
+          cy.get('.MuiDataGrid-root').contains(exactRe('{{ after_create_id }}')).click();
 {% endif %}
           cy.url().should('include', '/{{ parent }}/view');
           // noRoleUser not in requestorRole → only flowWithoutRole applies → 1 approval_request

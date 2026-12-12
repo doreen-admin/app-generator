@@ -1,6 +1,7 @@
 "use client";
 
 import { SessionProvider } from "next-auth/react";
+import type { Session } from "next-auth";
 import { SidebarProvider } from "@/components/_standard/SidebarContext";
 import { useMemo } from "react";
 import { useLocale } from "next-intl";
@@ -62,7 +63,14 @@ const themeOptions: ThemeOptions = {
   },
 };
 
-export default function Providers({ children }: { children: React.ReactNode }) {
+export default function Providers({
+  children,
+  session,
+}: {
+  children: React.ReactNode;
+  /** The server-resolved session (null when signed out), from the root layout. */
+  session: Session | null;
+}) {
   const locale = useLocale();
   // The locale bundles carry DataGrid / picker `localeText`, so every grid and
   // picker below follows the active app locale without per-component props.
@@ -71,7 +79,14 @@ export default function Providers({ children }: { children: React.ReactNode }) {
     [locale],
   );
   return (
-    <SessionProvider>
+    // `session` starts useSession() from the server's answer, so the browser
+    // does not fetch /api/auth/session on each page load (every fetch runs the
+    // jwt() callback's DB lookup in auth.ts). refetchOnWindowFocus is off for
+    // the same reason: sign-in and sign-out in another tab still reach this
+    // one through next-auth's broadcast, signIn() and update() refresh the
+    // session themselves, and the server (proxy.ts, lib/authz.ts) decides
+    // access on every request regardless of what the client holds.
+    <SessionProvider session={session} refetchOnWindowFocus={false}>
       <ThemeProvider theme={theme}>
         <LocalizationProvider dateAdapter={AdapterDayjs} adapterLocale={getDayjsLocale(locale)}>
           <CssBaseline enableColorScheme />

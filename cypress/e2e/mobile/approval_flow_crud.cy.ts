@@ -38,7 +38,10 @@ describe('Testing Approval Flow pages and their behavior [mobile] (hand-written 
     it('1.2 renders one card per item with the primary value as title', () => {
       seedApprovalFlowRows(1);
       cy.visit('/en/approval_flow');
-      cy.contains('User').should('be.visible');
+      // Scoped to the card list: the header's user name ("Test User") and the
+      // sidebar's "User" nav link are server-rendered before the cards and
+      // hidden at this viewport, so a page-wide lookup would match them first.
+      cy.get('[data-testid="mobile-card-list"]').contains('User').should('be.visible');
       cy.get('input[type="checkbox"][aria-label^="Select "]').should('have.length', 1);
     });
 
@@ -51,7 +54,7 @@ describe('Testing Approval Flow pages and their behavior [mobile] (hand-written 
     it('1.4 opens the view page when the card title is tapped', () => {
       seedApprovalFlowRows(1);
       cy.visit('/en/approval_flow');
-      cy.contains('User').click();
+      cy.get('[data-testid="mobile-card-list"]').contains('User').click();
       cy.url().should('include', '/approval_flow/view');
     });
   });

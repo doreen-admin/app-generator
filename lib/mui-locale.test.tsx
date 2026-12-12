@@ -42,14 +42,14 @@ describe('getMuiLocaleBundles / getDayjsLocale', () => {
 describe('Providers theme follows the app locale', () => {
   it('wires the Japanese DataGrid localeText for ja', () => {
     mockLocale = 'ja';
-    render(<Providers><Probe /></Providers>);
+    render(<Providers session={null}><Probe /></Providers>);
     expect(screen.getByTestId('probe').textContent).not.toBe('none');
     expect(screen.getByTestId('probe').textContent).toMatch(/[぀-ヿ一-鿿]/);
   });
 
   it('keeps the library default (no localeText override) for en', () => {
     mockLocale = 'en';
-    render(<Providers><Probe /></Providers>);
+    render(<Providers session={null}><Probe /></Providers>);
     expect(screen.getByTestId('probe').textContent).toBe('none');
   });
 });

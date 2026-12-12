@@ -231,5 +231,32 @@ jobs:
         # tasks). Runs after the build step above so the generated
         # lib/app tree it scans actually exists on disk.
         run: npm run check:generated
+      - name: Check that every security matrix cell is tested or exempted
+        run: npm --prefix app-generator run check:security-matrix
+      - name: Check hand-written code writes through the checked entry points
+        # A consumer cannot list its own direct_writes yet (the allowlist is read only from
+        # app-generator/code_generator/), so the known, justified direct writes are listed
+        # here and any other violation fails the job. Both run inside the drill save's
+        # transaction, which lib/<entity>/checked.ts cannot join:
+        #   lib/puzzle/drill_sync.ts  the drill normalizes its own layout
+        #   lib/puzzle/progress.ts    the clear is recorded with the save
+        # Replace this with a consumer allowlist once the generator supports one
+        # (rhymion/app-generator#1505; the in-transaction route is #1502).
+        run: |
+          set -o pipefail
+          known='lib/puzzle/drill_sync.ts
+          lib/puzzle/progress.ts'
+          out=$(npm --prefix app-generator run --silent check:handwritten-routes 2>&1) || true
+          echo "$out"
+          found=$(echo "$out" | grep -oE '^[^ :]+\.tsx?:' | tr -d ':' | sort -u)
+          unexpected=$(comm -23 <(echo "$found") <(echo "$known" | sed 's/^ *//' | sort -u) | sed '/^$/d')
+          if [ -n "$unexpected" ]; then
+            echo "::error::Direct Prisma writes outside the checked entry points: $unexpected"
+            exit 1
+          fi
+          if echo "$out" | grep -qE '[1-9][0-9]* stale entr'; then
+            echo "::error::check:handwritten-routes reports stale allowlist entries"
+            exit 1
+          fi
       - name: Run API E2E tests
         run: npm run test:e2e:cy:start

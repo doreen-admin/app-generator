@@ -77,6 +77,7 @@
     "write-mock-oauth-sentinel": "node scripts/write-mock-oauth-sentinel.js",
     "test:e2e:build": "cross-env NODE_ENV=test run-s write-mock-oauth-sentinel docker:up:test:wait generate-code db:push db:apply-audit-log-sql db:generate db:seed-baseline test:e2e:build:only",
     "test:e2e:start": "cross-env NODE_ENV=test node scripts/run-next-start.js",
+    "measure:request-queries": "cross-env NODE_ENV=test node scripts/measure-request-queries.mjs",
     "test:e2e": "cross-env NODE_ENV=test run-s write-mock-oauth-sentinel docker:up:test:wait generate-code db:push db:apply-audit-log-sql db:generate db:seed-baseline test:e2e:build:only test:e2e:cy:start",
     "test:e2e:dev": "cross-env NODE_ENV=test run-s write-mock-oauth-sentinel docker:up:test:wait generate-code db:push db:apply-audit-log-sql db:generate db:seed-baseline dev",
     "test:e2e:dev:run": "cross-env NODE_ENV=test run-s write-mock-oauth-sentinel docker:up:test:wait generate-code db:push db:apply-audit-log-sql db:generate db:seed-baseline test:e2e:cy:dev",
