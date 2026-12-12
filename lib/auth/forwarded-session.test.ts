@@ -7,7 +7,7 @@ import {
   forwardingSecret,
 } from './forwarded-session';
 
-const SECRET = 'test-secret-0123456789abcdef0123456789abcdef';
+const SECRET = 'x'.repeat(48);
 const session: Session = {
   user: { id: 'u1', name: 'Alice', email: 'alice@example.com' },
   expires: '2999-01-01T00:00:00.000Z',
