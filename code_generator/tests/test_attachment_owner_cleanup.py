@@ -65,12 +65,14 @@ def test_owner_delete_removes_attachments_in_tx_and_files_after_commit():
     assert ctx['bridge_attachment_cleanup'] is True
     assert "import { deleteBridgeAttachments, removeStoredObjects } from '@/lib/attachment/owner_cleanup';" in ctx['utility_code']
     delete_fn = rendered[rendered.index('export async function deleteResource'):]
-    tx_start = delete_fn.index('$transaction')
+    tx_start = delete_fn.index('runInTransaction(')
     rows_at = delete_fn.index('deleteBridgeAttachments(tx')
     bridge_at = delete_fn.index('tx.attachable.deleteMany')
     tx_end = delete_fn.index('removeStoredObjects(_removedAttachmentKeys)')
     # rows go before the bridge row (which would only unlink them); files go after the transaction
     assert tx_start < rows_at < bridge_at < tx_end
+    # ...in the post-commit job, which waits for an outer commit when the delete joined one (Issue #1502)
+    assert bridge_at < delete_fn.index('await afterCommit(async () => {') < tx_end
     assert delete_fn.index('const _removedAttachmentKeys') < tx_start
 
 

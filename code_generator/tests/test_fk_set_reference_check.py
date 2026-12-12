@@ -110,7 +110,7 @@ def test_add_checks_every_member_before_the_write():
     add = _body(rendered, 'addWidget')
     assert "...tagsIds.map((_m) => ({ model: 'tag', id: _m," in add
     assert "...notesIds.map((_m) => ({ model: 'note', id: _m," in add
-    assert add.index("model: 'tag'") < add.index('prisma.$transaction')
+    assert add.index("model: 'tag'") < add.index('runInTransaction(')
     assert "import { assertFkReferencesUsable } from '@/lib/_fk_reference';" in rendered
 
 
@@ -123,7 +123,7 @@ def test_update_checks_added_and_removed_members_against_the_stored_set():
     assert "...tagsIds.filter((_m) => !_tagsIdsPrev.includes(_m)).map((_m) => ({ model: 'tag', id: _m," in upd
     assert "..._tagsIdsPrev.filter((_m) => !tagsIds.includes(_m)).map((_m) => ({ model: 'tag', id: null, previousId: _m," in upd
     assert "..._notesIdsPrev.filter((_m) => !notesIds.includes(_m))" in upd
-    assert upd.index('_tagsIdsPrev') < upd.index('prisma.$transaction')
+    assert upd.index('_tagsIdsPrev') < upd.index('runInTransaction(')
 
 
 def test_update_checks_the_references_of_inline_rows_it_drops():
@@ -132,7 +132,7 @@ def test_update_checks_the_references_of_inline_rows_it_drops():
     assert "const _partsDropped = (await prisma.widget.findUnique({" in upd
     assert "select: { parts: { where: { id: { notIn: partsItems.map((f) => f.id)" in upd
     assert "..._partsDropped.map((f) => ({ model: 'gadget', id: null, previousId: f.gadget_id," in upd
-    assert upd.index('_partsDropped') < upd.index('prisma.$transaction')
+    assert upd.index('_partsDropped') < upd.index('runInTransaction(')
     # create has nothing to drop
     assert '_partsDropped' not in _body(rendered, 'addWidget')
 

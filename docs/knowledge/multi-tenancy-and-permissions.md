@@ -448,6 +448,7 @@ await checkedUpdateOrder(actorId, id, /* same arguments as updateOrder after act
 | `checkedAdd<Entity>(actorId, ...args)` | the entity's `create` permission (403). A client-supplied `organization_id` and foreign keys are then checked by `add<Entity>` itself. |
 | `checkedUpdate<Entity>(actorId, id, ...args)` | the entity's `update` permission (403), before the record is read; the record within the actor's organizations (404); an `x-filter-values` record outside the view (404); the record-scoped permission, so Creator/Assignee grants count only on their own records (403). For `x-self-only`, only the creator may write; another user's record is 404. |
 | `checkedDelete<Entity>(actorId, ids)` | the same checks for every id (all or nothing, duplicates checked once), then the references the records hold (`assertDeleteReferencesReachable<Entity>`), then `delete<Entity>`. |
+| `checked<Op><Entity>InTx(tx, actorId, ...)` | the function above, run inside the transaction `tx` (Issue #1502, below). |
 
 A denial throws `AppError` (`PERMISSION_DENIED`, `NOT_FOUND`), which `handleApiError` and the Server Action helpers
 translate to 403/404. The arguments after the actor (and id) are exactly the service function's, so the wrapper never
@@ -455,6 +456,40 @@ drifts from the service. The checks live in `lib/_checked_write.ts` (unit-tested
 filtered-view and self-only cases in `lib/_checked_write.test.ts`); the generated wiring is pinned by
 `code_generator/tests/test_checked_service_template.py`. The module carries no `'use server'`, so it is never a
 client-callable action: resolve the actor from the session or API key first.
+
+#### Writing another entity from an after-hook: the `InTx` forms
+
+An after-hook (`service_after_create.ts`, `_update.ts`, `_delete.ts`) runs inside the parent's transaction and
+receives its `tx`. To write another entity atomically with the parent, pass that `tx` to the other entity's
+`InTx` form; a write straight through `tx.<model>` is a direct write (flagged below).
+
+```ts
+// lib/drill/service_after_update.ts
+import { checkedAddUserStageProgressInTx } from '@/lib/user_stage_progress/checked';
+
+export async function afterUpdate(tx: Tx, drillId: string): Promise<void> {
+  const drill = await tx.drill.findUniqueOrThrow({ where: { id: drillId }, select: { creator_id: true } });
+  await checkedAddUserStageProgressInTx(tx, drill.creator_id!, /* addUserStageProgress arguments */);
+}
+```
+
+- The `InTx` form wraps the plain one in `joinTransaction(tx, ...)` (`lib/_transaction.ts`). Every generated
+  service write opens its transaction with `runInTransaction`, which inside a join runs on `tx` instead of a new
+  transaction. The permission checks, validation, audit event and the other entity's own hooks therefore run
+  in the parent's transaction, and the record the check loads is read through `tx` (a row written earlier in
+  the same transaction is found).
+- A throw anywhere rolls back the parent too. Do not catch it and carry on: PostgreSQL refuses every further
+  statement of a transaction after a failed one.
+- Work a service does only after its commit (notifications, permission/API key cache invalidation, removing
+  stored files) waits, through `afterCommit`, for the parent's commit and is dropped on a rollback. For a `tx`
+  from a hand-written `prisma.$transaction`, `joinTransaction` cannot see the commit and runs that work when
+  the joined call returns.
+- Only an explicit join joins. A service call reached from a hook without one opens its own transaction, as
+  before.
+- No `InTx` form exists for a write that needs a transaction of its own: an x-payment create (the Checkout
+  Session opens after the commit) and an item-reservation create or update (Serializable isolation).
+  `runInTransaction` refuses such a write inside a join.
+- The hooks are not given the acting user; read it from the row through `tx` (for example `creator_id`).
 
 `npm run check:handwritten-routes` fails on a direct `prisma.<model>.<write>(` or `tx.<model>.<write>(` in
 hand-written code under `lib/`, `app/`, `components/`, `auth.ts` or `proxy.ts`, unless the file is listed under

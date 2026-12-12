@@ -1,6 +1,13 @@
 {{ utility_code }}
 {% if can_create %}
 export async function add{{ parent_pascal }}(actorId: string{% if parent_params_with_types %}, {{ parent_params_with_types }}{% endif %}{% if child_params_for_add %}, {{ child_params_for_add }}{% endif %}{% if flatten_update_params %}, {{ flatten_update_params }}{% endif %}, idempotency?: { key: string; bodyHash: string }): Promise<{ id: string{% if has_assignee_id %}; assignee_id: string | null{% endif %}{% if server_value_override_fields %}; _server_value_overrides?: Record<string, string>{% endif %}{% if is_payment %}; checkoutUrl?: string{% endif %} }> {
+{% if is_payment %}
+  // x-payment opens the Checkout Session once the create has committed, which an
+  // outer transaction (joinTransaction, Issue #1502) would only do later, if at all.
+  if (isInJoinedTransaction()) {
+    throw new Error('add{{ parent_pascal }} opens a payment checkout and cannot join an outer transaction');
+  }
+{% endif %}
 {% if org_id_client_writable %}
   if (organizationId) {
     const _createOrgIds = (await getAssociatedOrganizations(actorId)).map((o) => o.id);
@@ -22,7 +29,7 @@ export async function add{{ parent_pascal }}(actorId: string{% if parent_params_
   let result;
   let _idempotentReplay = false;
   try {
-  result = await prisma.$transaction(async (tx) => {
+  result = await runInTransaction(async (tx) => {
     if (idempotency) {
       const _cached = await checkIdempotencyKey(tx, {
         key: idempotency.key,
@@ -192,6 +199,13 @@ export async function add{{ parent_pascal }}(actorId: string{% if parent_params_
     }
     throw e;
   }
+{% if invalidates_permission_cache or has_assignee_id or child_assignee_notify_create_code %}
+  // Runs once the write has committed: here, or when the outer transaction
+  // commits if this create joined one (lib/_transaction.ts, Issue #1502).
+  const _committed = result;
+  await afterCommit(async () => {
+  const result = _committed;
+{% endif %}
 {% if invalidates_permission_cache %}
   // The write is committed: drop the per-process permission cache so a role,
   // permission or role-membership change applies on this instance at once
@@ -224,6 +238,9 @@ export async function add{{ parent_pascal }}(actorId: string{% if parent_params_
 {{ child_assignee_notify_create_code }}
 {% endif %}
   }
+{% endif %}
+{% if invalidates_permission_cache or has_assignee_id or child_assignee_notify_create_code %}
+  });
 {% endif %}
 {% if is_payment %}
   // x-payment: open the Stripe Checkout Session now that the create has
@@ -307,7 +324,7 @@ export async function update{{ parent_pascal }}(actorId: string, id: string{% if
   }
 {% endif %}
   try {
-  await prisma.$transaction(async (tx) => {
+  await runInTransaction(async (tx) => {
 {% if reservation_mutation_guard_update %}
 {{ reservation_mutation_guard_update }}
 {% endif %}
@@ -485,6 +502,11 @@ export async function update{{ parent_pascal }}(actorId: string, id: string{% if
     }
     throw e;
   }
+{% if invalidates_permission_cache or has_assignee_id or child_assignee_notify_update_code %}
+  // Runs once the write has committed: here, or when the outer transaction
+  // commits if this update joined one (lib/_transaction.ts, Issue #1502).
+  await afterCommit(async () => {
+{% endif %}
 {% if invalidates_permission_cache %}
   // The write is committed: drop the per-process permission cache so a role,
   // permission or role-membership change applies on this instance at once
@@ -504,6 +526,9 @@ export async function update{{ parent_pascal }}(actorId: string, id: string{% if
 {% if child_assignee_notify_update_code %}
   // Trigger #1 (cmd_413 fix): newly-added child rows with their own assignee_id.
 {{ child_assignee_notify_update_code }}
+{% endif %}
+{% if invalidates_permission_cache or has_assignee_id or child_assignee_notify_update_code %}
+  });
 {% endif %}
 }
 {% endif %}
@@ -552,7 +577,7 @@ export async function delete{{ parent_pascal }}(actorId: string | null, ids: str
   // delete commits (Issue #1397).
   const _deletedApiKeyHashes: string[] = [];
 {% endif %}
-  await prisma.$transaction(async (tx) => {
+  await runInTransaction(async (tx) => {
     // cmd_923b: fetched once, before any write -- reused for both the
     // (optional) post-approval delete guard and the (always emitted)
     // validateOnDelete hook below, so the same ids aren't queried twice.
@@ -602,6 +627,11 @@ export async function delete{{ parent_pascal }}(actorId: string | null, ids: str
       await afterDelete(tx, id);
     }
   });
+{% if invalidates_permission_cache or invalidates_api_key_cache or bridge_attachment_cleanup %}
+  // Runs once the delete has committed: here, or when the outer transaction
+  // commits if this delete joined one (lib/_transaction.ts, Issue #1502).
+  await afterCommit(async () => {
+{% endif %}
 {% if invalidates_permission_cache %}
   // The write is committed: drop the per-process permission cache so a role,
   // permission or role-membership change applies on this instance at once
@@ -617,6 +647,9 @@ export async function delete{{ parent_pascal }}(actorId: string | null, ids: str
 {% if bridge_attachment_cleanup %}
   // The rows are gone and the delete committed; remove the stored files too.
   await removeStoredObjects(_removedAttachmentKeys);
+{% endif %}
+{% if invalidates_permission_cache or invalidates_api_key_cache or bridge_attachment_cleanup %}
+  });
 {% endif %}
 }
 {% else %}
@@ -638,7 +671,7 @@ export async function delete{{ parent_pascal }}(ids: string[]): Promise<void> {
   // a throw from either now rolls back the delete itself, not just fail to
   // run its own effect while the row is already gone. See
   // docs/knowledge/post-create-side-effect-hook.md.
-  await prisma.$transaction(async (tx) => {
+  await runInTransaction(async (tx) => {
     const _deleteRows = await tx.{{ model }}.findMany({ where: { id: { in: ids } } });
 {% if invalidates_api_key_cache %}
     // The rows' API keys go with them (onDelete: Cascade, Issue #1124).
@@ -676,6 +709,11 @@ export async function delete{{ parent_pascal }}(ids: string[]): Promise<void> {
       await afterDelete(tx, id);
     }
   });
+{% if invalidates_permission_cache or invalidates_api_key_cache or bridge_attachment_cleanup %}
+  // Runs once the delete has committed: here, or when the outer transaction
+  // commits if this delete joined one (lib/_transaction.ts, Issue #1502).
+  await afterCommit(async () => {
+{% endif %}
 {% if invalidates_permission_cache %}
   // The write is committed: drop the per-process permission cache so a role,
   // permission or role-membership change applies on this instance at once
@@ -691,6 +729,9 @@ export async function delete{{ parent_pascal }}(ids: string[]): Promise<void> {
 {% if bridge_attachment_cleanup %}
   // The rows are gone and the delete committed; remove the stored files too.
   await removeStoredObjects(_removedAttachmentKeys);
+{% endif %}
+{% if invalidates_permission_cache or invalidates_api_key_cache or bridge_attachment_cleanup %}
+  });
 {% endif %}
 }
 {% endif %}

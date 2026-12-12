@@ -9,9 +9,17 @@ import type { PrismaClient } from '@/app/generated/prisma/client';
  * side effects.
  *
  * Throwing here rolls back the entire update — update{{ parent_pascal }}()
- * awaits this call from inside its own prisma.$transaction() callback, so
+ * awaits this call from inside its own transaction (runInTransaction), so
  * an uncaught error propagates out and Prisma rolls back the transaction,
  * including the {{ parent }} row's own update.
+ *
+ * To write another entity in this same transaction, call its checked entry
+ * point's InTx form with this tx, e.g.
+ * `await checkedAddOtherInTx(_tx, actorId, ...)` from '@/lib/other/checked'
+ * (Issue #1502): it runs the same permission, validation and audit steps,
+ * and a failure there rolls back this write too. Do not catch and ignore
+ * its error. The hook is not given the acting user: read it from the row
+ * (for example its creator_id) through this tx. See lib/_transaction.ts.
  *
  * @param _tx - Prisma transaction client
  * @param _entityId - ID of the updated {{ parent }}

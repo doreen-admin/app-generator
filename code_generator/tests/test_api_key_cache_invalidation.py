@@ -72,7 +72,7 @@ def test_update_prunes_stale_api_key_roles_in_its_transaction(model, arg):
     call = f'await pruneStaleApiKeyRoles(tx, {{ {arg}: [id] }});'
     assert body.count(call) == 1
     # Inside the transaction, after the write and before the afterUpdate hook.
-    assert body.index('prisma.$transaction(') < body.index(call) < body.index('await afterUpdate(tx, id);')
+    assert body.index('runInTransaction(') < body.index(call) < body.index('await afterUpdate(tx, id);')
     # Only the update prunes: creating adds members, deleting a role cascades.
     assert out.count('pruneStaleApiKeyRoles') == 2  # import + update
 
