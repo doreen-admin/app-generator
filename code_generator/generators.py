@@ -4927,9 +4927,11 @@ def form_view_context(ctx: dict, schema: dict | None = None) -> dict:
             f"      />"
         )
 
-    # Custom view fields
+    # Custom view fields. `src` is the record as read, so the field keeps its schema
+    # name (`src.cleared_layout`), not the camelCase state name safe_var_name()
+    # gives the upsert form's local variables (Issue #1503).
     for p in custom_view_props:
-        jsx_by_field[p] = f"      <{to_pascal_case(p)} value={{src.{safe_var_name(p)}}} />"
+        jsx_by_field[p] = f"      <{to_pascal_case(p)} value={{src.{p}}} />"
     custom_view_imports = '\n'.join(
         f"import {to_pascal_case(p)} from './{p}';" for p in custom_view_props
     )
