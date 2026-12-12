@@ -36,21 +36,23 @@ npm run measure:request-queries -- --iterations 10 [--reset-caches] [--detail] [
 
 What it gives: **query counts per request** (deterministic, comparable across commits) and
 latency against the local Docker Postgres (useful only for relative comparison on the same
-machine). Baseline on `develop` after the `SessionProvider` change (2026-12-11, 6 requests each,
+machine). Figures after one-session-lookup-per-request (2026-12-12, 6 requests each,
 caches reset first):
 
 | scenario | cold queries | warm queries | what the warm queries are |
 |---|---|---|---|
-| signed-in top page | 3 | 2 | the `jwt()` user + `web_session` lookup, once in `proxy.ts` and once in the layout's `auth()` |
-| `/user` list page | 5 | 4 | the same 2, plus the list `findMany` and `count` |
+| signed-in top page | 2 (was 3) | 1 (was 2) | the `jwt()` user + `web_session` lookup, once, in `proxy.ts`; the render takes the proxy's session |
+| `/user` list page | 4 (was 5) | 3 (was 4) | the same 1, plus the list `findMany` and `count` |
 | anonymous `/login` | 0 | 0 | |
-| `GET /api/auth/session` | 2 | 2 | 2 `jwt()` lookups (proxy + route); no longer requested by the browser on each page load |
-| `GET /api/notifications` | 3 | 3 | 1 session lookup, 2 notification queries |
-| `GET /api/user` with API key | 4 | 2 | the API-key lookup is cached (5 min), permission rows cached (30 s) |
+| `GET /api/auth/session` | 1 (was 2) | 1 (was 2) | the route's own lookup; the proxy no longer resolves the session for `/api/auth/*`. No longer requested by the browser on each page load |
+| `GET /api/notifications` | 3 | 3 | 1 session lookup (the route's; the proxy does not run on `/api/*`), 2 notification queries |
+| `GET /api/user` with API key | 4 | 2 | the list `findMany` and `count`; the API-key lookup (5 min) and permission rows (30 s) come from the caches |
 
-Permission rows cost nothing on a warm request: the per-process cache answers them. The largest
-remaining fixed cost of a signed-in page is that `auth()` resolves the session twice (proxy and
-render), each a DB round trip.
+The "was" figures are the first baseline, before one-session-lookup-per-request
+(`docs/knowledge/authentication.md` "One session lookup per request"). Permission rows cost
+nothing on a warm request: the per-process cache answers them. What remains of the session cost
+is one DB round trip per signed-in request, the revocation and MFA check the jwt() callback
+exists for.
 
 ## What local measurement cannot answer
 

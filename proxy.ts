@@ -1,5 +1,5 @@
 import createIntlMiddleware from 'next-intl/middleware';
-import { NextResponse, NextRequest } from 'next/server';
+import { NextResponse, NextRequest, type NextFetchEvent } from 'next/server';
 import { auth } from '@/auth';
 import { routing } from './i18n/routing';
 import { getRateLimiter } from '@/lib/rate-limit';
@@ -8,6 +8,7 @@ import { safeRedirectPath } from '@/lib/auth/safe-redirect';
 import { resolveExternalUrl } from '@/lib/auth/external-url';
 import { cspReportOnlyFromEnv, generateNonce, setCspRequestHeaders } from '@/lib/csp';
 import { MFA_SETUP_PATH, isPathAllowedWhileEnrollmentRequired } from '@/lib/auth/mfa-required';
+import { FORWARDED_SESSION_HEADER, encodeForwardedSession, forwardingSecret } from '@/lib/auth/forwarded-session';
 
 const intlMiddleware = createIntlMiddleware(routing);
 
@@ -84,14 +85,45 @@ function normalizeIntlRedirect(req: NextRequest, response: NextResponse): NextRe
   }
 }
 
-// Auth.js v5 proxy. `auth()` wraps the handler and exposes `req.auth` (the
-// resolved Session, or null). `session.strategy` is pinned to "jwt" for
-// every provider (auth.ts — see docs/knowledge/authentication.md "Session
-// strategy"), so this resolution decodes the JWT cookie rather than hitting
-// the Session table. `runtime: "nodejs"` below is still required: auth.ts's
-// jwt() callback does its own Prisma reads (mfa_enabled / mfa_token_version,
-// cmd_527) on every request, independent of the session strategy.
-export const proxy = auth(async (req) => {
+/** Locale prefix, path without it, and whether the path is public (no sign-in needed). */
+function classifyPath(pathname: string) {
+  // Strip any locale prefix to normalise the path for public-path checks
+  const localePrefix = routing.locales.find(
+    (l) => pathname === `/${l}` || pathname.startsWith(`/${l}/`)
+  );
+  const pathnameWithoutLocale = localePrefix
+    ? pathname.slice(`/${localePrefix}`.length) || '/'
+    : pathname;
+  const isPublicPath = PUBLIC_PATHS.some(
+    (p) => pathnameWithoutLocale === p || pathnameWithoutLocale.startsWith(`${p}/`)
+  );
+  return { localePrefix, pathnameWithoutLocale, isPublicPath };
+}
+
+/**
+ * Per-request nonce for the report-only Content Security Policy. Setting it on the request
+ * headers before next-intl runs makes next-intl copy it into the forwarded request headers,
+ * where the root layout reads it (and Next.js reads the nonce out of the policy header to
+ * stamp its own inline scripts; on Vercel only the `Content-Security-Policy` request header reaches
+ * the render, so the policy goes under both names). See docs/knowledge/content-security-policy.md.
+ */
+function applyCsp(req: NextRequest): string {
+  const nonce = generateNonce();
+  const csp = cspReportOnlyFromEnv(nonce);
+  setCspRequestHeaders(req.headers, nonce, csp);
+  return csp;
+}
+
+/**
+ * The proxy. Only protected pages resolve the session (`authProxy` below): resolving it runs
+ * auth.ts's jwt() callback, whose user + web_session lookup is a DB round trip, and nothing
+ * here reads it for /api/auth/* (Auth.js resolves it itself where it needs it) or for a
+ * public page. See docs/knowledge/authentication.md "One session lookup per request".
+ */
+export async function proxy(req: NextRequest, event: NextFetchEvent) {
+  // Only this proxy may set the forwarded session (lib/auth/forwarded-session.ts): drop any
+  // copy the client sent, on every path, before anything can read it.
+  req.headers.delete(FORWARDED_SESSION_HEADER);
   const { pathname } = req.nextUrl;
 
   // Rate-limit auth endpoints before doing anything else. `bucketForAuthRequest`
@@ -135,13 +167,7 @@ export const proxy = auth(async (req) => {
     return response;
   }
 
-  // Strip any locale prefix to normalise the path for public-path checks
-  const localePrefix = routing.locales.find(
-    (l) => pathname === `/${l}` || pathname.startsWith(`/${l}/`)
-  );
-  const pathnameWithoutLocale = localePrefix
-    ? pathname.slice(`/${localePrefix}`.length) || '/'
-    : pathname;
+  const { pathnameWithoutLocale, isPublicPath } = classifyPath(pathname);
 
   // Swagger UI (Issue #768) 404s here in middleware, before Next.js's page
   // router ever matches app/[locale]/swagger/page.tsx, rather than in that
@@ -163,28 +189,40 @@ export const proxy = auth(async (req) => {
     return new NextResponse('Not Found', { status: 404 });
   }
 
-  const isPublicPath = PUBLIC_PATHS.some(
-    (p) => pathnameWithoutLocale === p || pathnameWithoutLocale.startsWith(`${p}/`)
-  );
-
-  // Per-request nonce for the report-only Content Security Policy. Setting it on the request
-  // headers before next-intl runs makes next-intl copy it into the forwarded request headers,
-  // where the root layout reads it (and Next.js reads the nonce out of the policy header to
-  // stamp its own inline scripts; on Vercel only the `Content-Security-Policy` request header reaches
-  // the render, so the policy goes under both names). See docs/knowledge/content-security-policy.md.
-  const nonce = generateNonce();
-  const csp = cspReportOnlyFromEnv(nonce);
-  setCspRequestHeaders(req.headers, nonce, csp);
-
-  // Always run the next-intl middleware (handles locale prefix redirects/rewrites)
-  const intlResponse = intlMiddleware(req);
-
-  // Public paths — no auth check needed
+  // Public paths — no auth check needed, so no session lookup either.
   if (isPublicPath) {
-    const publicResponse = normalizeIntlRedirect(req, intlResponse);
+    const csp = applyCsp(req);
+    // Always run the next-intl middleware (handles locale prefix redirects/rewrites)
+    const publicResponse = normalizeIntlRedirect(req, intlMiddleware(req));
     publicResponse.headers.set(CSP_REPORT_ONLY_HEADER, csp);
     return publicResponse;
   }
+
+  // The auth() wrapper passes its second argument through to the handler (next-auth's
+  // handleAuth); in a proxy that is the fetch event, which its route-handler typing does not name.
+  return authProxy(req, event as unknown as Parameters<typeof authProxy>[1]);
+}
+
+// Protected pages. Auth.js v5's `auth()` wraps the handler and exposes `req.auth` (the resolved
+// Session, or null). `session.strategy` is pinned to "jwt" for every provider (auth.ts — see
+// docs/knowledge/authentication.md "Session strategy"), but resolving it still runs auth.ts's
+// jwt() callback, which reads the user and web_session rows (revocation, MFA drift) — one DB
+// round trip, made here once per request and handed on to the render.
+const authProxy = auth(async (req) => {
+  const { pathname } = req.nextUrl;
+  const { localePrefix, pathnameWithoutLocale } = classifyPath(pathname);
+  const csp = applyCsp(req);
+
+  // Hand this request's session to the render (lib/auth/forwarded-session.ts) so getCookieSession()
+  // does not run the same lookup again. Set before next-intl runs, which copies the request headers
+  // into the ones the render receives (as for the CSP nonce above).
+  const secret = forwardingSecret();
+  if (req.auth && secret) {
+    req.headers.set(FORWARDED_SESSION_HEADER, encodeForwardedSession(req.auth, secret));
+  }
+
+  // Always run the next-intl middleware (handles locale prefix redirects/rewrites)
+  const intlResponse = intlMiddleware(req);
 
   // Protected paths — require a valid session (DB-backed for OAuth, JWT
   // for credentials, both resolved by the auth() wrapper).

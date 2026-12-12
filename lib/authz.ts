@@ -6,6 +6,8 @@
 // (lib/authz_not_server_action.test.ts enforces it).
 
 import { auth } from '@/auth';
+import { headers } from 'next/headers';
+import { FORWARDED_SESSION_HEADER, decodeForwardedSession, forwardingSecret } from '@/lib/auth/forwarded-session';
 import prisma from '@/lib/prisma';
 import { cache } from 'react';
 import { TtlLruCache } from '@/lib/_ttl_lru';
@@ -17,8 +19,22 @@ import { enterRequestScope, getActorOverride, getApiKeyScope, memoizeInRequestSc
 
 const getCookieSession = cache(async function getCookieSession() {
   enterRequestScope();
+  // The session proxy.ts already resolved for this request (lib/auth/forwarded-session.ts), so
+  // the jwt() callback's DB lookup runs once per request instead of once in the proxy and again
+  // here. Absent, stale or unverifiable (a path the proxy does not run on, code outside a request):
+  // resolve it as before.
+  const forwarded = decodeForwardedSession(await readForwardedSessionHeader(), forwardingSecret());
+  if (forwarded) return forwarded;
   return auth();
 });
+
+async function readForwardedSessionHeader(): Promise<string | null> {
+  try {
+    return (await headers()).get(FORWARDED_SESSION_HEADER);
+  } catch {
+    return null; // not inside a request (scripts, scheduled tasks, unit tests)
+  }
+}
 
 const getCookieSessionUserId = cache(async function getCookieSessionUserId(): Promise<string | null> {
   const session = await getCookieSession();

@@ -1070,6 +1070,43 @@ exclusion list, the `?redirect=` return-to-original-page mechanism, and
 its open-redirect defense — see
 `docs/knowledge/unauthenticated-page-redirect.md`.
 
+### One session lookup per request
+
+Resolving a session (`auth()`, or the proxy's `auth()` wrapper) runs the
+`jwt()` callback, whose user + `web_session` lookup is one DB round trip:
+the price of server-side revocation (#1127) and MFA drift detection. It is
+paid once per request:
+
+- **`proxy.ts` resolves the session only where it uses it**, on protected
+  pages. `/api/auth/*` (Auth.js resolves it itself where needed) and the
+  public paths (`/login`, `/legal`, ...) go through the proxy without the
+  `auth()` wrapper; the outer `proxy()` handles them and calls the wrapped
+  `authProxy` only for the rest.
+- **The render takes the proxy's session.** On a protected page the proxy
+  sets the request header `x-app-forwarded-session`
+  (`lib/auth/forwarded-session.ts`) to the session it resolved, signed with
+  an HMAC keyed from `AUTH_SECRET` and stamped with the time.
+  `getCookieSession()` (`lib/authz.ts`), behind `getSessionUserId()` and
+  `getSessionForClientProvider()`, uses it when the signature verifies and
+  it is under 30 seconds old, and otherwise calls `auth()` as before.
+- **Why the header can be trusted**: the proxy deletes any client-sent copy
+  on every path it matches before anything reads it; on the paths it does
+  not match (`/api/*` other than `/api/auth/*`) a client can send one, but
+  cannot sign it, and an unverifiable value only means "resolve it
+  yourself". It never reaches the client. It carries the proxy's answer for
+  this request, so revocation and MFA re-arming apply exactly as before.
+- Code outside a request (scripts, scheduled tasks) has no headers;
+  `getCookieSession()` then resolves the session itself.
+- `completeMfaChallenge()` (`app/[locale]/mfa-challenge/actions.ts`) still
+  calls `auth()` directly; it runs once per challenge and is left as is.
+
+Tests: `lib/auth/forwarded-session.test.ts` (signature, tampering, age),
+`lib/authz_forwarded_session.test.ts` (used when valid, ignored otherwise,
+required-MFA-enrolment restriction kept). Measured with
+`npm run measure:request-queries` (`docs/knowledge/request-cost-measurement.md`):
+a signed-in page went from 2 session lookups to 1, `GET /api/auth/session`
+from 2 to 1.
+
 ### The client session (`useSession()`) starts from the server
 
 Every `auth()` resolution, including `GET /api/auth/session`, runs the
